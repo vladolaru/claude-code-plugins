@@ -27,7 +27,7 @@ In order, on the surface the step names. For each step record what you observed,
 | `pass` | You observed what the step says to expect. |
 | `fail` | The step is unambiguous and the product did not do what it says. |
 | `blocked` | You could not judge the step. When the instruction is at fault (wrong, vague, missing a prerequisite), record an instruction defect against it. When you lacked the means (no browser, the surface is down), say so in `observed` and record no defect. |
-| `skipped` | The step depends on an earlier step that failed or was blocked. In `observed`, name the step it waited on. |
+| `skipped` | The step depends on an earlier step that failed or was blocked: in `observed`, name the step it waited on. Or the author made the step conditional ("if Reports is available") and its condition did not hold: say so in `observed`, and record no defect, since the author allowed for it. |
 
 A step with no stated result is judged on the action alone: `pass` when you could perform it, `fail` when performing it made the product show an error (a fatal, an error page, a crash), and `blocked` with an instruction defect when the thing it names cannot be found.
 

@@ -259,5 +259,5 @@ Read `<RUN_DIR>/runtime-result.json` and write from it. Write each file once, th
 ### 11. Finish
 
 - If step 5 took a snapshot, delete it. It holds the environment's secrets.
-- If step 2 checked the PR out, ask the user whether to go back, and on a yes run `git checkout <the branch noted in step 2>`. If step 2 did not move the checkout, leave the workspace alone; whoever moved it restores it.
+- If step 2 checked the PR out, ask the user whether to go back, and on a yes run `git checkout <the branch noted in step 2>`. If step 5 built for the PR, rebuild after going back, with the same command, and re-check that the environment serves the result: a build outlives the checkout, and left alone the environment would serve the PR's assets on the branch the user returned to. If step 2 did not move the checkout, leave the workspace alone; whoever moved it restores it.
 - Tell the user: the `verdict_line`, the path of each report, anything left changed, and, if you had to ask which environment to use, a suggestion to record the answer in the clone's own instructions so the next run does not ask.

@@ -205,6 +205,21 @@ class TestProcedureCanBeFollowed:
         assert "every caution the clone's instructions give" in text
         assert "the exact check that re-proves the build" in text
 
+    def test_a_conditional_step_whose_condition_fails_is_not_a_defect(self):
+        """First live run: "If Payments > Reports is available, ..." on a
+        store without that menu came back blocked with an instruction
+        defect, charging the author for a step they had made optional."""
+        text = STAGE_T.read_text()
+        assert "made the step conditional" in text
+        assert "its condition did not hold" in text
+
+    def test_going_back_also_rebuilds(self):
+        # A build made for the PR outlives the checkout. Left alone, the
+        # environment serves the PR's assets on the branch the user returns to.
+        text = SKILL.read_text()
+        finish = text[text.index("### 11. Finish"):]
+        assert "rebuild" in finish
+
     def test_a_failed_restore_stops_the_run(self):
         assert "If a restore fails, STOP" in SKILL.read_text()
 
