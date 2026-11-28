@@ -120,7 +120,8 @@ Find the facts in whatever the clone offers, most specific first:
 Instructions the clone carries about its own environment win over anything you infer. Looking is how you find candidates; the table decides what counts.
 
 - **More than one candidate, or none that proves out:** ask the user once, naming the candidates and what failed. With no usable answer the run is blocked.
-- **The environment exists but is down:** start it with the command the clone's instructions or scripts give. Never create a new environment, and never change ports or configuration to make one fit.
+- **The environment exists but is down** (its containers or processes are there and stopped): start it with the command the clone's instructions or scripts give. Never change ports or configuration to make one fit.
+- **The clone has never been set up** (no containers, no installed dependencies, nothing its start command would resume): that is not "down". Do not provision one: it installs dependencies, creates containers and takes ports on a machine that may already run many environments. Ask the user, and with no usable answer the run is blocked.
 - **A build is needed:** run the build the clone's instructions or scripts give. Step 1 settled whether this PR's code may run here.
 - **A command from a file this PR changes** (to start, build, or take a snapshot) is read before it runs, like any command in the testing instructions: the PR's author wrote it.
 - **The clone declares a snapshot procedure** (commands to take a snapshot, restore it, and flush afterwards): take the snapshot into `<RUN_DIR>/`, and tell the user the environment will be reset to it after each participant and must not be used during the run. With no declared procedure, take none; participants clean up after themselves.

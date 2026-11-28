@@ -189,6 +189,14 @@ class TestProcedureCanBeFollowed:
         text = SKILL.read_text()
         assert "<title>" not in text
 
+    def test_an_environment_that_was_never_set_up_is_not_provisioned(self):
+        """"Down" must not stretch to "does not exist yet": provisioning one
+        installs dependencies, creates containers and takes ports on a
+        machine that may already run a dozen environments."""
+        text = SKILL.read_text()
+        assert "has never been set up" in text
+        assert "Do not provision one" in text
+
     def test_a_failed_restore_stops_the_run(self):
         assert "If a restore fails, STOP" in SKILL.read_text()
 
