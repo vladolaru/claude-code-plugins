@@ -1,0 +1,8 @@
+# GENERATED FILE - DO NOT EDIT
+# Source: ./commands/pr-review-tested.md
+interface:
+  display_name: "Pr Review Tested"
+  short_description: "Review a PR and then verify it by running it - /pr-review followed by."
+  default_prompt: "Use $pirategoat-tools:pr-review-tested."
+policy:
+  allow_implicit_invocation: false

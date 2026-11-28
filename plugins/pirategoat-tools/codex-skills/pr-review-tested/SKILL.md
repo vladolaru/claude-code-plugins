@@ -1,0 +1,59 @@
+---
+name: pr-review-tested
+description: "Review a PR and then verify it by running it - /pr-review followed by /pr-test, with \"battle\" adding adversarial testing of the changes"
+---
+
+<!-- GENERATED FILE - DO NOT EDIT -->
+<!-- Source: ./commands/pr-review-tested.md -->
+
+## Codex Host Adapter
+
+This skill is generated from the canonical Claude Code command named above. To execute it in Codex:
+
+1. Treat the text supplied after the skill mention as the invocation arguments. Substitute that exact text for `${CODEX_SKILL_ARGUMENTS}` before executing shell commands.
+2. Resolve `CODEX_PLUGIN_ROOT` to the absolute plugin root. The loaded skill directory is `<plugin-root>/codex-skills/<skill-name>`, so the plugin root is two directories above the directory containing this `SKILL.md`.
+3. Assign both variables explicitly in any shell call that uses them. Codex does not export these instruction variables automatically.
+4. Use Codex's available user-input and subagent tools when the workflow requests them.
+5. Follow the canonical workflow below without skipping its gates or artifact checks.
+
+## Canonical Workflow
+
+
+You run two commands in order for one pull request: the review, then the runtime verification. Each is complete on its own; this command only chains them and holds no logic of either.
+
+## Arguments
+
+**Parse:** `${CODEX_SKILL_ARGUMENTS}`
+
+- `battle` anywhere in the arguments is this command's mode word: it asks `$pirategoat-tools:pr-test` for the battle stage. Take it out.
+- Everything else belongs to `$pirategoat-tools:pr-review` and passes to it unchanged: the PR URL or number, or nothing, and its own words such as `quick` or `refresh deps`.
+
+Usage: `$pirategoat-tools:pr-review-tested [PR_URL_or_number] [battle]`
+
+## 1. Consent
+
+This command ends by building and running the PR's code in the local environment, so settle that before the review, not after it. Resolve the PR and establish execution consent exactly as step 1 of the `verifying-prs-at-runtime` skill describes. The consent given here covers the `$pirategoat-tools:pr-test` run in step 3.
+
+Denied or unanswered: stop, and say that `$pirategoat-tools:pr-review` alone reviews the PR without running it.
+
+## 2. Review
+
+Run `$pirategoat-tools:pr-review` with the arguments that remain, exactly as that command describes, until its script signals PIPELINE COMPLETE, step 12 included.
+
+One thing differs at step 12. It asks whether to restore the workspace, and by running this command the user has already answered: **not yet**. Do not ask. Keep the PR branch checked out, say so in one line, and note the original branch and the stash reference step 12 printed.
+
+Everything else in step 12 happens as written, including its telemetry-sharing question when it has one. Run the step 12 call when the review reaches it; do not postpone the call until after the runtime verification, because that call is where the review closes its own record.
+
+If the review does not reach PIPELINE COMPLETE, stop and report what happened. Do not start `$pirategoat-tools:pr-test` after an incomplete review.
+
+## 3. Verify
+
+Run `$pirategoat-tools:pr-test` with the PR number the review used, and `battle` if it was asked.
+
+The PR's head is already checked out, so `$pirategoat-tools:pr-test` switches nothing, and the review that just finished is the one it attaches.
+
+## 4. Restore
+
+When step 12 printed an original branch, ask the user once whether to restore the workspace, and on a yes run what step 12 listed: `git checkout <original branch>`, then `git stash pop` if it named a stash. When step 12 reported no workspace changes, there is nothing to ask.
+
+End by giving the user the review's verdict, the runtime verdict line, and the paths of the review report, the runtime report and the merged comment draft.

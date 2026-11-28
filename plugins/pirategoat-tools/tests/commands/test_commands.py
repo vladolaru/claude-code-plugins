@@ -229,3 +229,67 @@ class TestDurableReviewRunDirectories:
         content = read_command("pr-update.md")
         scratch_path = "${TMPDIR:-/tmp}/pr-description-${PR_NUMBER}.md"
         assert scratch_path in content
+
+
+# =============================================================================
+# Runtime verification commands: entry points that hold no procedure
+# =============================================================================
+
+
+class TestRuntimeVerificationCommands:
+    """`/pr-test` and `/pr-review-tested` sequence; the skill and `/pr-review`
+    do the work. A copy of either's logic here would drift from its source."""
+
+    RUNTIME_COMMANDS = ["pr-test.md", "pr-review-tested.md"]
+
+    @pytest.mark.parametrize("command", RUNTIME_COMMANDS)
+    def test_carries_no_pipeline_or_script_call_of_its_own(self, command):
+        content = read_command(command)
+        for script in ("pipeline.py", "result.py", "run_paths.py"):
+            assert script not in content, f"{command}: calls {script} itself"
+
+    @pytest.mark.parametrize("command", RUNTIME_COMMANDS)
+    def test_the_pr_is_optional_and_battle_is_a_mode_word(self, command):
+        content = read_command(command)
+        assert "[PR_URL_or_number] [battle]" in content
+        assert "mode word" in content
+
+    def test_pr_test_runs_the_registered_skill(self, marketplace_skills):
+        assert "verifying-prs-at-runtime" in marketplace_skills
+        assert "`verifying-prs-at-runtime` skill" in read_command("pr-test.md")
+
+    def test_the_chain_settles_consent_then_reviews_then_verifies(self):
+        """The command ends by running the PR's code, so the consent question
+        comes before a long review and a denial stops before anything runs."""
+        content = read_command("pr-review-tested.md")
+        consent = content.index("establish execution consent")
+        review = content.index("Run `/pr-review`")
+        verify = content.index("Run `/pr-test`")
+        assert consent < review < verify
+        assert "Denied or unanswered: stop" in content
+
+    def test_the_consent_rule_the_skill_points_at_still_exists(self):
+        # verifying-prs-at-runtime applies this paragraph by reference, as
+        # /pr-branch-update does; renaming it would orphan both.
+        assert "**Execution consent:**" in read_command("switch-to.md")
+
+    def test_the_chain_runs_step_12_on_time(self):
+        """Step 12's call is where an interactive review closes its telemetry.
+        Postponing it would add the runtime work to the review's duration."""
+        content = read_command("pr-review-tested.md")
+        assert "step 12 included" in content
+        assert "do not postpone the call" in content
+
+    def test_the_chain_only_answers_the_restore_question(self):
+        content = read_command("pr-review-tested.md")
+        assert "**not yet**" in content
+        assert "Everything else in step 12 happens as written" in content
+
+    def test_the_chain_does_not_verify_after_an_incomplete_review(self):
+        content = read_command("pr-review-tested.md")
+        assert "Do not start `/pr-test` after an incomplete review." in content
+
+    def test_pr_review_is_not_changed_by_any_of_this(self):
+        content = read_command("pr-review.md")
+        assert "pr-test" not in content
+        assert "verifying-prs-at-runtime" not in content

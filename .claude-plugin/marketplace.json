@@ -70,7 +70,9 @@
         "./commands/copy-as.md",
         "./commands/switch-to.md",
         "./commands/pr-branch-update.md",
-        "./commands/iterative-review.md"
+        "./commands/iterative-review.md",
+        "./commands/pr-test.md",
+        "./commands/pr-review-tested.md"
       ],
       "agents": [
         "./agents/technical-writer.md",
