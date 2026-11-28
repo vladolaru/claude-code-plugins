@@ -124,7 +124,14 @@ Instructions the clone carries about its own environment win over anything you i
 
 **Restoring a snapshot.** Where you took one, restore it each time a participant returns, before the next one starts. If a restore fails, STOP the run: start no further participant, do not save, do not delete the snapshot, and tell the user where it is and which drafts exist. The environment is in an unknown state and nothing run in it can be trusted.
 
-Write `<RUN_DIR>/environment-brief.md`: each fact, how you proved it, and where it came from; the routes in; the cleanup or snapshot arrangement. Give credentials by reference (the file or command that yields them), never by value.
+Write `<RUN_DIR>/environment-brief.md`. Participants see this brief and nothing else about the environment, so what you leave out they never had:
+
+- each fact, how you proved it, and where it came from;
+- the exact check that re-proves the build (a command and the value it must print), for the confirmer to repeat;
+- the routes in, with credentials by reference (the file or command that yields them), never by value;
+- every caution the clone's instructions give about using its environment: which host to use, actions that damage it, what is shared and must not be changed;
+- the state you found that a participant may need to put back (a setting's current value);
+- the cleanup or snapshot arrangement.
 
 Then write `<RUN_DIR>/tmp/run.json`, your one draft. The commands in steps 8 and 9 read it first, so it must exist before any participant starts:
 

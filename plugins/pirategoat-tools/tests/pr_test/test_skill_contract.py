@@ -197,6 +197,14 @@ class TestProcedureCanBeFollowed:
         assert "has never been set up" in text
         assert "Do not provision one" in text
 
+    def test_the_brief_carries_the_clones_cautions_and_a_repeatable_build_check(self):
+        """Participants see the brief and nothing else. In the first live
+        run the clone's instructions warned that updating a plugin deletes
+        the mounted clone; nothing told the orchestrator to pass that on."""
+        text = SKILL.read_text()
+        assert "every caution the clone's instructions give" in text
+        assert "the exact check that re-proves the build" in text
+
     def test_a_failed_restore_stops_the_run(self):
         assert "If a restore fails, STOP" in SKILL.read_text()
 
