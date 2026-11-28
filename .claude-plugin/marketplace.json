@@ -59,7 +59,8 @@
         "./skills/current-datetime",
         "./skills/decision-critic",
         "./skills/marp-slide-quality",
-        "./skills/create-github-pr"
+        "./skills/create-github-pr",
+        "./skills/verifying-prs-at-runtime"
       ],
       "commands": [
         "./commands/full-code-review.md",
