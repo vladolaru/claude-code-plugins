@@ -48,9 +48,9 @@ If the review does not reach PIPELINE COMPLETE, stop and report what happened. D
 
 ## 3. Verify
 
-Run `$pirategoat-tools:pr-test` with the PR number the review used, and `battle` if it was asked.
+Run `$pirategoat-tools:pr-test` with the PR number the review used, and `battle` if it was asked. Tell the skill that the PR's head is already checked out: it then tests the commit the review read and does not move the checkout, even if the PR has gained commits since. The review that just finished is the one it attaches.
 
-The PR's head is already checked out, so `$pirategoat-tools:pr-test` switches nothing, and the review that just finished is the one it attaches.
+Whatever happens in this step, including a stop, finish with step 4. The review left the workspace on the PR branch on this command's say-so, so this command owes the question.
 
 ## 4. Restore
 

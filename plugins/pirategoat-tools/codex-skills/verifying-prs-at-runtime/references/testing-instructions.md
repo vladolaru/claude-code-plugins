@@ -14,7 +14,8 @@ Read the PR's description. Find its testing instructions by judgment: PR templat
 
 - One scenario per case the author describes: `T1`, `T2`, and so on, each with a short title.
 - Number the steps from 1 within each scenario. Each step carries the **action** and the **expected result** as the author wrote them. Keep the author's words; do not tidy them.
-- Automated checks the instructions list (a command to run, often in a collapsed block) are their own scenario.
+- Many steps state no result ("Go to WooCommerce > Settings"). For those, write `(none stated)` as the expected result and do not invent one.
+- Automated checks the instructions list (a command to run, often in a collapsed block) are their own scenario. They are the project's own tooling, run from the clone.
 - Setup the instructions state (a plugin to activate, a product to create, a setting to change) is steps too. Perform it in the environment as it stands.
 
 ## 3. Perform every step
@@ -25,8 +26,10 @@ In order, on the surface the step names. For each step record what you observed,
 |---|---|
 | `pass` | You observed what the step says to expect. |
 | `fail` | The step is unambiguous and the product did not do what it says. |
-| `blocked` | You could not judge the step: the instruction is wrong, vague, or missing a prerequisite, or the surface it needs is unavailable. Record an instruction defect against it. |
+| `blocked` | You could not judge the step. When the instruction is at fault (wrong, vague, missing a prerequisite), record an instruction defect against it. When you lacked the means (no browser, the surface is down), say so in `observed` and record no defect. |
 | `skipped` | The step depends on an earlier step that failed or was blocked. In `observed`, name the step it waited on. |
+
+A step with no stated result is judged on the action alone: `pass` when you could perform it, `fail` when performing it made the product show an error (a fatal, an error page, a crash), and `blocked` with an instruction defect when the thing it names cannot be found.
 
 Two distinctions that matter:
 

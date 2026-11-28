@@ -82,7 +82,7 @@ class TestExecutionConsent:
         text = SKILL.read_text()
         consent = text.index("**Execution consent.**")
         assert text.index("### 1. Resolve the PR and establish consent") < consent
-        assert consent < text.index("### 2. Put the PR's head in the working tree")
+        assert consent < text.index("### 2. Put the commit to test in the working tree")
 
     def test_it_applies_the_existing_rule_and_widens_the_question(self):
         text = SKILL.read_text()
@@ -143,6 +143,78 @@ class TestDraftContract:
         text = SKILL.read_text()
         for field in result._CONFIRMATION_FIELDS + result._CLAIM_FIELDS:
             assert f'"{field}"' in text
+
+
+class TestProcedureCanBeFollowed:
+    """Defects an independent read of the skill found on 2026-11-28. Each
+    would have stopped or misled a real run, and none showed in a test that
+    only checked vocabulary."""
+
+    def test_the_run_draft_exists_before_any_command_that_reads_it(self):
+        # `claims` and `save` both read run.json first. Written at save
+        # time, it made the confirmation step fail on every completed run.
+        text = SKILL.read_text()
+        written = text.index("tmp/run.json")
+        assert written < text.index("result.py\" claims --run-dir")
+        assert written < text.index("### 6. Stage T")
+
+    def test_values_printed_by_commands_are_carried_literally(self):
+        text = SKILL.read_text()
+        assert "Shell variables do not survive between commands" in text
+        assert "RUN_DIR=$(" not in text and "REVIEW_RUN=$(" not in text
+
+    def test_a_url_must_belong_to_this_repository(self):
+        assert "nameWithOwner" in SKILL.read_text()
+
+    def test_local_edits_stop_the_run_and_nothing_is_stashed(self):
+        """Testing a tree with local edits records them against the PR's
+        head, and a stash with untracked files can take the clone's own
+        environment instructions away just before preflight reads them."""
+        text = SKILL.read_text()
+        assert "git status --porcelain --untracked-files=no" in text
+        assert "workspace_setup.py" not in text
+        assert "git stash" not in text
+
+    def test_a_caller_can_say_the_head_is_already_checked_out(self):
+        assert "already checked out" in SKILL.read_text()
+
+    def test_without_a_review_the_diff_comes_from_the_pr_itself(self):
+        # A merge base against a stale or wrong remote adds commits the PR
+        # never made to what the battle stage attacks.
+        text = SKILL.read_text()
+        assert "gh pr diff" in text
+        assert "git merge-base" not in text
+
+    def test_untrusted_text_is_not_put_in_a_briefs_first_sentence(self):
+        text = SKILL.read_text()
+        assert "<title>" not in text
+
+    def test_a_failed_restore_stops_the_run(self):
+        assert "If a restore fails, STOP" in SKILL.read_text()
+
+    def test_there_is_a_path_when_a_participant_cannot_do_its_work(self):
+        text = SKILL.read_text()
+        assert "## When a participant cannot do its work" in text
+        assert "perform its brief yourself" in text
+
+    def test_the_confirmer_is_told_where_evidence_goes(self):
+        text = SKILL.read_text()
+        brief = text[text.index("You are confirming claims"):text.index("### 9. Save")]
+        assert "Save evidence under" in brief
+        assert '"evidence"' in brief
+
+    def test_a_step_with_no_stated_result_has_a_form(self):
+        text = STAGE_T.read_text()
+        assert "(none stated)" in text
+
+    def test_lacking_the_means_is_not_an_instruction_defect(self):
+        assert "record no defect" in STAGE_T.read_text()
+        assert "do not record an instruction defect" in RULES.read_text()
+
+    def test_the_projects_own_tooling_may_run_and_write_its_output(self):
+        text = RULES.read_text()
+        assert "the project's own tooling" in text
+        assert "You author nothing in the clone" in text
 
 
 class TestProcedureCallsTheScripts:

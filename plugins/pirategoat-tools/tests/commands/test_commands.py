@@ -289,6 +289,21 @@ class TestRuntimeVerificationCommands:
         content = read_command("pr-review-tested.md")
         assert "Do not start `/pr-test` after an incomplete review." in content
 
+    def test_pr_test_hands_the_pr_to_the_skill_as_given(self):
+        # Reducing a URL to its number would test this repository's PR of
+        # that number when the URL names another repository.
+        content = read_command("pr-test.md")
+        assert "as given" in content
+        assert "Extract the number" not in content
+
+    def test_the_chain_tests_the_commit_that_was_reviewed(self):
+        content = read_command("pr-review-tested.md")
+        assert "already checked out" in content
+
+    def test_the_chain_restores_even_when_verification_stops(self):
+        content = read_command("pr-review-tested.md")
+        assert "including a stop" in content
+
     def test_pr_review_is_not_changed_by_any_of_this(self):
         content = read_command("pr-review.md")
         assert "pr-test" not in content

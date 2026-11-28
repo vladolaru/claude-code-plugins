@@ -33,9 +33,19 @@ Agents judge facts; a second agent confirms every fact that can raise the verdic
 
 - **Stages claim.** Stage T says a step failed. Stage B says an attack reproduced, and how severe the defect is.
 - **The confirmer repeats.** One fresh subagent gets only what is needed to repeat each claim: the steps and the claimed observation, written by `result.py claims`. It never sees a hypothesis or a method. A claim that does not recur stays in the result with both observations and counts nowhere. This exists because the commonest cause of a false failure is the environment (a stale build, a cached response, leftover state), and one participant's word would otherwise reach the verdict unchecked.
-- **`result.py save` settles.** It refuses a failed step or reproduced attack with no confirmation, counts only confirmed claims, and takes the strictest of three values: the review's published verdict (or `COMMENT` with no review), `REQUEST_CHANGES` for any confirmed failed step, and the confirmed defects' severities through `verdict_rules.verdict_for_counts()` and `publish_verdict()`. It holds no threshold of its own, so a ladder change moves both verdicts together.
+- **`result.py save` settles.** It refuses a failed step or reproduced attack with no confirmation, refuses a review that read a different commit from the one tested, counts only confirmed claims, and takes the strictest of three values: the review's published verdict (or `COMMENT` with no review), `REQUEST_CHANGES` for any confirmed failed step, and the confirmed defects' severities through `verdict_rules.verdict_for_counts()` and `publish_verdict()`. It holds no threshold of its own, so a ladder change moves both verdicts together.
 
 Nothing lowers the review's verdict, and a run with no review never approves.
+
+The verdict line both reports open with says what ran as well as what went wrong ("5 of 6 steps passed, 1 failed; none of 4 attacks reproduced a defect"). An earlier form said only "nothing failed or reproduced", which read as a clean result over a run that had judged nothing.
+
+When a participant returns no draft twice, or reports it had no browser, the orchestrator performs that participant's brief itself. That is the only case in which it writes a participant's draft, and the report says so.
+
+## The working tree is never set aside
+
+The run stops on local edits to tracked files and never stashes. The review pipeline's `workspace_setup.py` was the first choice for the checkout and was dropped: it stashes untracked files too, and a clone's own environment instructions are often untracked, so the stash would have removed them just before preflight read them. The skill checks the PR out with `gh pr checkout` and leaves untracked files where they are.
+
+In the chain the review has already checked the PR out, and the skill is told so. It then tests that commit even if the PR has gained commits since, so the review and the run describe the same code.
 
 ## Consent comes first
 
@@ -77,6 +87,11 @@ Runtime runs live in a sibling tree of `reviews/`, so nothing that walks review 
 - **The bot.** pirategoat-bot runs the review through its own prompt and never names these commands. Nothing here is part of the cross-repo contract.
 - **A path back into the review.** Runtime results do not reach the reconciliator, the critic or the ledger. The merged comment is a new file written beside the review's report, which is never edited. Feeding runtime results into reconciliation is the natural next step once runs show how often they would have changed the review; it is a pipeline change with schema and bot-contract weight, and was left out for that reason.
 - **Derived test plans.** A PR with no usable testing instructions ends stage T with an instruction defect. Exploring beyond what the author wrote is the battle stage's job.
+
+## Known limits
+
+- **The confirmer checks that a defect recurs, not that the PR caused it.** A defect the battle stage wrongly files as `reproduced` instead of `pre_existing` will confirm and raise the verdict. The repro steps sit beside the severity in the comment for the person who decides whether to post it.
+- **The 12-attack cap is prose.** Follow-up attacks are allowed on one that reproduced, so `result.py` cannot enforce a count.
 
 ## Tests
 
