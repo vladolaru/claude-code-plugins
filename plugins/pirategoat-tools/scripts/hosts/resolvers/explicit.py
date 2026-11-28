@@ -6,7 +6,7 @@ from typing import List
 from containment import contains
 from hosts.repo_config import config_path as _config_path, load_hosts_section
 from hosts.resolvers.base import HostResolver, ResolverResult
-from hosts.types import HostEntry
+from hosts.host_types import HostEntry
 
 
 class ExplicitResolver(HostResolver):

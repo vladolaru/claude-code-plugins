@@ -615,7 +615,7 @@ def test_resolved_local_runtime_hosts_carry_their_declared_version_and_commit(tm
     header and a git HEAD; only cache slots had an identity reader."""
     import subprocess
     from hosts.resolvers.base import HostResolver, ResolverResult
-    from hosts.types import HostEntry
+    from hosts.host_types import HostEntry
 
     checkout = tmp_path / "woocommerce"
     checkout.mkdir()
@@ -653,7 +653,7 @@ def test_resolved_local_runtime_hosts_carry_their_declared_version_and_commit(tm
 def test_an_identity_read_failure_is_a_diagnostic_never_an_aborted_review(tmp_path, monkeypatch):
     from hosts import chain as chain_module
     from hosts.resolvers.base import HostResolver, ResolverResult
-    from hosts.types import HostEntry
+    from hosts.host_types import HostEntry
 
     def explode(_path):
         raise RuntimeError("git hung")

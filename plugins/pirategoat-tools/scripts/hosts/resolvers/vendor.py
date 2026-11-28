@@ -4,7 +4,7 @@ import os
 from typing import List
 
 from hosts.resolvers.base import HostResolver, ResolverResult
-from hosts.types import HostEntry
+from hosts.host_types import HostEntry
 
 
 class VendorResolver(HostResolver):

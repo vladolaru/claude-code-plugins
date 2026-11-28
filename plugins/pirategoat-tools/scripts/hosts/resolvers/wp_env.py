@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from containment import contains
 from hosts.resolvers.base import HostResolver, ResolverResult
 from hosts.scan_roots import scan_roots
-from hosts.types import HostEntry
+from hosts.host_types import HostEntry
 
 
 # The ref after `#` may carry slashes (`owner/repo#add/feature`); a pin with

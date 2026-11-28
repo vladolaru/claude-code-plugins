@@ -5,7 +5,7 @@ from typing import Any, Dict, Iterable, List
 
 from hosts.cache.manager import KNOWN_ECOSYSTEM_NAMES, cache_dir_for, ensure_fresh, slot_identity
 from hosts.resolvers.base import HostResolver, ResolverResult
-from hosts.types import HostEntry
+from hosts.host_types import HostEntry
 
 
 def _slot_entry(name: str, path: str, confidence: str, notes: Dict[str, Any]) -> HostEntry:

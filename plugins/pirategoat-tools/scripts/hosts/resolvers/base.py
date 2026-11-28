@@ -4,7 +4,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import List, Dict, Any
 
-from hosts.types import HostEntry
+from hosts.host_types import HostEntry
 
 
 @dataclass
