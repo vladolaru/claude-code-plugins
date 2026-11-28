@@ -86,7 +86,7 @@ _ATTACK_FIELDS = (
     "severity", "repro_steps", "evidence",
 )
 _CONFIRMATION_FIELDS = ("claims", "left_changed")
-_CLAIM_FIELDS = ("id", "confirmed", "observed")
+_CLAIM_FIELDS = ("id", "confirmed", "observed", "evidence")
 
 _ID_RES = {
     "scenario": (re.compile(r"T[1-9][0-9]*"), "T1"),
@@ -144,30 +144,71 @@ def _plural(count, noun):
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
 
 
+def _one_line(text):
+    """Text from a draft, on one line.
+
+    Drafts carry words written by PR authors and by participants. Folded
+    onto a line, they cannot start a heading or a new section in a brief,
+    and a reason cannot break the verdict line in two.
+    """
+    return " ".join(str(text).split())
+
+
+def _steps_clause(summary):
+    steps = summary["steps"]
+    total = sum(steps.values())
+    if not total:
+        return "no steps were run"
+    parts = [f"{steps['pass']} of {_plural(total, 'step')} passed"]
+    confirmed = summary["confirmed_failed_steps"]
+    if confirmed:
+        parts.append(f"{confirmed} failed")
+    if steps["fail"] - confirmed:
+        parts.append(f"{steps['fail'] - confirmed} failed once and did not recur")
+    not_judged = steps["blocked"] + steps["skipped"]
+    if not_judged:
+        parts.append(f"{not_judged} not judged")
+    return ", ".join(parts)
+
+
+def _attacks_clause(summary):
+    attacks = summary["attacks"]
+    total = sum(attacks.values())
+    if not total:
+        return ""
+    by_severity = summary["confirmed_defects_by_severity"]
+    defects = sum(by_severity.values())
+    if defects:
+        detail = ", ".join(
+            f"{count} {severity}" for severity, count in by_severity.items() if count
+        )
+        clause = f"{defects} of {_plural(total, 'attack')} reproduced a defect ({detail})"
+    else:
+        clause = f"none of {_plural(total, 'attack')} reproduced a defect"
+    if attacks["reproduced"] - defects:
+        clause += f", {attacks['reproduced'] - defects} did not recur"
+    return clause
+
+
 def verdict_line(status, blocked_reason, review_verdict, summary, overall):
-    """The one line both reports open with, showing the verdict's parts."""
+    """The one line both reports open with.
+
+    It says what ran as well as what went wrong. "Nothing failed" over a
+    run that judged nothing would read as a clean bill of health at the top
+    of a PR comment.
+    """
     review = (
         f"Review: {review_verdict}." if review_verdict else "Review: none attached."
     )
     if status == "blocked":
-        runtime = f"Runtime: blocked ({blocked_reason})."
+        runtime = f"blocked ({_one_line(blocked_reason)})"
     else:
-        parts = []
-        if summary["confirmed_failed_steps"]:
-            parts.append(_plural(summary["confirmed_failed_steps"], "failed step"))
-        by_severity = summary["confirmed_defects_by_severity"]
-        defects = sum(by_severity.values())
-        if defects:
-            detail = ", ".join(
-                f"{count} {severity}"
-                for severity, count in by_severity.items()
-                if count
-            )
-            parts.append(f"{_plural(defects, 'reproduced defect')} ({detail})")
-        runtime = "Runtime: " + (
-            ", ".join(parts) if parts else "nothing failed or reproduced"
-        ) + "."
-    return f"{review} {runtime} Overall: {overall}."
+        runtime = "; ".join(
+            clause
+            for clause in (_steps_clause(summary), _attacks_clause(summary))
+            if clause
+        )
+    return f"{review} Runtime: {runtime}. Overall: {overall}."
 
 
 # ---------------------------------------------------------------------------
@@ -302,7 +343,9 @@ def _validate_stage_t(stage, problems):
         _check_id(defect.get("id"), "defect", here, defect_ids, problems)
         _text(defect.get("problem"), f"{here}.problem", problems)
         scenario = defect.get("scenario")
-        if scenario is not None and scenario not in scenario_ids:
+        if scenario is not None and not (
+            isinstance(scenario, str) and scenario in scenario_ids
+        ):
             problems.append(
                 f"{here}.scenario is {scenario!r}; use null or the id of a "
                 "scenario in this draft"
@@ -403,6 +446,7 @@ def _validate_confirmation(confirmation, expected, problems):
         if not isinstance(claim.get("confirmed"), bool):
             problems.append(f"{here}.confirmed must be true or false")
         _text(claim.get("observed"), f"{here}.observed", problems)
+        _text_list(claim.get("evidence"), f"{here}.evidence", problems)
     for missing in (claim_id for claim_id in expected if claim_id not in answered):
         problems.append(
             f"{where}.claims has no entry for {missing}; every failed step and "
@@ -413,14 +457,31 @@ def _validate_confirmation(confirmation, expected, problems):
     return answered, left_changed if isinstance(left_changed, list) else []
 
 
-def _review_verdict(review_run, problems):
-    """The attached review's published verdict; None when no review is attached."""
+def _review_verdict(review_run, head_sha, problems):
+    """The attached review's published verdict; None when no review is attached.
+
+    A review counts only for the commit it reviewed. The procedure attaches
+    one on that condition, and this checks it, since both ids are at hand
+    and a stale verdict would otherwise become the floor unnoticed.
+    """
     if review_run is None:
         return None
     payload = collect_json_object(
         artifact_path(review_run, "pipeline_result"), "review_run result", problems
     )
-    if payload is None:
+    context = collect_json_object(
+        artifact_path(review_run, "review_context"), "review_run context", problems
+    )
+    if payload is None or context is None:
+        return None
+    git = context.get("git")
+    reviewed = git.get("head_sha") if isinstance(git, dict) else None
+    if reviewed != head_sha:
+        problems.append(
+            f"review_run reviewed {reviewed}, and this run tested {head_sha}; "
+            "a review of another commit is not attached. Set "
+            f"{DRAFT_FILES['run']}.review_run to null"
+        )
         return None
     verdict = payload.get("verdict")
     if verdict not in PUBLISHED_VERDICTS:
@@ -467,6 +528,7 @@ def _with_claim(entry, claim):
     if claim is not None:
         settled["confirmed"] = claim["confirmed"]
         settled["confirmer_observed"] = claim["observed"]
+        settled["confirmer_evidence"] = list(claim["evidence"])
     return settled
 
 
@@ -537,7 +599,9 @@ def save(run_dir):
             claims, confirmer_left_changed = _validate_confirmation(
                 confirmation, claims_to_confirm(stage_t, stage_b), problems
             )
-    review_verdict = _review_verdict(run.get("review_run"), problems)
+    review_verdict = _review_verdict(
+        run.get("review_run"), run["pr"]["head_sha"], problems
+    )
     if problems:
         return None, problems
     result = build_result(
@@ -550,43 +614,55 @@ def save(run_dir):
 def claims_brief(stage_t, stage_b):
     """What the confirmer needs to repeat each claim, and nothing else.
 
-    A failed step carries its scenario's steps up to and including it; a
-    reproduced attack carries its repro steps. The stage's hypothesis and
-    method stay out: the confirmer must not inherit the stage's reasoning.
+    A failed step carries its scenario's steps up to and including it, as
+    the first tester walked them: a step that tester did not perform (it was
+    blocked or skipped) is named as not performed and its text is withheld,
+    so a refused command does not come back as an instruction. A reproduced
+    attack carries its repro steps. The stage's hypothesis and method stay
+    out: the confirmer must not inherit the stage's reasoning. Every value
+    is folded onto one line, so nothing a draft holds can add a section.
     """
     lines = ["# Claims to confirm", ""]
     for scenario in stage_t["scenarios"]:
         for step in scenario["steps"]:
             if step["result"] != "fail":
                 continue
-            lines.append(f"## {scenario['id']}.{step['n']}: {scenario['title']}")
+            lines.append(
+                f"## {scenario['id']}.{step['n']}: {_one_line(scenario['title'])}"
+            )
             lines.append("")
             lines.append("Perform these steps in order:")
             lines.append("")
             for earlier in scenario["steps"]:
                 if earlier["n"] > step["n"]:
                     continue
+                if earlier["result"] in ("blocked", "skipped"):
+                    lines.append(
+                        f"{earlier['n']}. (Not performed by the first tester: "
+                        f"{earlier['result']}. Do not perform it.)"
+                    )
+                    continue
                 lines.append(
-                    f"{earlier['n']}. {earlier['action']} Expected: "
-                    f"{earlier['expected']}"
+                    f"{earlier['n']}. {_one_line(earlier['action'])} Expected: "
+                    f"{_one_line(earlier['expected'])}"
                 )
             lines.append("")
             lines.append(
                 f"Claim: step {step['n']} did not meet its expected result. "
-                f"Claimed observation: {step['observed']}"
+                f"Claimed observation: {_one_line(step['observed'])}"
             )
             lines.append("")
     for attack in (stage_b or {}).get("attacks", []):
         if attack["result"] != "reproduced":
             continue
-        lines.append(f"## {attack['id']}: {attack['target']}")
+        lines.append(f"## {attack['id']}: {_one_line(attack['target'])}")
         lines.append("")
         lines.append("Perform these steps in order:")
         lines.append("")
         for number, repro_step in enumerate(attack["repro_steps"], start=1):
-            lines.append(f"{number}. {repro_step}")
+            lines.append(f"{number}. {_one_line(repro_step)}")
         lines.append("")
-        lines.append(f"Claimed observation: {attack['observed']}")
+        lines.append(f"Claimed observation: {_one_line(attack['observed'])}")
         lines.append("")
     return "\n".join(lines)
 

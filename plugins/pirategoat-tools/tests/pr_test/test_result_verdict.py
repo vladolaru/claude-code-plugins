@@ -13,12 +13,12 @@ from review.verdict_rules import (
 REVIEWS = [None, *result.PUBLISHED_VERDICTS]
 
 
-def _summary(failed=0, **severities):
+def _summary(failed=0, steps=None, attacks=None, **severities):
     by_severity = {severity: 0 for severity in VALID_SEVERITIES}
     by_severity.update(severities)
     return {
-        "steps": {},
-        "attacks": {},
+        "steps": {**{name: 0 for name in result.STEP_RESULTS}, **(steps or {})},
+        "attacks": {**{name: 0 for name in result.ATTACK_RESULTS}, **(attacks or {})},
         "confirmed_failed_steps": failed,
         "confirmed_defects_by_severity": by_severity,
     }
@@ -114,24 +114,58 @@ class TestOverallVerdict:
 
 
 class TestVerdictLine:
+    """The line a PR comment opens with must say what ran, not only what
+    went wrong: "nothing failed" over a run that judged nothing reads as a
+    clean bill of health."""
+
     @pytest.mark.parametrize(("review", "summary", "overall", "expected"), [
-        ("COMMENT", _summary(failed=1, medium=1), "REQUEST_CHANGES",
-         "Review: COMMENT. Runtime: 1 failed step, 1 reproduced defect "
-         "(1 medium). Overall: REQUEST_CHANGES."),
-        (None, _summary(), "COMMENT",
-         "Review: none attached. Runtime: nothing failed or reproduced. "
-         "Overall: COMMENT."),
-        ("APPROVE", _summary(failed=2, high=1, low=2), "REQUEST_CHANGES",
-         "Review: APPROVE. Runtime: 2 failed steps, 3 reproduced defects "
-         "(1 high, 2 low). Overall: REQUEST_CHANGES."),
+        ("COMMENT",
+         _summary(failed=1, medium=1, steps={"pass": 5, "fail": 1},
+                  attacks={"reproduced": 1, "held": 3}),
+         "REQUEST_CHANGES",
+         "Review: COMMENT. Runtime: 5 of 6 steps passed, 1 failed; 1 of 4 "
+         "attacks reproduced a defect (1 medium). Overall: REQUEST_CHANGES."),
+        (None, _summary(steps={"pass": 1}), "COMMENT",
+         "Review: none attached. Runtime: 1 of 1 step passed. Overall: COMMENT."),
+        ("APPROVE",
+         _summary(failed=2, high=1, low=2, steps={"pass": 3, "fail": 2},
+                  attacks={"reproduced": 3, "pre_existing": 1}),
+         "REQUEST_CHANGES",
+         "Review: APPROVE. Runtime: 3 of 5 steps passed, 2 failed; 3 of 4 "
+         "attacks reproduced a defect (1 high, 2 low). Overall: REQUEST_CHANGES."),
+        ("APPROVE", _summary(attacks={"held": 2, "not_runnable": 1},
+                             steps={"pass": 2}), "APPROVE",
+         "Review: APPROVE. Runtime: 2 of 2 steps passed; none of 3 attacks "
+         "reproduced a defect. Overall: APPROVE."),
     ])
-    def test_shows_each_part_of_the_verdict(self, review, summary, overall, expected):
+    def test_shows_what_ran_and_each_part_of_the_verdict(
+        self, review, summary, overall, expected
+    ):
         line = result.verdict_line("completed", None, review, summary, overall)
         assert line == expected
 
-    def test_a_blocked_run_says_why(self):
+    def test_a_run_that_judged_nothing_does_not_read_as_clean(self):
+        line = result.verdict_line("completed", None, "APPROVE", _summary(), "APPROVE")
+        assert line == "Review: APPROVE. Runtime: no steps were run. Overall: APPROVE."
+
+    def test_steps_that_could_not_be_judged_are_counted(self):
+        summary = _summary(steps={"pass": 1, "blocked": 2, "skipped": 1})
+        line = result.verdict_line("completed", None, None, summary, "COMMENT")
+        assert "Runtime: 1 of 4 steps passed, 3 not judged." in line
+
+    def test_claims_that_did_not_recur_are_said_so(self):
+        summary = _summary(
+            steps={"pass": 2, "fail": 1}, attacks={"reproduced": 1, "held": 1}
+        )
+        line = result.verdict_line("completed", None, None, summary, "COMMENT")
+        assert (
+            "Runtime: 2 of 3 steps passed, 1 failed once and did not recur; "
+            "none of 2 attacks reproduced a defect, 1 did not recur." in line
+        )
+
+    def test_a_blocked_run_says_why_on_one_line(self):
         line = result.verdict_line(
-            "blocked", "no environment proved out", "APPROVE", _summary(), "APPROVE"
+            "blocked", "no environment\nproved out", "APPROVE", _summary(), "APPROVE"
         )
         assert line == (
             "Review: APPROVE. Runtime: blocked (no environment proved out). "
