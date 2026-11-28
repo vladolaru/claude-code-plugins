@@ -1,0 +1,347 @@
+"""The save channel: drafts in, one validated runtime-result.json out."""
+
+import copy
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from pr_test import result
+
+SCRIPT = Path(result.__file__).resolve()
+
+
+def _run(**overrides):
+    run = {
+        "status": "completed",
+        "blocked_reason": None,
+        "pr": {"number": 7, "head_sha": "a" * 40},
+        "review_run": None,
+        "environment": {
+            "address": "http://localhost:8082",
+            "sources": ["docker-compose.yml"],
+            "serves_clone_proof": "the mounted plugin path resolves to this clone",
+            "build_proof": "the built asset hash matches the checkout",
+        },
+    }
+    run.update(overrides)
+    return run
+
+
+def _step(n, outcome="pass"):
+    return {
+        "n": n, "action": f"Do thing {n}.", "expected": f"Thing {n} shows.",
+        "observed": f"Thing {n} showed.", "result": outcome,
+        "evidence": [f"evidence/t1-{n}.png"],
+    }
+
+
+def _stage_t(*outcomes):
+    steps = [_step(n, outcome) for n, outcome in enumerate(outcomes or ("pass",), 1)]
+    return {
+        "scenarios": [{"id": "T1", "title": "Refund an order", "steps": steps}],
+        "instruction_defects": [],
+        "left_changed": [],
+    }
+
+
+def _attack(attack_id="B1", outcome="held", severity=None):
+    return {
+        "id": attack_id, "target": "Refund amount", "hypothesis": "h",
+        "method": "m", "source": "diff", "result": outcome,
+        "observed": "The total went negative.", "severity": severity,
+        "repro_steps": ["Open the order.", "Refund 0.001."] if outcome in (
+            "reproduced", "pre_existing") else None,
+        "evidence": [],
+    }
+
+
+def _stage_b(*attacks):
+    return {"attacks": list(attacks), "cut": [], "left_changed": []}
+
+
+def _claims(**answers):
+    return {
+        "claims": [
+            {"id": claim_id.replace("_", "."), "confirmed": confirmed,
+             "observed": "Saw it again." if confirmed else "It passed this time."}
+            for claim_id, confirmed in answers.items()
+        ],
+        "left_changed": [],
+    }
+
+
+@pytest.fixture
+def run_dir(tmp_path):
+    directory = tmp_path / "run"
+    (directory / "tmp").mkdir(parents=True)
+    return directory
+
+
+def _write(run_dir, key, payload):
+    (run_dir / "tmp" / result.DRAFT_FILES[key]).write_text(json.dumps(payload))
+
+
+def _review_run(tmp_path, verdict):
+    review = tmp_path / "review-run"
+    review.mkdir()
+    (review / "pipeline-result.json").write_text(json.dumps({"verdict": verdict}))
+    return str(review)
+
+
+def _published(run_dir):
+    return run_dir / "runtime-result.json"
+
+
+class TestSave:
+    def test_a_clean_run_is_published_with_the_floor_verdict(self, run_dir):
+        _write(run_dir, "run", _run())
+        _write(run_dir, "stage_t", _stage_t("pass", "pass"))
+        saved, problems = result.save(run_dir)
+        assert problems == []
+        assert json.loads(_published(run_dir).read_text()) == saved
+        assert saved["schema"] == result.RESULT_SCHEMA
+        assert saved["overall_verdict"] == "COMMENT"
+        assert saved["review_verdict"] is None
+        assert saved["attacks"] is None
+        assert saved["summary"]["steps"]["pass"] == 2
+
+    def test_a_confirmed_failed_step_requests_changes_and_carries_the_claim(
+        self, run_dir
+    ):
+        _write(run_dir, "run", _run())
+        _write(run_dir, "stage_t", _stage_t("pass", "fail"))
+        _write(run_dir, "confirmation", _claims(T1_2=True))
+        saved, problems = result.save(run_dir)
+        assert problems == []
+        assert saved["overall_verdict"] == "REQUEST_CHANGES"
+        step = saved["scenarios"][0]["steps"][1]
+        assert (step["result"], step["confirmed"]) == ("fail", True)
+        assert step["confirmer_observed"] == "Saw it again."
+
+    def test_a_claim_that_did_not_recur_stays_visible_and_counts_nowhere(
+        self, run_dir
+    ):
+        _write(run_dir, "run", _run())
+        _write(run_dir, "stage_t", _stage_t("fail"))
+        _write(run_dir, "confirmation", _claims(T1_1=False))
+        saved, _ = result.save(run_dir)
+        step = saved["scenarios"][0]["steps"][0]
+        assert (step["result"], step["confirmed"]) == ("fail", False)
+        assert saved["summary"]["confirmed_failed_steps"] == 0
+        assert saved["overall_verdict"] == "COMMENT"
+
+    @pytest.mark.parametrize(("severity", "expected"), [
+        ("high", "REQUEST_CHANGES"), ("medium", "COMMENT"), ("low", "APPROVE"),
+    ])
+    def test_a_confirmed_defect_raises_an_approving_review_by_severity(
+        self, run_dir, tmp_path, severity, expected
+    ):
+        _write(run_dir, "run", _run(review_run=_review_run(tmp_path, "APPROVE")))
+        _write(run_dir, "stage_t", _stage_t("pass"))
+        _write(run_dir, "stage_b", _stage_b(_attack("B1", "reproduced", severity)))
+        _write(run_dir, "confirmation", _claims(B1=True))
+        saved, problems = result.save(run_dir)
+        assert problems == []
+        assert saved["review_verdict"] == "APPROVE"
+        assert saved["overall_verdict"] == expected
+        assert saved["attacks"][0]["confirmed"] is True
+
+    def test_pre_existing_and_held_attacks_need_no_confirmation(self, run_dir):
+        _write(run_dir, "run", _run())
+        _write(run_dir, "stage_t", _stage_t("pass"))
+        _write(run_dir, "stage_b", _stage_b(
+            _attack("B1", "pre_existing"), _attack("B2", "held"),
+        ))
+        saved, problems = result.save(run_dir)
+        assert problems == []
+        assert saved["overall_verdict"] == "COMMENT"
+        assert "confirmed" not in saved["attacks"][0]
+
+    def test_a_blocked_run_needs_only_its_run_draft(self, run_dir, tmp_path):
+        _write(run_dir, "run", _run(
+            status="blocked", blocked_reason="no environment proved out",
+            environment=None, review_run=_review_run(tmp_path, "COMMENT"),
+        ))
+        saved, problems = result.save(run_dir)
+        assert problems == []
+        assert saved["scenarios"] == [] and saved["attacks"] is None
+        assert saved["overall_verdict"] == "COMMENT"
+        assert "blocked (no environment proved out)" in saved["verdict_line"]
+
+    def test_what_every_participant_left_changed_is_joined(self, run_dir):
+        stage_t = _stage_t("fail")
+        stage_t["left_changed"] = ["Order 41 could not be deleted."]
+        stage_b = _stage_b(_attack())
+        stage_b["left_changed"] = ["A test-mode customer remains."]
+        claims = _claims(T1_1=True)
+        claims["left_changed"] = ["Order 42 remains."]
+        _write(run_dir, "run", _run())
+        _write(run_dir, "stage_t", stage_t)
+        _write(run_dir, "stage_b", stage_b)
+        _write(run_dir, "confirmation", claims)
+        saved, _ = result.save(run_dir)
+        assert saved["left_changed"] == [
+            "Order 41 could not be deleted.", "A test-mode customer remains.",
+            "Order 42 remains.",
+        ]
+
+
+def _mutated(payload, path, value):
+    """A deep copy of `payload` with the value at `path` replaced."""
+    changed = copy.deepcopy(payload)
+    target = changed
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    return changed
+
+
+REJECTIONS = [
+    # (draft key, base payload, path, bad value, text the problem must carry)
+    ("run", _run(), ["overall_verdict"], "APPROVE", "run.json.overall_verdict is not a draft field"),
+    ("run", _run(), ["status"], "done", "run.json.status is 'done' (allowed: completed, blocked)"),
+    ("run", _run(), ["environment"], None, "run.json.environment must be an object"),
+    ("run", _run(), ["environment", "sources"], [], "run.json.environment.sources must not be empty"),
+    ("run", _run(), ["pr", "head_sha"], "abc123", "run.json.pr.head_sha must be the full commit id"),
+    ("run", _run(), ["blocked_reason"], "why", "run.json.blocked_reason is only for a blocked run"),
+    ("stage_t", _stage_t("pass"), ["scenarios", 0, "steps", 0, "result"], "failed",
+     "stage-t.json.scenarios[0].steps[0].result is 'failed' (allowed: pass, fail, blocked, skipped)"),
+    ("stage_t", _stage_t("pass"), ["scenarios", 0, "id"], "S1", "stage-t.json.scenarios[0].id is 'S1'; it must look like T1"),
+    ("stage_t", _stage_t("pass"), ["scenarios", 0, "steps", 0, "confirmed"], True,
+     "stage-t.json.scenarios[0].steps[0].confirmed is not a draft field"),
+    ("stage_t", _stage_t("pass"), ["instruction_defects"],
+     [{"id": "D1", "scenario": "T9", "step": None, "problem": "p"}],
+     "stage-t.json.instruction_defects[0].scenario is 'T9'"),
+    ("stage_b", _stage_b(_attack()), ["attacks", 0, "result"], "broken",
+     "stage-b.json.attacks[0].result is 'broken' (allowed: reproduced, pre_existing, held, not_runnable)"),
+    ("stage_b", _stage_b(_attack()), ["attacks", 0, "severity"], "high",
+     "stage-b.json.attacks[0].severity is only for a reproduced attack"),
+    ("stage_b", _stage_b(_attack()), ["attacks", 0, "source"], "hunch",
+     "stage-b.json.attacks[0].source is 'hunch'"),
+    ("stage_b", _stage_b(_attack("B1", "reproduced", "high")), ["attacks", 0, "severity"], None,
+     "stage-b.json.attacks[0].severity is None (allowed: critical, high, medium, low, info)"),
+    ("stage_b", _stage_b(_attack("B1", "reproduced", "high")), ["attacks", 0, "repro_steps"], [],
+     "stage-b.json.attacks[0].repro_steps must not be empty"),
+]
+
+
+class TestSaveRejects:
+    @pytest.mark.parametrize(
+        ("key", "base", "path", "bad", "expected"), REJECTIONS,
+        ids=[case[4][:60] for case in REJECTIONS],
+    )
+    def test_a_bad_draft_is_named_and_nothing_is_written(
+        self, run_dir, key, base, path, bad, expected
+    ):
+        drafts = {"run": _run(), "stage_t": _stage_t("pass"), "stage_b": _stage_b()}
+        drafts[key] = _mutated(base, path, bad)
+        for name, payload in drafts.items():
+            _write(run_dir, name, payload)
+        saved, problems = result.save(run_dir)
+        assert saved is None
+        assert any(expected in problem for problem in problems), problems
+        assert not _published(run_dir).exists()
+
+    def test_an_unconfirmed_claim_blocks_the_save_and_names_the_claims(self, run_dir):
+        _write(run_dir, "run", _run())
+        _write(run_dir, "stage_t", _stage_t("pass", "fail"))
+        _write(run_dir, "stage_b", _stage_b(_attack("B1", "reproduced", "high")))
+        saved, problems = result.save(run_dir)
+        assert saved is None
+        assert len(problems) == 1
+        assert "confirmation.json is missing" in problems[0]
+        assert "T1.2, B1" in problems[0]
+        assert not _published(run_dir).exists()
+
+    def test_every_claim_needs_exactly_one_answer_about_a_real_claim(self, run_dir):
+        _write(run_dir, "run", _run())
+        _write(run_dir, "stage_t", _stage_t("fail", "fail"))
+        _write(run_dir, "confirmation", _claims(T1_1=True, T9_9=True))
+        saved, problems = result.save(run_dir)
+        assert saved is None
+        assert any("'T9.9', which is not a failed step" in p for p in problems)
+        assert any("no entry for T1.2" in p for p in problems)
+
+    @pytest.mark.parametrize("verdict", ["BLOCK", "approve", None])
+    def test_only_a_review_that_published_a_verdict_can_be_attached(
+        self, run_dir, tmp_path, verdict
+    ):
+        _write(run_dir, "run", _run(review_run=_review_run(tmp_path, verdict)))
+        _write(run_dir, "stage_t", _stage_t("pass"))
+        saved, problems = result.save(run_dir)
+        assert saved is None
+        assert any("review_run verdict is" in problem for problem in problems)
+
+    def test_a_missing_run_draft_is_a_named_problem(self, run_dir):
+        saved, problems = result.save(run_dir)
+        assert saved is None
+        assert problems and "run.json file not found" in problems[0]
+
+
+class TestClaimsBrief:
+    def test_a_failed_step_carries_its_scenario_up_to_that_step(self):
+        brief = result.claims_brief(_stage_t("pass", "fail", "skipped"), None)
+        assert "## T1.2: Refund an order" in brief
+        assert "1. Do thing 1. Expected: Thing 1 shows." in brief
+        assert "2. Do thing 2. Expected: Thing 2 shows." in brief
+        assert "Do thing 3." not in brief
+        assert "Claimed observation: Thing 2 showed." in brief
+
+    def test_an_attack_carries_its_repro_steps_and_none_of_the_reasoning(self):
+        attack = _attack("B1", "reproduced", "high")
+        attack["hypothesis"] = "ROUNDING-HYPOTHESIS"
+        attack["method"] = "FUZZ-METHOD"
+        brief = result.claims_brief(_stage_t("pass"), _stage_b(attack))
+        assert "## B1: Refund amount" in brief
+        assert "2. Refund 0.001." in brief
+        assert "Claimed observation: The total went negative." in brief
+        assert "ROUNDING-HYPOTHESIS" not in brief
+        assert "FUZZ-METHOD" not in brief
+
+
+def _cli(action, run_dir):
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), action, "--run-dir", str(run_dir)],
+        capture_output=True, text=True,
+    )
+
+
+class TestCli:
+    def test_claims_lists_the_ids_and_writes_the_brief(self, run_dir):
+        _write(run_dir, "run", _run())
+        _write(run_dir, "stage_t", _stage_t("pass", "fail"))
+        proc = _cli("claims", run_dir)
+        brief = run_dir / "tmp" / result.CLAIMS_BRIEF
+        assert proc.returncode == 0
+        assert proc.stdout.splitlines() == ["CLAIMS: T1.2", f"BRIEF: {brief}"]
+        assert "## T1.2" in brief.read_text()
+
+    def test_claims_says_none_and_writes_no_brief_when_nothing_failed(self, run_dir):
+        _write(run_dir, "run", _run())
+        _write(run_dir, "stage_t", _stage_t("pass"))
+        proc = _cli("claims", run_dir)
+        assert proc.stdout.strip() == "CLAIMS: none"
+        assert not (run_dir / "tmp" / result.CLAIMS_BRIEF).exists()
+
+    def test_save_prints_the_verdict_and_its_line(self, run_dir):
+        _write(run_dir, "run", _run())
+        _write(run_dir, "stage_t", _stage_t("pass"))
+        proc = _cli("save", run_dir)
+        assert proc.returncode == 0
+        assert proc.stdout.splitlines() == [
+            "SAVED runtime-result.json",
+            "OVERALL_VERDICT: COMMENT",
+            "VERDICT_LINE: Review: none attached. Runtime: nothing failed or "
+            "reproduced. Overall: COMMENT.",
+        ]
+
+    def test_save_reports_every_problem_and_says_nothing_was_written(self, run_dir):
+        _write(run_dir, "run", _run(status="done"))
+        proc = _cli("save", run_dir)
+        assert proc.returncode == 1
+        assert proc.stdout == ""
+        assert "INVALID runtime result: run.json.status is 'done'" in proc.stderr
+        assert "Nothing was written." in proc.stderr
