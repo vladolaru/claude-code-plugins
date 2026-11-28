@@ -1,0 +1,83 @@
+# Runtime verification (`/pr-test`)
+
+Read this before changing `/pr-test`, `/pr-review-tested`, the `verifying-prs-at-runtime` skill, or anything under `scripts/pr_test/`. The skill carries the run-time instructions; this document carries why it is built this way, so you can see which decision a change is about to undo.
+
+## Shape
+
+```
+/pr-review-tested [PR] [battle]            (chain: holds no logic of either)
+  ├─ /pr-review ...                        unchanged; runs to PIPELINE COMPLETE
+  └─ /pr-test [PR] [battle]                (entry point: parses arguments)
+      └─ skills/verifying-prs-at-runtime/SKILL.md      the whole procedure
+          ├─ run_paths.py allocate-pr-test             run directory
+          ├─ preflight                                 environment-brief.md
+          ├─ stage T        subagent → tmp/stage-t.json
+          ├─ stage B        subagent → tmp/stage-b.json        (battle only)
+          ├─ result.py claims → confirmer subagent → tmp/confirmation.json
+          ├─ result.py save                            runtime-result.json
+          └─ the orchestrator writes runtime-report.md and review-comment.md
+```
+
+## Why it runs after the review pipeline and not inside it
+
+- **Shared services are read-only during a review.** The reviewer protocol forbids changing the database or containers while reviewers probe in parallel. A runtime run creates orders and flips settings.
+- **Reviewers time out at 20 minutes** (`DEFAULT_AGENT_TIMEOUT`), and step 8 stops anything slower. A browser-driven run is slower.
+- **A registry reviewer lands in the manifest and the telemetry by construction.** This work records no telemetry, on purpose.
+- **The battle stage's best input is the settled ledger,** which exists only after step 10 has applied the critic's adjustments.
+
+`/pr-review-tested` therefore runs `/pr-review` to completion first, step 12 included. `pipeline.py` calls `telemetry.finalize()` at the last active step, which is step 12 in an interactive run, so the chain must not hold that call back: doing so would put the runtime work inside the review's recorded duration. The chain changes one thing only: it answers step 12's restore question with "not yet" and asks it again at its own end.
+
+## Who decides what
+
+Agents judge facts; a second agent confirms every fact that can raise the verdict; a script does the arithmetic.
+
+- **Stages claim.** Stage T says a step failed. Stage B says an attack reproduced, and how severe the defect is.
+- **The confirmer repeats.** One fresh subagent gets only what is needed to repeat each claim: the steps and the claimed observation, written by `result.py claims`. It never sees a hypothesis or a method. A claim that does not recur stays in the result with both observations and counts nowhere. This exists because the commonest cause of a false failure is the environment (a stale build, a cached response, leftover state), and one participant's word would otherwise reach the verdict unchecked.
+- **`result.py save` settles.** It refuses a failed step or reproduced attack with no confirmation, counts only confirmed claims, and takes the strictest of three values: the review's published verdict (or `COMMENT` with no review), `REQUEST_CHANGES` for any confirmed failed step, and the confirmed defects' severities through `verdict_rules.verdict_for_counts()` and `publish_verdict()`. It holds no threshold of its own, so a ladder change moves both verdicts together.
+
+Nothing lowers the review's verdict, and a run with no review never approves.
+
+## Consent comes first
+
+The run checks out, builds and drives the PR's code in an environment that may hold sign-ins, connections to other local services and test keys. Step 1 of the skill applies `/switch-to`'s **Execution consent** rule by reference, as `/pr-branch-update` does: a same-repository PR and the user's own fork PR proceed, and anyone else's fork PR needs a yes. The question is wider than the one `/switch-to` asks, because here the code is built and run, not only checked out. `/pr-review-tested` asks before the review starts, so a denial costs nothing.
+
+Typing the command is consent to run a PR the user could already be running; it is not consent to run a stranger's code. An earlier draft of the design treated it as both.
+
+## The environment is identified, not declared
+
+The skill requires no file name and no layout from the reviewed clone. Preflight must prove four facts about one environment: it is local, it serves this clone, it serves the PR head, and it can be driven. The facts may come from the clone's own instructions, its environment configuration, or a read-only look at what is running; the proofs, not the source, decide what counts. "Serves this clone" is what stops a run from testing a sibling clone's environment that happens to be up.
+
+A clone's instructions about its own environment win over anything inferred, which is how a maintainer's own convention keeps working without the plugin naming it. `tests/pr_test/test_skill_contract.py` fails if a skill file starts naming an environment document.
+
+## State: cleanup by default, snapshot by declaration
+
+Every participant removes what it created through the product's own means and lists what it could not undo. The plugin holds no export or restore logic, for two reasons found when this was designed: setups differ (a CLI inside a Compose container in one clone, wp-env in another), and a database restore is not a full baseline for a connected environment, because the services the environment talks to keep whatever the run created.
+
+A snapshot is used only where the clone's instructions declare the commands to take one, restore it and flush afterwards. The orchestrator then restores it after each participant. The battle stage runs without a snapshot too.
+
+## Run layout
+
+Runtime runs live in a sibling tree of `reviews/`, so nothing that walks review runs sees one, and the review `KINDS` are unchanged:
+
+```text
+~/.pirategoat-tools/pr-tests/<safe-repo>/<safe-target>/runs/<run-id>/
+├── environment-brief.md     # preflight's proven facts, handed to every participant
+├── runtime-result.json      # schema 1; written only by result.py save
+├── runtime-report.md        # authored by the orchestrator from the result
+├── review-comment.md        # merged PR comment draft; only with an attached review
+├── evidence/                # screenshots, request logs, command output
+└── tmp/                     # the four drafts, claims.md, pr-body.md, scratch
+```
+
+`run_paths.py` allocates it (`allocate-pr-test`, newest ten kept) and owns the four root filenames in `PR_TEST_ARTIFACTS`. `result.py` owns the draft filenames in `DRAFT_FILES`.
+
+## What is deliberately absent
+
+- **Telemetry.** Nothing here imports the telemetry modules or the manifest builders; `tests/pr_test/test_no_telemetry.py` loads the module in a fresh interpreter and fails if one arrives, directly or through an import.
+- **The bot.** pirategoat-bot runs the review through its own prompt and never names these commands. Nothing here is part of the cross-repo contract.
+- **A path back into the review.** Runtime results do not reach the reconciliator, the critic or the ledger. The merged comment is a new file written beside the review's report, which is never edited. Feeding runtime results into reconciliation is the natural next step once runs show how often they would have changed the review; it is a pipeline change with schema and bot-contract weight, and was left out for that reason.
+- **Derived test plans.** A PR with no usable testing instructions ends stage T with an instruction defect. Exploring beyond what the author wrote is the battle stage's job.
+
+## Tests
+
+`tests/pr_test/` holds four files: the verdict arithmetic, the save channel, the no-telemetry guard, and the skill contract, which ties the prose participants read (draft filenames, result vocabulary, the JSON examples' fields) to what `result.py` accepts. A rename on one side fails there instead of at the end of a long run.
