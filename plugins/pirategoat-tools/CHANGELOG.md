@@ -5,6 +5,13 @@ All notable changes to the pirategoat-tools plugin will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.125.0] - 2026-11-28
+
+### Added
+
+- `/pr-test [PR] [battle]` verifies a PR by running it in the clone's own local environment: it follows the PR's testing instructions end to end and, with `battle`, also attacks the changed behavior. It writes a runtime report and, when a review of the same head exists, a merged PR comment draft.
+- `/pr-review-tested [PR] [battle]` runs `/pr-review` and then `/pr-test` in one go.
+
 ## [1.124.1] - 2026-11-28
 
 ### Fixed
