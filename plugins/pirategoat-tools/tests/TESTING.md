@@ -17,6 +17,7 @@ tests/
 ├── test_git_paths.py                 # Shared Git C-quoted path grammar tests
 ├── test_pytest_layout.py             # Repo-wide guard: no __init__.py under any plugin's tests/
 ├── test_plugin_root_hook.py          # hooks/init-plugin-root.sh: per-session plugin-root pointer contract
+├── test_stdlib_shadowing.py          # Repo-wide guard: no module named like a standard library module
 ├── review/                           # Tests for scripts/review/
 │   ├── test_pipeline.py              # briefings.py through the pipeline.py compatibility facade
 │   ├── test_pipeline_infra.py        # pipeline.py + pipeline_contract.py routing, state, and CLI
@@ -88,7 +89,7 @@ tests/
 │   ├── test_ecosystem_cache_cli.py   # ecosystem_cache.py CLI tests
 │   ├── test_host_context.py          # host_context.py CLI tests
 │   ├── test_identity.py              # identity.py: a local checkout's declared version and git identity
-│   ├── test_types.py                 # Host-context data type tests
+│   ├── test_host_types.py            # Host-context data type tests
 │   ├── cache/
 │   │   └── test_manager.py           # Ecosystem cache manager tests
 │   ├── fixtures/                     # Resolver test fixtures (.keep only — populated at test time)

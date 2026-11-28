@@ -4,7 +4,7 @@ import re
 from pathlib import Path
 from typing import get_args
 
-from hosts.types import (
+from hosts.host_types import (
     BannerReason,
     HostEntry,
     HostContextManifest,

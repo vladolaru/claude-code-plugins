@@ -30,7 +30,7 @@ from hosts.resolvers.vendor import VendorResolver
 from hosts.resolvers.wp_env import WpEnvResolver
 from hosts.identity import path_identity
 from hosts.scan_roots import scan_roots
-from hosts.types import Banner, HostContextManifest, HostEntry
+from hosts.host_types import Banner, HostContextManifest, HostEntry
 
 
 # Priority order: lower index = higher priority for dedup.

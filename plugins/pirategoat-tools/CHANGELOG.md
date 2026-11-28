@@ -5,6 +5,12 @@ All notable changes to the pirategoat-tools plugin will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.124.1] - 2026-11-28
+
+### Fixed
+
+- `scripts/hosts/host_context.py` and `scripts/hosts/ecosystem_cache.py` run again when called by their path on Python 3.14 and later. A module named `types` beside them was being imported in place of the standard library's, so both stopped with an import error before doing anything.
+
 ## [1.124.0] - 2026-11-06
 
 ### Added
