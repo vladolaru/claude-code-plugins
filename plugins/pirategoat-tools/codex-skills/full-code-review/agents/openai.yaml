@@ -2,7 +2,7 @@
 # Source: ./commands/full-code-review.md
 interface:
   display_name: "Full Code Review"
-  short_description: "Run a full multi-agent code review on the current branch's changes (no PR."
+  short_description: "[branch | git-range] [refresh deps] - Run a full multi-agent code review on the current branch's changes"
   default_prompt: "Use $pirategoat-tools:full-code-review."
 policy:
   allow_implicit_invocation: false

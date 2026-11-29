@@ -1,6 +1,6 @@
 {
   "name": "yoloing-safe",
-  "version": "1.14.0",
+  "version": "1.14.1",
   "description": "YOLO mode safety net - PreToolUse guardrails that block destructive commands (rm -rf, disk formatting, data exfiltration), gate risky-but-maybe-intentional actions with host-aware behavior, and nudge the agent toward safer alternatives. Configurable credential file protection. Because shipping fast shouldn't mean losing your home directory.",
   "author": {
     "name": "Vlad Olaru",
@@ -18,7 +18,7 @@
   ],
   "interface": {
     "displayName": "YOLOing Safe",
-    "shortDescription": "YOLO mode safety net - PreToolUse guardrails that block destructive commands (rm -rf, disk formatting, data.",
+    "shortDescription": "YOLO mode safety net - PreToolUse guardrails that block destructive commands",
     "longDescription": "YOLO mode safety net - PreToolUse guardrails that block destructive commands (rm -rf, disk formatting, data exfiltration), gate risky-but-maybe-intentional actions with host-aware behavior, and nudge the agent toward safer alternatives. Configurable credential file protection. Because shipping fast shouldn't mean losing your home directory.",
     "developerName": "Vlad Olaru",
     "category": "Security",

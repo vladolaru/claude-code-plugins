@@ -2,7 +2,7 @@
 # Source: ./commands/pr-review-and-test.md
 interface:
   display_name: "Pr Review And Test"
-  short_description: "Review a PR and then verify it by running it - /pr-review followed by."
+  short_description: "[PR_URL_or_number] [battle] [quick] [refresh deps] - Review a PR and then verify it by running it"
   default_prompt: "Use $pirategoat-tools:pr-review-and-test."
 policy:
   allow_implicit_invocation: false

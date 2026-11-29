@@ -1,6 +1,6 @@
 {
   "name": "prompt-engineer",
-  "version": "2.2.0",
+  "version": "2.2.1",
   "description": "Human-in-the-loop prompt optimization with evidence-grounded pattern attribution using proven prompt engineering patterns.",
   "author": {
     "name": "Vlad Olaru",
@@ -21,7 +21,7 @@
   "skills": "./codex-skills/",
   "interface": {
     "displayName": "Prompt Engineer",
-    "shortDescription": "Human-in-the-loop prompt optimization with evidence-grounded pattern attribution using proven prompt engineering.",
+    "shortDescription": "Human-in-the-loop prompt optimization with evidence-grounded pattern attribution using proven prompt engineering...",
     "longDescription": "Human-in-the-loop prompt optimization with evidence-grounded pattern attribution using proven prompt engineering patterns.",
     "developerName": "Vlad Olaru",
     "category": "Productivity",

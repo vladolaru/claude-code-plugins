@@ -1,6 +1,6 @@
 {
   "name": "dex",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "Frictionless knowledge capture that compounds engineering work. Captures learnings, patterns, decisions, and research from conversations into agent-first documents, with optional promotion to CLAUDE.md or AGENTS.md.",
   "author": {
     "name": "Vlad Olaru",
@@ -22,7 +22,7 @@
   "skills": "./codex-skills/",
   "interface": {
     "displayName": "DEX",
-    "shortDescription": "Frictionless knowledge capture that compounds engineering work. Captures learnings, patterns, decisions, and research.",
+    "shortDescription": "Frictionless knowledge capture that compounds engineering work",
     "longDescription": "Frictionless knowledge capture that compounds engineering work. Captures learnings, patterns, decisions, and research from conversations into agent-first documents, with optional promotion to CLAUDE.md or AGENTS.md.",
     "developerName": "Vlad Olaru",
     "category": "Productivity",
