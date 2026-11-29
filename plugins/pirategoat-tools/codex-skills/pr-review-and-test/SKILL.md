@@ -1,10 +1,10 @@
 ---
-name: pr-review-tested
+name: pr-review-and-test
 description: "Review a PR and then verify it by running it - /pr-review followed by /pr-test, with \"battle\" adding adversarial testing of the changes"
 ---
 
 <!-- GENERATED FILE - DO NOT EDIT -->
-<!-- Source: ./commands/pr-review-tested.md -->
+<!-- Source: ./commands/pr-review-and-test.md -->
 
 ## Codex Host Adapter
 
@@ -28,7 +28,7 @@ You run two commands in order for one pull request: the review, then the runtime
 - `battle` anywhere in the arguments is this command's mode word: it asks `$pirategoat-tools:pr-test` for the battle stage. Take it out.
 - Everything else belongs to `$pirategoat-tools:pr-review` and passes to it unchanged: the PR URL or number, or nothing, and its own words such as `quick` or `refresh deps`.
 
-Usage: `$pirategoat-tools:pr-review-tested [PR_URL_or_number] [battle]`
+Usage: `$pirategoat-tools:pr-review-and-test [PR_URL_or_number] [battle]`
 
 ## 1. Consent
 

@@ -11,7 +11,7 @@ You run two commands in order for one pull request: the review, then the runtime
 - `battle` anywhere in the arguments is this command's mode word: it asks `/pr-test` for the battle stage. Take it out.
 - Everything else belongs to `/pr-review` and passes to it unchanged: the PR URL or number, or nothing, and its own words such as `quick` or `refresh deps`.
 
-Usage: `/pr-review-tested [PR_URL_or_number] [battle]`
+Usage: `/pr-review-and-test [PR_URL_or_number] [battle]`
 
 ## 1. Consent
 

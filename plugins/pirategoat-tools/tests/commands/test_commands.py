@@ -237,10 +237,10 @@ class TestDurableReviewRunDirectories:
 
 
 class TestRuntimeVerificationCommands:
-    """`/pr-test` and `/pr-review-tested` sequence; the skill and `/pr-review`
+    """`/pr-test` and `/pr-review-and-test` sequence; the skill and `/pr-review`
     do the work. A copy of either's logic here would drift from its source."""
 
-    RUNTIME_COMMANDS = ["pr-test.md", "pr-review-tested.md"]
+    RUNTIME_COMMANDS = ["pr-test.md", "pr-review-and-test.md"]
 
     @pytest.mark.parametrize("command", RUNTIME_COMMANDS)
     def test_carries_no_pipeline_or_script_call_of_its_own(self, command):
@@ -261,7 +261,7 @@ class TestRuntimeVerificationCommands:
     def test_the_chain_settles_consent_then_reviews_then_verifies(self):
         """The command ends by running the PR's code, so the consent question
         comes before a long review and a denial stops before anything runs."""
-        content = read_command("pr-review-tested.md")
+        content = read_command("pr-review-and-test.md")
         consent = content.index("establish execution consent")
         review = content.index("Run `/pr-review`")
         verify = content.index("Run `/pr-test`")
@@ -276,17 +276,17 @@ class TestRuntimeVerificationCommands:
     def test_the_chain_runs_step_12_on_time(self):
         """Step 12's call is where an interactive review closes its telemetry.
         Postponing it would add the runtime work to the review's duration."""
-        content = read_command("pr-review-tested.md")
+        content = read_command("pr-review-and-test.md")
         assert "step 12 included" in content
         assert "do not postpone the call" in content
 
     def test_the_chain_only_answers_the_restore_question(self):
-        content = read_command("pr-review-tested.md")
+        content = read_command("pr-review-and-test.md")
         assert "**not yet**" in content
         assert "Everything else in step 12 happens as written" in content
 
     def test_the_chain_does_not_verify_after_an_incomplete_review(self):
-        content = read_command("pr-review-tested.md")
+        content = read_command("pr-review-and-test.md")
         assert "Do not start `/pr-test` after an incomplete review." in content
 
     def test_pr_test_hands_the_pr_to_the_skill_as_given(self):
@@ -297,11 +297,11 @@ class TestRuntimeVerificationCommands:
         assert "Extract the number" not in content
 
     def test_the_chain_tests_the_commit_that_was_reviewed(self):
-        content = read_command("pr-review-tested.md")
+        content = read_command("pr-review-and-test.md")
         assert "already checked out" in content
 
     def test_the_chain_restores_even_when_verification_stops(self):
-        content = read_command("pr-review-tested.md")
+        content = read_command("pr-review-and-test.md")
         assert "including a stop" in content
 
     def test_pr_review_is_not_changed_by_any_of_this(self):

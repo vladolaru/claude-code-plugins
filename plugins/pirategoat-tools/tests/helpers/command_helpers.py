@@ -26,7 +26,7 @@ ALL_COMMANDS = ALL_REVIEW_COMMANDS + [
     "pr-branch-update.md",
     "copy-as.md",
     "pr-test.md",
-    "pr-review-tested.md",
+    "pr-review-and-test.md",
 ]
 
 AGENT_REF_PATTERN = re.compile(r"`pirategoat-tools:([\w-]+)`")

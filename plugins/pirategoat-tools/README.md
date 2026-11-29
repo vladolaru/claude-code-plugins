@@ -112,7 +112,7 @@ Not all work requires the same level of reasoning. Agents are assigned to model 
 | `/code-review` | Incremental review of new commits since the last review |
 | `/pr-review` | End-to-end PR review pipeline (context + agents + validation) |
 | `/pr-test [PR_number\|PR_URL] [battle]` | Verify a PR by running it in the clone's local environment: its testing instructions end to end, plus adversarial testing with `battle`; defaults to the current branch's PR |
-| `/pr-review-tested [PR_number\|PR_URL] [battle]` | `/pr-review` followed by `/pr-test` in one go |
+| `/pr-review-and-test [PR_number\|PR_URL] [battle]` | `/pr-review` followed by `/pr-test` in one go |
 | `/iterative-review` | Multi-round independent Codex review with pushback tracking and convergence detection |
 | `/pr-update` | Update PR description with accurate summary of current changes |
 | `/copy-as [content] [slack\|p2]` | Copy content to clipboard — markdown, Slack mrkdwn, or P2 HTML |
@@ -209,7 +209,7 @@ Final review output is dual-format — canonical `reviewers/<reviewer>/review.js
 | [Artifact schemas](./docs/artifact-schemas.md) | The `schema` field rule, its carve-out, and every artifact that carries one |
 | [Repo-contributed reviewers](./docs/repo-reviewers.md) | How a reviewed repository adds its own rules and reviewers, and the invariants behind it |
 | [Analysis tools](./docs/analysis-tools.md) | Run metrics, transcript enrichment, usage snapshots, session analyzers, and the measurement contract |
-| [Runtime verification](./docs/pr-test.md) | How `/pr-test` and `/pr-review-tested` are built: stages, confirmation, the verdict rule, environment identification, run layout |
+| [Runtime verification](./docs/pr-test.md) | How `/pr-test` and `/pr-review-and-test` are built: stages, confirmation, the verdict rule, environment identification, run layout |
 | [Dev wrapper](./docs/dev-wrapper.md) | Running the unreleased plugin against a real repository |
 
 ## Structure

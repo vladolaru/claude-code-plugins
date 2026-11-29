@@ -1,11 +1,11 @@
 # Runtime verification (`/pr-test`)
 
-Read this before changing `/pr-test`, `/pr-review-tested`, the `verifying-prs-at-runtime` skill, or anything under `scripts/pr_test/`. The skill carries the run-time instructions; this document carries why it is built this way, so you can see which decision a change is about to undo.
+Read this before changing `/pr-test`, `/pr-review-and-test`, the `verifying-prs-at-runtime` skill, or anything under `scripts/pr_test/`. The skill carries the run-time instructions; this document carries why it is built this way, so you can see which decision a change is about to undo.
 
 ## Shape
 
 ```
-/pr-review-tested [PR] [battle]            (chain: holds no logic of either)
+/pr-review-and-test [PR] [battle]            (chain: holds no logic of either)
   ├─ /pr-review ...                        unchanged; runs to PIPELINE COMPLETE
   └─ /pr-test [PR] [battle]                (entry point: parses arguments)
       └─ skills/verifying-prs-at-runtime/SKILL.md      the whole procedure
@@ -25,7 +25,7 @@ Read this before changing `/pr-test`, `/pr-review-tested`, the `verifying-prs-at
 - **A registry reviewer lands in the manifest and the telemetry by construction.** This work records no telemetry, on purpose.
 - **The battle stage's best input is the settled ledger,** which exists only after step 10 has applied the critic's adjustments.
 
-`/pr-review-tested` therefore runs `/pr-review` to completion first, step 12 included. `pipeline.py` calls `telemetry.finalize()` at the last active step, which is step 12 in an interactive run, so the chain must not hold that call back: doing so would put the runtime work inside the review's recorded duration. The chain changes one thing only: it answers step 12's restore question with "not yet" and asks it again at its own end.
+`/pr-review-and-test` therefore runs `/pr-review` to completion first, step 12 included. `pipeline.py` calls `telemetry.finalize()` at the last active step, which is step 12 in an interactive run, so the chain must not hold that call back: doing so would put the runtime work inside the review's recorded duration. The chain changes one thing only: it answers step 12's restore question with "not yet" and asks it again at its own end.
 
 ## Who decides what
 
@@ -49,7 +49,7 @@ In the chain the review has already checked the PR out, and the skill is told so
 
 ## Consent comes first
 
-The run checks out, builds and drives the PR's code in an environment that may hold sign-ins, connections to other local services and test keys. Step 1 of the skill applies `/switch-to`'s **Execution consent** rule by reference, as `/pr-branch-update` does: a same-repository PR and the user's own fork PR proceed, and anyone else's fork PR needs a yes. The question is wider than the one `/switch-to` asks, because here the code is built and run, not only checked out. `/pr-review-tested` asks before the review starts, so a denial costs nothing.
+The run checks out, builds and drives the PR's code in an environment that may hold sign-ins, connections to other local services and test keys. Step 1 of the skill applies `/switch-to`'s **Execution consent** rule by reference, as `/pr-branch-update` does: a same-repository PR and the user's own fork PR proceed, and anyone else's fork PR needs a yes. The question is wider than the one `/switch-to` asks, because here the code is built and run, not only checked out. `/pr-review-and-test` asks before the review starts, so a denial costs nothing.
 
 Typing the command is consent to run a PR the user could already be running; it is not consent to run a stranger's code. An earlier draft of the design treated it as both.
 

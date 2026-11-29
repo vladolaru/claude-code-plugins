@@ -14,7 +14,7 @@ This file holds the rules and the map. A fact about one module lives in that mod
 | Change or use anything under `scripts/analysis/` | `docs/analysis-tools.md` |
 | Exercise unreleased plugin changes against a real repository | `docs/dev-wrapper.md` |
 | Change anything pirategoat-bot reads or writes | `docs/pirategoat-bot.md`, after the bot's own source |
-| Change `/pr-test`, `/pr-review-tested`, the `verifying-prs-at-runtime` skill, or `scripts/pr_test/` | `docs/pr-test.md` |
+| Change `/pr-test`, `/pr-review-and-test`, the `verifying-prs-at-runtime` skill, or `scripts/pr_test/` | `docs/pr-test.md` |
 | Change a briefing's prose or structure | `../../docs/patterns/curated-context-pipeline.md` (the design it follows) |
 | Decide which tests to run for a change | `tests/TESTING.md` § Which tests to run |
 | Defer a real finding instead of fixing it | `BACKLOG.md` (the committed place of record; `.claude/docs/` is gitignored) |
