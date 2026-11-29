@@ -111,6 +111,25 @@ def short_description(description: str, limit: int = SHORT_DESCRIPTION_LIMIT) ->
     return words.rstrip(" .,;:(-") + CUT_MARK
 
 
+def command_short_description(description: str, argument_hint: str) -> str:
+    """A command's line in Codex's skill picker: its arguments, then what it does.
+
+    Codex has no parameter preview for a skill. Its picker shows
+    ``interface.short_description`` beside the skill's name, so that line is
+    the only place the command's ``argument-hint`` can reach the person typing.
+    The picker cuts a row that is wider than the terminal at its end, so the
+    hint comes first, where Claude Code also shows it: right after the name.
+    The description takes the room the hint leaves, down to a third of the
+    limit.
+    """
+    argument_hint = normalize_text(argument_hint).strip()
+    if not argument_hint:
+        return short_description(description)
+    lead = f"{argument_hint} - "
+    room = max(SHORT_DESCRIPTION_LIMIT - len(lead), SHORT_DESCRIPTION_LIMIT // 3)
+    return lead + short_description(description, room)
+
+
 def load_marketplace() -> dict:
     marketplace = json.loads(CLAUDE_MARKETPLACE_PATH.read_text())
     plugins = marketplace.get("plugins")
@@ -452,14 +471,17 @@ def render_shared_skill(
     return f"{marker}\n{translated}"
 
 
-def render_openai_yaml(plugin_name: str, command_stem: str, description: str) -> str:
+def render_openai_yaml(
+    plugin_name: str, command_stem: str, description: str, argument_hint: str
+) -> str:
     default_prompt = f"Use ${plugin_name}:{command_stem}."
     return (
         f"# {GENERATED_MARKER}\n"
         f"# Source: ./commands/{command_stem}.md\n"
         "interface:\n"
         f"  display_name: {json.dumps(display_name(command_stem))}\n"
-        f"  short_description: {json.dumps(short_description(description))}\n"
+        "  short_description: "
+        f"{json.dumps(command_short_description(description, argument_hint))}\n"
         f"  default_prompt: {json.dumps(default_prompt)}\n"
         "policy:\n"
         "  allow_implicit_invocation: false\n"
@@ -517,6 +539,7 @@ def expected_files(canonical: dict) -> list[ExpectedFile]:
                             plugin["name"],
                             command_path.stem,
                             description,
+                            frontmatter.get("argument-hint", ""),
                         ),
                     ),
                 ]

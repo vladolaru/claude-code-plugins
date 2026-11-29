@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- In Codex, each command's line in the skill picker now opens with the arguments it takes, as Claude Code shows them after the command's name.
 - In Codex, a description too long for one line now ends at a complete phrase, or with `...` where there is none, where it used to stop mid-phrase with a period.
 
 ## [2.0.0] - 2026-10-12
