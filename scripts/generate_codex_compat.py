@@ -83,9 +83,11 @@ def display_name(plugin_name: str) -> str:
 
 
 def short_description(description: str, limit: int = SHORT_DESCRIPTION_LIMIT) -> str:
-    """The part of ``description`` a one-line listing can show whole.
+    """``description``, shortened to ``limit`` characters when it is longer.
 
-    A description that fits is returned as written. A longer one is cut at the
+    The limit is this generator's own; it is not the width of a row in Codex,
+    which still cuts a line wider than its window. A description that fits is
+    returned as written. A longer one is cut at the
     end of the longest clause that fits, so the reader gets a complete phrase.
     A clause shorter than a third of the limit says too little to stand for the
     rest, and one that would leave a parenthesis open is not a clause; when no
