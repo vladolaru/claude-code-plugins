@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Removed `tests/__init__.py` as part of the repo-wide fix for multi-plugin pytest collection collisions (all plugin suites were importable as the same package `tests`, and conftests collided as `tests.conftest`); the root `pytest.ini` now pins `--import-mode=importlib`. No runtime change.
 
+## [1.14.1] - 2026-11-29
+
+### Fixed
+
+- The short description generated for Codex's listings, kept to 120 characters, now ends at a complete phrase, or with `...` where there is none; it used to stop mid-phrase with a period. Codex still cuts a row that is wider than its window.
+
 ## [1.14.0] - 2026-07-23
 
 ### Added

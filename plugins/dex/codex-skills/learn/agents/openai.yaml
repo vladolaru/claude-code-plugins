@@ -2,7 +2,7 @@
 # Source: ./commands/learn.md
 interface:
   display_name: "Learn"
-  short_description: "Capture a learning from the current conversation - discoveries, fixes."
+  short_description: "[optional: focus hint] - Capture a learning from the current conversation"
   default_prompt: "Use $dex:learn."
 policy:
   allow_implicit_invocation: false

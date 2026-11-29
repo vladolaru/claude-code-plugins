@@ -2,7 +2,7 @@
 # Source: ./commands/optimize-prompt.md
 interface:
   display_name: "Optimize Prompt"
-  short_description: "Optimize a prompt or file (skill, CLAUDE.md, agent) using the prompt-engineer."
+  short_description: "Optimize a prompt or file (skill, CLAUDE.md, agent) using the prompt-engineer skill"
   default_prompt: "Use $prompt-engineer:optimize-prompt."
 policy:
   allow_implicit_invocation: false

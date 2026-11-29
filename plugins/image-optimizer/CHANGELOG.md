@@ -5,6 +5,13 @@ All notable changes to the image-optimizer plugin will be documented in this fil
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1] - 2026-11-29
+
+### Fixed
+
+- In Codex, each command's line in the skill picker now opens with the arguments it takes, as Claude Code shows them after the command's name.
+- The short description generated for Codex's listings, kept to 120 characters, now ends at a complete phrase, or with `...` where there is none; it used to stop mid-phrase with a period. Codex still cuts a row that is wider than its window.
+
 ## [2.0.0] - 2026-10-12
 
 ### Changed

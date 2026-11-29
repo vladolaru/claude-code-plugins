@@ -310,3 +310,126 @@ def test_skill_and_command_sharing_a_name_fail_generation(tmp_path):
     }
     with pytest.raises(ValueError, match="same file"):
         gen.expected_files(canonical)
+
+
+# --- Short descriptions: what a person reads in Codex's skill picker --------
+
+
+def test_a_short_description_that_fits_is_left_alone():
+    gen = _load_generator()
+    assert gen.short_description("Copy text to the clipboard.", 40) == (
+        "Copy text to the clipboard."
+    )
+
+
+def test_a_long_description_is_cut_at_the_end_of_a_clause():
+    """The old cut stopped mid-phrase and added a period, so a picker showed
+    "Run a full review on the current branch's changes (no PR." as if it were
+    a sentence."""
+    gen = _load_generator()
+    assert gen.short_description(
+        "Switch to a branch or PR (by number or URL) - handles dirty state, "
+        "remote sync, fork remotes, and post-switch context",
+        80,
+    ) == "Switch to a branch or PR (by number or URL)"
+    assert gen.short_description(
+        "Copy content to clipboard formatted for the target destination "
+        "(markdown by default, Slack mrkdwn when specified)",
+        80,
+    ) == "Copy content to clipboard formatted for the target destination"
+    assert gen.short_description(
+        "Keeps your Mac awake during sessions using caffeinate. Supports "
+        "multiple tabs and handles crashes.",
+        60,
+    ) == "Keeps your Mac awake during sessions using caffeinate"
+
+
+def test_a_clause_is_never_cut_inside_parentheses():
+    gen = _load_generator()
+    short = gen.short_description(
+        "Review the branch against its base (a range - or a branch name) and "
+        "write the findings to a file in the run directory",
+        60,
+    )
+    assert short.count("(") == short.count(")")
+
+
+def test_a_description_with_no_clause_to_cut_at_says_it_was_cut():
+    gen = _load_generator()
+    short = gen.short_description(
+        "Analyze the current PR branch and update the PR description with an "
+        "accurate summary proportional to PR size",
+        60,
+    )
+    assert short == "Analyze the current PR branch and update the PR..."
+    assert len(short) <= 60
+
+
+def test_a_lone_early_clause_does_not_throw_the_rest_away():
+    """"YOLO mode safety net" alone says less than the cut sentence does."""
+    gen = _load_generator()
+    short = gen.short_description(
+        "YOLO mode safety net - guardrails that block destructive commands "
+        "before they run in any session on this machine",
+        90,
+    )
+    assert short.startswith("YOLO mode safety net - guardrails")
+    assert short.endswith("...")
+
+
+def test_a_commands_argument_hint_leads_its_short_description():
+    """Codex has no parameter preview for a skill. Its picker shows this one
+    line beside the skill's name and cuts it at the terminal's width, so the
+    hint goes first: a hint at the end is the first thing a narrow window
+    drops."""
+    gen = _load_generator()
+    assert gen.command_short_description(
+        "Verify a PR by running it in the clone's local environment - follows "
+        "the PR's testing instructions end to end",
+        "[PR_URL_or_number] [battle]",
+    ) == (
+        "[PR_URL_or_number] [battle] - "
+        "Verify a PR by running it in the clone's local environment"
+    )
+
+
+def test_a_long_argument_hint_takes_room_from_the_description():
+    gen = _load_generator()
+    hint = "[PR_URL_or_number] [battle] [quick] [refresh deps]"
+    line = gen.command_short_description(
+        "Review a PR and then verify it by running it - the review pipeline "
+        "followed by the runtime verification, with adversarial testing of "
+        "the changes when battle is asked for",
+        hint,
+    )
+    assert line == f"{hint} - Review a PR and then verify it by running it"
+    assert len(line) <= gen.SHORT_DESCRIPTION_LIMIT
+
+
+def test_a_command_without_a_hint_gets_its_description_alone():
+    gen = _load_generator()
+    assert gen.command_short_description("Show the health report.", "") == (
+        "Show the health report."
+    )
+
+
+def test_every_declared_argument_hint_reaches_the_codex_picker():
+    gen = _load_generator()
+    checked = 0
+    for entry in _canonical_plugins():
+        plugin_root = REPO_ROOT / entry["source"].removeprefix("./")
+        for command_ref in entry.get("commands", []):
+            command_path = plugin_root / command_ref.removeprefix("./")
+            frontmatter, _ = gen.parse_command(command_path)
+            hint = frontmatter.get("argument-hint")
+            if not hint:
+                continue
+            policy = (
+                plugin_root / "codex-skills" / command_path.stem / "agents"
+                / "openai.yaml"
+            ).read_text()
+            assert (
+                f"short_description: {json.dumps(hint)[:-1]} - " in policy
+            ), command_path
+            checked += 1
+    assert checked, "no command declares an argument-hint; the test checks nothing"

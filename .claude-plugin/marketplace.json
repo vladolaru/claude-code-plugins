@@ -13,7 +13,7 @@
       "name": "pirategoat-tools",
       "source": "./plugins/pirategoat-tools",
       "description": "Code review orchestration (28 domain reviewers + pipeline/cross-validation agents), WordPress/WooCommerce development patterns, Figma-to-code workflow, accessibility guidance, testing patterns, and browser automation.",
-      "version": "1.124.1",
+      "version": "1.124.2",
       "author": {
         "name": "Vlad Olaru"
       },
@@ -112,7 +112,7 @@
       "name": "image-optimizer",
       "source": "./plugins/image-optimizer",
       "description": "Measured image optimization (PNG, JPEG, GIF, SVG, WebP, AVIF) with quality profiles, banding checks and a 1:1 review.",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "author": {
         "name": "Vlad Olaru"
       },
@@ -141,7 +141,7 @@
       "name": "prompt-engineer",
       "source": "./plugins/prompt-engineer",
       "description": "Human-in-the-loop prompt optimization with evidence-grounded pattern attribution using proven prompt engineering patterns.",
-      "version": "2.2.0",
+      "version": "2.2.1",
       "author": {
         "name": "Vlad Olaru"
       },
@@ -169,7 +169,7 @@
       "name": "dex",
       "source": "./plugins/dex",
       "description": "Frictionless knowledge capture that compounds engineering work. Captures learnings, patterns, decisions, and research from conversations into agent-first documents, with optional promotion to CLAUDE.md or AGENTS.md.",
-      "version": "1.6.0",
+      "version": "1.6.1",
       "author": {
         "name": "Vlad Olaru"
       },
@@ -204,7 +204,7 @@
       "name": "yoloing-safe",
       "source": "./plugins/yoloing-safe",
       "description": "YOLO mode safety net - PreToolUse guardrails that block destructive commands (rm -rf, disk formatting, data exfiltration), gate risky-but-maybe-intentional actions with host-aware behavior, and nudge the agent toward safer alternatives. Configurable credential file protection. Because shipping fast shouldn't mean losing your home directory.",
-      "version": "1.14.0",
+      "version": "1.14.1",
       "author": {
         "name": "Vlad Olaru"
       },
@@ -224,7 +224,7 @@
       "name": "caffeinate-claude",
       "source": "./plugins/caffeinate-claude",
       "description": "Keeps your Mac awake during Claude Code and Codex sessions using macOS caffeinate. Supports multiple tabs, handles crashes gracefully with a 1-hour safety timeout, and cleans up automatically when all sessions end.",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "author": {
         "name": "Vlad Olaru"
       },

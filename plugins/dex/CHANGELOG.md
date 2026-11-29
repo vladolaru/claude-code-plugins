@@ -6,6 +6,13 @@
 
 - Removed `tests/__init__.py` as part of the repo-wide fix for multi-plugin pytest collection collisions (all plugin suites were importable as the same package `tests`); the root `pytest.ini` now pins `--import-mode=importlib`. No runtime change.
 
+## [1.6.1] - 2026-11-29
+
+### Fixed
+
+- In Codex, each command's line in the skill picker now opens with the arguments it takes, as Claude Code shows them after the command's name.
+- The short description generated for Codex's listings, kept to 120 characters, now ends at a complete phrase, or with `...` where there is none; it used to stop mid-phrase with a period. Codex still cuts a row that is wider than its window.
+
 ## [1.6.0] - 2026-07-23
 
 ### Added

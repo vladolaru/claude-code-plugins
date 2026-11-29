@@ -1,5 +1,11 @@
 # Changelog
 
+## [1.1.1] - 2026-11-29
+
+### Fixed
+
+- The short description generated for Codex's listings, kept to 120 characters, now ends at a complete phrase, or with `...` where there is none; it used to stop mid-phrase with a period. Codex still cuts a row that is wider than its window.
+
 ## [1.1.0] - 2026-07-23
 
 ### Added
