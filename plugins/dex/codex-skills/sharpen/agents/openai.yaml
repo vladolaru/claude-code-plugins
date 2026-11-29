@@ -2,7 +2,7 @@
 # Source: ./commands/sharpen.md
 interface:
   display_name: "Sharpen"
-  short_description: "Analyze agent behavior in this conversation for inefficiencies and capture."
+  short_description: "Analyze agent behavior in this conversation for inefficiencies and capture fixes as project knowledge"
   default_prompt: "Use $dex:sharpen."
 policy:
   allow_implicit_invocation: false

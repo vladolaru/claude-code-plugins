@@ -2,7 +2,7 @@
 # Source: ./commands/iterative-review.md
 interface:
   display_name: "Iterative Review"
-  short_description: "Multi-round independent Codex review on the current branch with pushback."
+  short_description: "Multi-round independent Codex review on the current branch with pushback tracking and convergence detection"
   default_prompt: "Use $pirategoat-tools:iterative-review."
 policy:
   allow_implicit_invocation: false

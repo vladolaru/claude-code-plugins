@@ -2,7 +2,7 @@
 # Source: ./commands/pattern.md
 interface:
   display_name: "Pattern"
-  short_description: "Capture a reusable pattern from the current conversation - approaches."
+  short_description: "Capture a reusable pattern from the current conversation - approaches, conventions, anti-patterns"
   default_prompt: "Use $dex:pattern."
 policy:
   allow_implicit_invocation: false

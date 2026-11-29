@@ -2,7 +2,7 @@
 # Source: ./commands/copy-as.md
 interface:
   display_name: "Copy As"
-  short_description: "Copy content to clipboard formatted for the target destination (markdown by."
+  short_description: "Copy content to clipboard formatted for the target destination"
   default_prompt: "Use $pirategoat-tools:copy-as."
 policy:
   allow_implicit_invocation: false

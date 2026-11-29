@@ -2,7 +2,7 @@
 # Source: ./commands/optimize-images.md
 interface:
   display_name: "Optimize Images"
-  short_description: "Optimize images with measured quality profiles - lossless by default, per-file."
+  short_description: "Optimize images with measured quality profiles"
   default_prompt: "Use $image-optimizer:optimize-images."
 policy:
   allow_implicit_invocation: false

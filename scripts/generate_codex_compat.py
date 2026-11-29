@@ -40,6 +40,14 @@ DEFAULT_PROMPT_OVERRIDES = {
     "yoloing-safe": "Use YOLOing Safe guardrails while working in this repository.",
 }
 
+# Codex takes up to 1,024 characters for a short description, but shows it on
+# one row beside a name, so this is the budget for a row a person can read.
+SHORT_DESCRIPTION_LIMIT = 120
+# Where a description may end early and still read as a complete phrase.
+CLAUSE_SEPARATORS = (" - ", ". ", "; ", " (")
+# ASCII, like the rest of the punctuation `normalize_text` leaves behind.
+CUT_MARK = "..."
+
 
 @dataclass(frozen=True)
 class ExpectedFile:
@@ -74,12 +82,33 @@ def display_name(plugin_name: str) -> str:
     )
 
 
-def short_description(description: str, limit: int = 120) -> str:
+def short_description(description: str, limit: int = SHORT_DESCRIPTION_LIMIT) -> str:
+    """The part of ``description`` a one-line listing can show whole.
+
+    A description that fits is returned as written. A longer one is cut at the
+    end of the longest clause that fits, so the reader gets a complete phrase.
+    A clause shorter than a third of the limit says too little to stand for the
+    rest, and one that would leave a parenthesis open is not a clause; when no
+    other is left, the cut falls at a word and ``CUT_MARK`` says so. The result
+    never ends in a period the author did not write.
+    """
     description = normalize_text(description).strip()
     if len(description) <= limit:
         return description
-    shortened = description[: limit - 1].rsplit(" ", 1)[0]
-    return shortened.rstrip(".,;:") + "."
+
+    clause_end = 0
+    for separator in CLAUSE_SEPARATORS:
+        position = description.find(separator)
+        while position != -1 and position <= limit:
+            clause = description[:position]
+            if clause.count("(") == clause.count(")"):
+                clause_end = max(clause_end, position)
+            position = description.find(separator, position + 1)
+    if clause_end >= limit // 3:
+        return description[:clause_end].rstrip(".,;:")
+
+    words = description[: limit - len(CUT_MARK)].rsplit(" ", 1)[0]
+    return words.rstrip(" .,;:(-") + CUT_MARK
 
 
 def load_marketplace() -> dict:
@@ -430,7 +459,7 @@ def render_openai_yaml(plugin_name: str, command_stem: str, description: str) ->
         f"# Source: ./commands/{command_stem}.md\n"
         "interface:\n"
         f"  display_name: {json.dumps(display_name(command_stem))}\n"
-        f"  short_description: {json.dumps(short_description(description, 80))}\n"
+        f"  short_description: {json.dumps(short_description(description))}\n"
         f"  default_prompt: {json.dumps(default_prompt)}\n"
         "policy:\n"
         "  allow_implicit_invocation: false\n"
