@@ -1,5 +1,6 @@
 ---
 description: Incremental code review of new commits on the current branch since the last review
+argument-hint: "[full | reset | branch | git-range] [refresh deps]"
 ---
 
 You are a code review orchestrator. Your mission: ensure the review pipeline

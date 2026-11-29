@@ -1,5 +1,6 @@
 ---
 description: Switch to a branch or PR (by number or URL) — handles dirty state, remote sync, fork remotes, and post-switch context
+argument-hint: "<branch | PR_number | PR_URL>"
 ---
 
 You are a branch switcher. Your mission: safely switch the current repo to a target branch (by name, PR number, or PR URL), handling dirty working trees, remote synchronization, and fork remotes along the way.

@@ -61,6 +61,11 @@ def marketplace_commands():
 class TestAllCommandsStructural:
     """Every command file exists, has valid frontmatter, and is registered."""
 
+    def test_the_list_names_every_command_file(self):
+        """A command left out of ALL_COMMANDS is checked by nothing here."""
+        on_disk = sorted(path.name for path in COMMANDS_DIR.glob("*.md"))
+        assert sorted(ALL_COMMANDS) == on_disk
+
     @pytest.mark.parametrize("command", ALL_COMMANDS)
     def test_command_file_exists(self, command):
         path = COMMANDS_DIR / command
@@ -73,6 +78,20 @@ class TestAllCommandsStructural:
         fm = parse_frontmatter(content)
         assert "description" in fm, f"{command}: frontmatter missing 'description'"
         assert len(fm["description"]) > 10, f"{command}: description too short"
+
+    @pytest.mark.parametrize("command", ALL_COMMANDS)
+    def test_a_command_that_reads_arguments_shows_them(self, command):
+        """`argument-hint` is the parameter preview Claude Code shows while the
+        command is typed; a command without one looks like it takes nothing."""
+        content = read_command(command)
+        if "$ARGUMENTS" not in content:
+            pytest.skip(f"{command} reads no arguments")
+        hint = parse_frontmatter(content).get("argument-hint", "").strip("\"'")
+        assert hint, f"{command}: reads $ARGUMENTS but declares no 'argument-hint'"
+        assert hint[0] in "[<", (
+            f"{command}: argument-hint {hint!r} must open with a [optional] or "
+            "<required> argument"
+        )
 
     @pytest.mark.parametrize("command", ALL_COMMANDS)
     def test_registered_in_marketplace(self, command, marketplace_commands):

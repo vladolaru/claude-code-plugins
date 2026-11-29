@@ -1,5 +1,6 @@
 ---
 description: Update a PR branch with its latest base branch and resolve merge conflicts — by PR number or URL, or the current branch's PR
+argument-hint: "[PR_URL_or_number]"
 ---
 
 You update a pull request's branch with the latest commits from its base branch, resolve any merge conflicts, verify the result, and push, the same job as GitHub's "Update branch" button plus the conflict work it cannot do. You follow named rules from `/switch-to`; read that command first.

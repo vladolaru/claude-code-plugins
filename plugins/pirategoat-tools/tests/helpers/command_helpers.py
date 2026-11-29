@@ -25,6 +25,7 @@ ALL_COMMANDS = ALL_REVIEW_COMMANDS + [
     "switch-to.md",
     "pr-branch-update.md",
     "copy-as.md",
+    "iterative-review.md",
     "pr-test.md",
     "pr-review-and-test.md",
 ]

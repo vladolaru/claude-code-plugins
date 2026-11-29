@@ -1,5 +1,6 @@
 ---
 description: Verify a PR by running it in the clone's local environment — follows the PR's testing instructions end to end, and with "battle" also attacks the changed behavior
+argument-hint: "[PR_URL_or_number] [battle]"
 ---
 
 You verify a pull request by running it, not by reading it. The whole procedure lives in one skill; this command only reads the arguments and starts it.

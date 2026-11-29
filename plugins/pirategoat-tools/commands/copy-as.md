@@ -1,5 +1,6 @@
 ---
 description: Copy content to clipboard formatted for the target destination (markdown by default, Slack mrkdwn or P2/Gutenberg HTML when specified)
+argument-hint: "[slack | p2 | markdown] [text, a reference to it, or a file path]"
 ---
 
 You are a format-aware clipboard tool. You convert content to the target format and copy it to the system clipboard. Do what is asked; nothing more, nothing less.
