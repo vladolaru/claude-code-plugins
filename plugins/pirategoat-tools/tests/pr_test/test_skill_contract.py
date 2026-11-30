@@ -353,6 +353,20 @@ class TestProcedureCallsTheScripts:
             assert label in merged, label
         assert "review-findings.json" in merged
 
+    def test_the_pasted_part_is_checked_for_paths_the_script_cannot_know(self):
+        # The script replaces paths under the home directory. An observation
+        # can still name a temporary directory or a mounted volume.
+        merged = _between(SKILL.read_text(), "### 11. ", "### 12. ")
+        assert f"`{report.LOCAL_PATH}`" in merged
+        assert "`SECTIONS:`" in merged
+
+    def test_a_run_with_no_rendered_report_skips_the_merged_comment(self):
+        (bullet,) = [
+            line for line in SKILL.read_text().splitlines()
+            if "`REPORT: not rendered" in line
+        ]
+        assert "step 11" in bullet and "step 12" in bullet
+
     def test_the_merge_reads_the_reconcilers_fields(self):
         # The comment follows the judgements in the result. Matching by what
         # an attack was aimed at let a defect be filed under a finding it
@@ -377,6 +391,9 @@ class TestProcedureCallsTheScripts:
         assert "**The reconciler's judgements are not yours either.**" in section
         assert f"`{report.RECONCILER}`" in section
         assert "`pr_change`" in section and "`not_exercised`" in section
+        # Exactly the ids `reconcile` listed: a claim nobody could repeat is
+        # not among them, and `save` refuses an entry for it.
+        assert "reconciliation brief" in section
 
     def test_the_reconciler_is_shown_the_fields_and_words_save_accepts(self):
         text = RECONCILING.read_text()

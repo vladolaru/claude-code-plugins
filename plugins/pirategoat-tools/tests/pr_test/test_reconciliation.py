@@ -291,6 +291,26 @@ class TestSaveRejects:
         assert problems == []
         assert saved["overall_verdict"] == "REQUEST_CHANGES"
 
+    @pytest.mark.parametrize("damage", ["no findings", "another schema"])
+    def test_a_ledger_the_reviews_own_reader_refuses_is_not_attached(
+        self, run_dir, tmp_path, damage
+    ):
+        """Read loosely, a ledger with no `findings` looked like a review
+        with nothing to reproduce, and the run settled without the attempts
+        the review was owed."""
+        run = _reviewed(tmp_path, findings=[finding("f1", "high")])
+        path = Path(run["review_run"]) / "review-findings.json"
+        ledger = json.loads(path.read_text())
+        if damage == "no findings":
+            del ledger["findings"]
+        else:
+            ledger["schema"] = 99
+        path.write_text(json.dumps(ledger))
+        _write(run_dir, run=run, stage_t=stage_t("pass"))
+        saved, problems = result.save(run_dir)
+        assert saved is None
+        assert any("review_run ledger cannot be read" in p for p in problems), problems
+
     def test_a_review_without_its_ledger_cannot_be_attached(self, run_dir, tmp_path):
         run = _reviewed(tmp_path)
         (Path(run["review_run"]) / "review-findings.json").unlink()

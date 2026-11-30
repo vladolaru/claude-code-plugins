@@ -80,8 +80,8 @@ Lows are left to the battle test. They cannot move the verdict unless the run sh
 
 The reconciler judges; these three write what a person reads:
 
-- **`report.py` renders `runtime-report.md`** from `runtime-result.json`, in the same `save` call. The orchestrator used to author it, and nothing would have noticed a dropped step, a misquoted verdict line or a table broken by a PR author's text. Every value from a draft is folded onto one line, and a table cell has its pipes escaped.
-- **`save` also writes `tmp/runtime-sections.md`,** the part of the report a PR comment may carry: everything between the environment and the evidence, so it names no address and no file path. The orchestrator pastes it whole.
+- **`report.py` renders `runtime-report.md`** from `runtime-result.json`, in the same `save` call. The orchestrator used to author it, and nothing would have noticed a dropped step, a misquoted verdict line or a table broken by a PR author's text. Every value from a draft is folded onto one line, and a table cell has its pipes escaped. If rendering or writing fails, both Markdown files are removed and the result stands, so no report from an earlier save can sit beside a newer result.
+- **`save` also writes `tmp/runtime-sections.md`,** the part of the report a PR comment may carry: everything between the environment and the evidence, so it names no address and no evidence file. What a participant observed is free text, so every path under the home directory is replaced with `[local path]`; that is where a person's name and their clones' names appear. A path elsewhere on the machine cannot be told from a product path such as `/wp-admin/...`, so the orchestrator is told to look for those when it pastes the part.
 - **The orchestrator writes `review-comment.md`,** the one file that needs judgement, by four rules that follow the reconciler's judgements in the result: a reproduced finding is one item, matched by `same_as`; two differing severities are both shown; a contradicted finding keeps its place and its severity; a defect that is no finding is a separate item.
 
 Nothing checks the merged comment against the result.
@@ -146,4 +146,6 @@ Runtime runs live in a sibling tree of `reviews/`, so nothing that walks review 
 
 ## Tests
 
-`tests/pr_test/` holds seven files: the verdict arithmetic, the save channel, the findings pass, the reconciliation, the rendered report, the no-telemetry guard, and the skill contract, which ties the prose participants read (draft filenames, result vocabulary, the JSON examples' fields) to what `result.py` accepts. A rename on one side fails there instead of at the end of a long run.
+`tests/pr_test/` holds eight files: the verdict arithmetic, the save channel, the draft fuzz, the findings pass, the reconciliation, the rendered report, the no-telemetry guard, and the skill contract, which ties the prose participants read (draft filenames, result vocabulary, the JSON examples' fields) to what `result.py` accepts. A rename on one side fails there instead of at the end of a long run.
+
+No draft crashes `save`. `test_draft_fuzz.py` replaces every value of every draft with each of a handful of wrong ones, and deletes it, and requires a named problem each time. Three crashes had been found one at a time before it existed; it found a fourth.

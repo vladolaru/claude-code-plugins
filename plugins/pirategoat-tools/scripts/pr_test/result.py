@@ -76,6 +76,10 @@ from review.atomic_io import (  # noqa: E402
     collect_json_object,
 )
 from review.change_purpose import parse_change_purpose  # noqa: E402
+from review.critic_adjustments import (  # noqa: E402
+    FINDINGS_READ_OK,
+    read_findings_file,
+)
 from review.run_paths import (  # noqa: E402
     PR_TEST_ARTIFACTS,
     SCRATCH_SUBDIR,
@@ -618,6 +622,7 @@ def _validate_stage_b(stage, problems):
     ):
         here = f"{where}.findings_not_attempted[{index}]"
         if _fields(entry, _NOT_ATTEMPTED_FIELDS, here, problems):
+            _text(entry.get("id"), f"{here}.id", problems)
             _text(entry.get("reason"), f"{here}.reason", problems)
 
 
@@ -628,12 +633,14 @@ def _validate_findings_pass(stage, ledger, battle_ran, problems):
     entry saying why running cannot show it, and never both. Without a
     battle test there is no exploration, so every attack comes from a
     finding.
+
+    Called only on a draft `_validate_stage_b()` found no problem in: this
+    compares values across drafts and relies on their types.
     """
     where = DRAFT_FILES["stage_b"]
     known = {finding["id"]: finding for finding in ledger or []}
-    attacks = [a for a in stage.get("attacks") or [] if isinstance(a, dict)]
     sourced = {}
-    for index, attack in enumerate(attacks):
+    for index, attack in enumerate(stage["attacks"]):
         source = attack.get("source")
         if source in known:
             sourced.setdefault(source, []).append(attack.get("id"))
@@ -644,10 +651,7 @@ def _validate_findings_pass(stage, ledger, battle_ran, problems):
                 f"of the attached review (one of: {', '.join(known) or 'none'})"
             )
     listed = set()
-    entries = stage.get("findings_not_attempted")
-    for index, entry in enumerate(entries if isinstance(entries, list) else []):
-        if not isinstance(entry, dict):
-            continue
+    for index, entry in enumerate(stage["findings_not_attempted"]):
         here = f"{where}.findings_not_attempted[{index}]"
         entry_id = entry.get("id")
         if entry_id not in known:
@@ -785,38 +789,31 @@ def _review_verdict(review_run, head_sha, problems):
 def _review_ledger(review_run, problems):
     """The attached review's findings, reduced to what settling needs.
 
-    None when no review is attached. A review that published a verdict has a
-    ledger; one that cannot be read cannot be reconciled with, so it is not
-    attached.
+    None when no review is attached. The file goes through
+    `read_findings_file()`, the review's one reader of its ledger, so a
+    ledger of another schema, or one with no `findings`, is refused here
+    instead of read as a review with nothing to reproduce. A review that
+    cannot be reconciled with is not attached.
     """
     if review_run is None:
         return None
-    ledger = collect_json_object(
-        artifact_path(review_run, "review_findings_json"), "review_run ledger",
-        problems,
-    )
-    if ledger is None:
+    read = read_findings_file(artifact_path(review_run, "review_findings_json"))
+    if read.status != FINDINGS_READ_OK:
+        problems.append(
+            f"review_run ledger cannot be read ({read.status}: {read.error}); a "
+            "review whose findings cannot be read is not attached. Set "
+            f"{DRAFT_FILES['run']}.review_run to null"
+        )
         return None
-    findings = []
-    for finding in ledger.get("findings") or []:
-        if (
-            not isinstance(finding, dict)
-            or not isinstance(finding.get("id"), str)
-            or finding.get("severity") not in VALID_SEVERITIES
-        ):
-            problems.append(
-                "review_run ledger has a finding with no id or no severity from "
-                f"{', '.join(VALID_SEVERITIES)}; it cannot be reconciled with. "
-                f"Set {DRAFT_FILES['run']}.review_run to null"
-            )
-            return None
-        findings.append({
+    return [
+        {
             "id": finding["id"],
             "title": str(finding.get("title") or ""),
             "severity": finding["severity"],
             "channel": finding.get("channel"),
-        })
-    return findings
+        }
+        for finding in read.findings["findings"]
+    ]
 
 
 def _verify_items(review_run):
@@ -906,7 +903,11 @@ def _validate_statuses(judged, supporting, contradicting, kind, named_by, proble
         _one_of(runtime, RUNTIME_STATUSES, f"{here}.runtime", problems)
         by = entry.get("by")
         _text_list(by, f"{here}.by", problems)
-        if runtime not in RUNTIME_STATUSES or not isinstance(by, list):
+        if (
+            runtime not in RUNTIME_STATUSES
+            or not isinstance(by, list)
+            or not all(isinstance(cited, str) for cited in by)
+        ):
             continue
         if named_by is not None:
             naming = named_by.get(entry_id, [])
@@ -1095,8 +1096,10 @@ def _load_drafts(run_dir, problems):
     elif stage_b_path.exists():
         stage_b = collect_json_object(stage_b_path, DRAFT_FILES["stage_b"], problems)
         if stage_b is not None:
+            well_formed = len(problems)
             _validate_stage_b(stage_b, problems)
-            _validate_findings_pass(stage_b, ledger, battle_ran, problems)
+            if len(problems) == well_formed:
+                _validate_findings_pass(stage_b, ledger, battle_ran, problems)
     return run, stage_t, stage_b, ledger
 
 
@@ -1423,13 +1426,19 @@ def run_save(args):
     sections_path = Path(args.run_dir) / SCRATCH_SUBDIR / COMMENT_SECTIONS
     try:
         whole, sections = report.render(result), report.render_sections(result)
+        atomic_write_text(sections_path, sections)
+        atomic_write_text(report_path, whole)
     except Exception as error:  # noqa: BLE001 - a degradation, reported below
+        # Rendering and writing fail the same way for the reader: whatever
+        # Markdown is left would describe an earlier result. Both files go,
+        # including one the failed pair had already written.
         for stale in (report_path, sections_path):
-            stale.unlink(missing_ok=True)
+            try:
+                stale.unlink(missing_ok=True)
+            except OSError:
+                pass
         print(f"REPORT: not rendered ({type(error).__name__}: {error})")
         return 0
-    atomic_write_text(sections_path, sections)
-    atomic_write_text(report_path, whole)
     print(f"SECTIONS: {sections_path}")
     print(f"REPORT: {report_path}")
     return 0

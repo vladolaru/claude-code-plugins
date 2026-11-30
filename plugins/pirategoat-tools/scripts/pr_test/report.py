@@ -25,6 +25,9 @@ heading. ``one_line()`` is the one folding rule; ``result.py`` uses it for
 the verdict line and the claims brief as well.
 """
 
+import re
+from pathlib import Path
+
 EVIDENCE_HEADING = "## Evidence"
 ATTACKS_HEADING = "## Attacks"
 # Whose brief the orchestrator may perform itself. The confirmer is absent on
@@ -391,12 +394,42 @@ def _evidence(result):
     return lines + (items or ["None."]) + [""]
 
 
-def render_sections(result):
+def render_sections(result, home=None):
     """The part of the report a PR comment may carry, as Markdown.
 
     Everything a reader needs to judge the run, and nothing that belongs to
-    this machine: no address, no file path.
+    this machine. The sections leave out the address and the evidence files
+    by construction. What a participant wrote is free text and may still
+    name a local file, so every path under the home directory is replaced:
+    that is where a person's name and their clones' names appear. A path
+    elsewhere on the machine is not recognised, and a product path such as
+    `/wp-admin/...` is never touched; the skill tells the orchestrator to
+    look for the first kind.
     """
+    text = _shared_sections(result)
+    if home is None:
+        try:
+            home = Path.home()
+        except (RuntimeError, OSError):  # no home directory to recognise
+            return text
+    home = str(home).rstrip("/")
+    return _local_path_re(home).sub(LOCAL_PATH, text) if home else text
+
+
+LOCAL_PATH = "[local path]"
+
+
+def _local_path_re(home):
+    """A path under `home`: the prefix, then everything up to what ends a path
+    in prose (whitespace, a quote, a backtick, a closing bracket), less any
+    sentence punctuation it ended on."""
+    return re.compile(
+        re.escape(home) + r"(?:/[^\s`'\")\]>|]*)?(?<![.,;:])"
+    )
+
+
+def _shared_sections(result):
+    """The sections between the environment and the evidence, unredacted."""
     if result["status"] == "blocked":
         return "\n".join(_not_run(result))
     return "\n".join(
@@ -420,5 +453,5 @@ def render(result):
         "",
     ]
     return "\n".join(
-        head + _environment(result) + [render_sections(result)] + _evidence(result)
+        head + _environment(result) + [_shared_sections(result)] + _evidence(result)
     )

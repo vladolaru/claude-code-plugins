@@ -103,6 +103,7 @@ tests/
 │       └── test_wp_env.py            # wp-env resolver tests
 ├── pr_test/                          # Tests for scripts/pr_test/ and the verifying-prs-at-runtime skill
 │   ├── test_no_telemetry.py          # Guard: importing result.py loads no telemetry code
+│   ├── test_draft_fuzz.py            # Every value of every draft replaced by wrong ones and deleted: save names a problem, never crashes
 │   ├── test_findings_pass.py         # Stage B owes an attempt for every finding rated medium or higher; save enforces it from the ledger
 │   ├── test_reconciliation.py        # The reconciler's draft: what must be judged, every validation rule, one verdict over both halves
 │   ├── test_report.py                # runtime-report.md rendered from the result; draft text cannot change its structure

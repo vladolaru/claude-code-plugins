@@ -229,6 +229,21 @@ class TestThePartAPrCommentCarries:
         assert "- T1 step 1: evidence/t1-1.png" in after
         assert "- T1.2 (confirmer): evidence/confirm.png" in after
 
+    def test_a_path_under_the_home_directory_is_replaced(self, run_dir):
+        """Observations are free text. A tester who writes "Failed reading
+        /Users/alex/private-clone/config.json" would put a person's name and
+        a private clone's name into a public comment."""
+        draft = stage_t("pass")
+        step = draft["scenarios"][0]["steps"][0]
+        step["observed"] = "Failed reading /Users/alex/private-clone/config.json."
+        draft["left_changed"] = ["`/Users/alex/tmp/x.log` (kept), see /wp-admin/x.php"]
+        saved = _saved(run_dir, run=run_draft(), stage_t=draft)
+        text = report.render_sections(saved, home="/Users/alex")
+        assert "/Users/alex" not in text and "private-clone" not in text
+        assert "Failed reading [local path]." in text
+        assert "`[local path]` (kept), see /wp-admin/x.php" in text
+        assert "/Users/alex/private-clone/config.json" in report.render(saved)
+
     def test_a_blocked_run_carries_only_why_nothing_ran(self, run_dir):
         saved = _saved(run_dir, run=run_draft(
             status="blocked", blocked_reason="no environment proved out",
@@ -254,6 +269,25 @@ class TestSaveWritesTheReport:
         ]
         assert written.read_text() == report.render(saved)
         assert sections.read_text() == report.render_sections(saved)
+
+    def test_a_report_that_cannot_be_written_leaves_no_older_one_behind(
+        self, run_dir
+    ):
+        """The result is saved first. If a report then fails to write, the
+        Markdown left from an earlier save would describe another result."""
+        for key, payload in (("run", run_draft()), ("stage_t", stage_t("pass"))):
+            (run_dir / "tmp" / result.DRAFT_FILES[key]).write_text(json.dumps(payload))
+        sections = run_dir / "tmp" / result.COMMENT_SECTIONS
+        sections.write_text("from an earlier save")
+        (run_dir / "runtime-report.md").mkdir()  # the report cannot replace it
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT), "save", "--run-dir", str(run_dir)],
+            capture_output=True, text=True,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert proc.stdout.splitlines()[-1].startswith("REPORT: not rendered (")
+        assert (run_dir / "runtime-result.json").is_file()
+        assert not sections.exists()
 
     def test_a_rejected_save_writes_no_report(self, run_dir):
         (run_dir / "tmp" / "run.json").write_text(json.dumps(run_draft(status="done")))

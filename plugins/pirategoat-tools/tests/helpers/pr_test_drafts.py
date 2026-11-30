@@ -82,9 +82,14 @@ def finding(finding_id, severity="low", title="A finding", channel=None):
 
 
 def review_run(tmp_path, verdict, head_sha="a" * 40, findings=(), verify=()):
-    """An attached review run: its verdict, the head it read, its ledger and,
-    when `verify` names claims, its change purpose. Returns the path."""
+    """An attached review run: its verdict, the head it read, a ledger the
+    review's own reader accepts and, when `verify` names claims, its change
+    purpose. `findings` come from `finding()`, with ids f1, f2, ... in order.
+    Returns the path."""
     import json
+
+    from helpers.review_fixtures import canonical_findings_ledger
+    from review.verdict_rules import summary_for
 
     review = tmp_path / "review-run"
     (review / "pipeline").mkdir(parents=True)
@@ -92,9 +97,14 @@ def review_run(tmp_path, verdict, head_sha="a" * 40, findings=(), verify=()):
     (review / "review-context.json").write_text(
         json.dumps({"git": {"head_sha": head_sha}})
     )
-    (review / "review-findings.json").write_text(
-        json.dumps({"findings": list(findings)})
-    )
+    ledger = canonical_findings_ledger(tuple(f["severity"] for f in findings))
+    for entry, given in zip(ledger["findings"], findings):
+        assert entry["id"] == given["id"], "findings must be f1, f2, ... in order"
+        entry["title"] = given["title"]
+        if given.get("channel"):
+            entry["channel"] = given["channel"]
+    ledger.update(summary_for(ledger["findings"]))
+    (review / "review-findings.json").write_text(json.dumps(ledger))
     if verify:
         lines = ["## Verify"]
         lines += [f"{item}. {text} — source: PR description"

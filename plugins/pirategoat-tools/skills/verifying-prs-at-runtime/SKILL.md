@@ -36,7 +36,7 @@ Shell variables do not survive between commands here. Where a command below prin
 - **It returns without its draft:** dispatch it once more with the same brief.
 - **Stage T or stage B still has no draft, or reports that it had no browser for steps that need one:** perform its brief yourself. Read the files the brief names, do the work, and write its draft as it would have. Add the stage to `stood_in_for` in `run.json`, so the report says so.
 - **The confirmer is never you.** A confirmation counts because whoever makes it has not seen the run. You wrote the briefs and may have stood in for a stage, so your repeating a claim confirms nothing. If the confirmer still has no draft after the second dispatch, write `tmp/confirmation.json` yourself with every claim's `confirmed` set to `null` and its `observed` saying why no independent tester could repeat it. That records that the pass did not happen; it does not perform it. `save` counts those claims as not repeated: they request no change, and the run does not approve over them.
-- **The reconciler's judgements are not yours either.** A cause that excuses the PR is a judgement only a participant with no stake in the run makes. If the reconciler still has no draft after the second dispatch, add `reconciler` to `stood_in_for` in `run.json` and write `tmp/reconciliation.json` with the plain reading: every claim's `cause` is `pr_change` and its `same_as` is `null`, every finding's and every Verify item's `runtime` is `not_exercised` with an empty `by`, and each `reason` says no reconciler was available. `save` accepts nothing else from you.
+- **The reconciler's judgements are not yours either.** A cause that excuses the PR is a judgement only a participant with no stake in the run makes. If the reconciler still has no draft after the second dispatch, add `reconciler` to `stood_in_for` in `run.json` and write `tmp/reconciliation.json` with the plain reading, one entry for exactly each id the reconciliation brief lists and none for any other (a claim nobody could repeat is not in the brief): each listed claim's `cause` is `pr_change` and its `same_as` is `null`, each listed finding's and Verify item's `runtime` is `not_exercised` with an empty `by`, and each `reason` says no reconciler was available. `save` accepts nothing else from you.
 
 ## Procedure
 
@@ -279,7 +279,7 @@ python3 "$PLUGIN_ROOT/scripts/pr_test/result.py" save --run-dir "<RUN_DIR>"
 
 - `INVALID runtime result: <file>...` lines name the draft, the field and what is accepted. Fix `run.json` yourself; send any other file's lines to the participant that wrote it, then run `save` again.
 - `SAVED runtime-result.json`, `OVERALL_VERDICT:` and `VERDICT_LINE:` mean it is settled. The verdict is the script's: never restate it as anything else, and never compute one yourself.
-- `REPORT: <path>` is `runtime-report.md`, rendered from the result in the same call, and `SECTIONS: <path>` is the part of it a PR comment may carry. Never edit either: a change belongs in a draft, followed by `save` again. `REPORT: not rendered (...)` means the result stands and there is no report; say so in step 12 and quote the line.
+- `REPORT: <path>` is `runtime-report.md`, rendered from the result in the same call, and `SECTIONS: <path>` is the part of it a PR comment may carry. Never edit either: a change belongs in a draft, followed by `save` again. `REPORT: not rendered (...)` means the result stands and neither file exists. Skip step 11, since the merged comment is built from them, and in step 12 say that no report and no merged comment were written, quoting the line.
 
 ### 11. Write the merged comment
 
@@ -293,7 +293,7 @@ With a review attached, write `<RUN_DIR>/review-comment.md`, once, then verify i
 - **The two severities differ:** show both and change neither ("the review rated this medium; reproduced at runtime as high"). The verdict already took the stricter one.
 - **A finding the run contradicted** (`runtime` is `contradicted` in the result's `review_findings`) gains "contradicted at runtime" with the reason, and keeps its place and its severity. One environment behaving correctly is not a refutation: never drop or downgrade it.
 - **A defect the run found on its own** (a confirmed attack whose `same_as` is null and whose `cause` is `pr_change`) is a separate item under "Also found at runtime", after the review's findings.
-- After those, paste the file `SECTIONS:` named, whole and unchanged. It holds the tables and lists of the run and names no local path.
+- After those, paste the file `SECTIONS:` named, whole. It holds the tables and lists of the run. The script left out the address and the evidence files and replaced every path under the home directory with `[local path]`, but what a participant observed is free text: read the pasted part once, and where it still names a file or directory of this machine (a temporary directory, a mounted volume), replace that path with `[local path]` in the comment. Change nothing else in it, and never edit `runtime-report.md`.
 - Elsewhere in the comment, describe evidence in words with the observed values. Local file paths stay out of it.
 
 ### 12. Finish
