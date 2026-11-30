@@ -26,6 +26,7 @@ the verdict line and the claims brief as well.
 """
 
 EVIDENCE_HEADING = "## Evidence"
+ATTACKS_HEADING = "## Attacks"
 # Whose brief the orchestrator may perform itself. The confirmer is absent on
 # purpose: nobody who saw the run confirms its claims. The reconciler is
 # apart for the same reason: the orchestrator does not judge in its place,
@@ -157,17 +158,24 @@ def _defect(attack, note=None):
     return lines + _numbered(attack["repro_steps"]) + [""]
 
 
-def _battle(result):
-    if not result["battle"]:
+def _attacks(result):
+    """Stage B: the findings pass, and the battle test when one was asked.
+
+    Shown whenever stage B ran, and also when a battle test was asked for
+    and could not run, so that its absence is stated.
+    """
+    if result["attacks"] is None and not result["battle_skipped"]:
         return []
-    lines = ["## Battle testing", ""]
+    lines = [ATTACKS_HEADING, ""]
     if result["battle_skipped"]:
-        return lines + [
-            "The battle stage was asked for and did not run: "
+        lines += [
+            "The battle test was asked for and did not run: "
             f"{one_line(result['battle_skipped'])}",
             "",
         ]
-    attacks = result["attacks"] or []
+    if result["attacks"] is None:
+        return lines
+    attacks = result["attacks"]
     if not attacks:
         lines += ["No attacks were run.", ""]
     else:
@@ -198,6 +206,12 @@ def _battle(result):
         lines += ["### Defects this PR did not cause", ""]
         for attack in pre_existing:
             lines += _defect(attack)
+    if result["findings_not_attempted"]:
+        lines += ["### Findings not attempted", ""]
+        lines += [
+            f"- {entry['id']}: {one_line(entry['reason'])}"
+            for entry in result["findings_not_attempted"]
+        ] + [""]
     if result["attacks_cut"]:
         lines += ["### Attacks planned and cut", ""]
         lines += [f"- {one_line(cut)}" for cut in result["attacks_cut"]] + [""]
@@ -325,7 +339,11 @@ def _not_run(result):
                 f"- {attack['id']} (not runnable): {one_line(attack['observed'])}"
             )
     if result["battle_skipped"]:
-        items.append(f"- Battle stage: {one_line(result['battle_skipped'])}")
+        items.append(f"- Battle test: {one_line(result['battle_skipped'])}")
+    for entry in result["findings_not_attempted"]:
+        items.append(
+            f"- Finding {entry['id']} was not attempted: {one_line(entry['reason'])}"
+        )
     for who in result["stood_in_for"]:
         if who == RECONCILER:
             items.append(
@@ -383,7 +401,7 @@ def render_sections(result):
         return "\n".join(_not_run(result))
     return "\n".join(
         _testing_instructions(result) + _instruction_defects(result)
-        + _battle(result) + _review_findings(result) + _verify_items(result)
+        + _attacks(result) + _review_findings(result) + _verify_items(result)
         + _not_caused(result) + _unconfirmed(result) + _left_changed(result)
         + _not_run(result)
     )

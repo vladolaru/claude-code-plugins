@@ -12,7 +12,7 @@ Read this before changing `/pr-test`, `/pr-review-and-test`, the `verifying-prs-
           ├─ run_paths.py allocate-pr-test             run directory
           ├─ preflight                                 environment-brief.md
           ├─ stage T        subagent → tmp/stage-t.json
-          ├─ stage B        subagent → tmp/stage-b.json        (battle only)
+          ├─ stage B        subagent → tmp/stage-b.json        (findings pass; battle test with `battle`)
           ├─ result.py claims → confirmer subagent → tmp/confirmation.json
           ├─ result.py reconcile → reconciler subagent → tmp/reconciliation.json
           ├─ result.py save                            runtime-result.json
@@ -65,6 +65,16 @@ The reconciler closes them. It is a fourth participant that drives nothing: it r
 **Nothing the run shows lowers a finding.** A contradicted finding keeps its place and its severity and is flagged with the evidence. One environment behaving correctly is weak proof of absence.
 
 **Nobody picks a cause in the reconciler's place.** When no reconciler produces a draft, the orchestrator records the plain reading (every confirmed claim is the PR's, nothing was exercised) and `save` accepts nothing else from it.
+
+## The findings pass
+
+A finding is a precise hypothesis: a condition and a predicted failure. Reproducing it turns a reviewer's suspicion into steps the author can repeat, and failing to reproduce it is the one false-positive signal a review cannot produce by reading. At first a finding was tried by running only when `battle` was asked, and then it competed with exploration inside the 12-attack ceiling, so an ordinary review-and-test left the reconciler little to say beyond "not exercised".
+
+Stage B now has two parts and one draft. The findings pass plans one attack for every finding rated `critical`, `high` or `medium`, sourced from that finding, and lists a finding running cannot show in `findings_not_attempted` with the reason. It has no ceiling. The battle test is what `battle` adds: up to 12 further attacks from lower-rated findings, the PR's claims, the edges of stage T and unreached changed code.
+
+`save` reads the ledger and holds stage B to the pass: its draft is required when the review has such a finding, every such finding is attacked or listed and never both, and without a battle test every attack comes from a finding. `run.json` does not say whether the pass ran, because the ledger decides what is owed and the orchestrator is not trusted to remember.
+
+Lows are left to the battle test. They cannot move the verdict unless the run shows them worse than rated, and they are usually most of a ledger.
 
 ## Who writes the reports
 
@@ -131,8 +141,9 @@ Runtime runs live in a sibling tree of `reviews/`, so nothing that walks review 
 
 - **Cause is one participant's judgement.** The confirmer checks that a defect recurs; the reconciler says what caused it, and nothing re-checks that. A wrong `pr_change` requests changes on a defect the PR did not cause, and the repro steps sit beside it for the person who decides whether to post. A wrong excuse is bounded: it cannot approve.
 - **Coverage needs a review.** The claims the PR makes about itself come from the review's change purpose. A `/pr-test` run with no review gets a cause for every failure and no statement of what was only read.
-- **The 12-attack cap is prose.** Follow-up attacks are allowed on one that reproduced, so `result.py` cannot enforce a count.
+- **The battle test's 12-attack cap is prose.** Follow-up attacks are allowed on one that reproduced, so `result.py` cannot enforce a count. The findings pass has no cap and is enforced.
+- **An attempt is not a faithful attempt.** `save` checks that each owed finding has an attack sourced from it, not that the attack performed the finding's condition. The reconciler judges that when it chooses between `contradicted` and `not_exercised`.
 
 ## Tests
 
-`tests/pr_test/` holds six files: the verdict arithmetic, the save channel, the reconciliation, the rendered report, the no-telemetry guard, and the skill contract, which ties the prose participants read (draft filenames, result vocabulary, the JSON examples' fields) to what `result.py` accepts. A rename on one side fails there instead of at the end of a long run.
+`tests/pr_test/` holds seven files: the verdict arithmetic, the save channel, the findings pass, the reconciliation, the rendered report, the no-telemetry guard, and the skill contract, which ties the prose participants read (draft filenames, result vocabulary, the JSON examples' fields) to what `result.py` accepts. A rename on one side fails there instead of at the end of a long run.

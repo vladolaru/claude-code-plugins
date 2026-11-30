@@ -9,8 +9,9 @@ happened and computes the overall verdict.
     tmp/run.json           the orchestrator: status, PR, review run,
                            environment, and whether a battle stage was asked
     tmp/stage-t.json       stage T: scenarios and instruction defects
-    tmp/stage-b.json       stage B: attacks (required when run.json says the
-                           battle stage ran, refused when it says it did not)
+    tmp/stage-b.json       stage B: attacks. Required when the battle test ran
+                           or the attached review has a finding rated medium
+                           or higher; refused otherwise
     tmp/confirmation.json  the confirmer: one claim per failed step and per
                            reproduced attack
     tmp/reconciliation.json  the reconciler: the cause of each confirmed
@@ -30,9 +31,14 @@ request changes, because nobody confirmed it, and it keeps the run from
 approving, because nobody ruled it out.
 
 A stage that was asked for and did not run is a recorded fact, never an
-absence. ``run.json`` says whether a battle stage was asked for and, when it
+absence. ``run.json`` says whether a battle test was asked for and, when it
 could not run, why; a missing ``stage-b.json`` is then an error, not a run
 that reads as if it had never been asked.
+
+Stage B owes a findings pass whenever a review is attached: one attempt for
+every finding rated medium or higher, or a stated reason running cannot
+show it. The ledger decides what is owed, and this module reads the ledger,
+so the pass does not depend on anyone remembering to ask for it.
 
 One verdict is settled over both halves. The review's ladder counts
 (five mediums request changes), so it runs once over the union: every ledger
@@ -94,6 +100,13 @@ PR_CAUSED = CAUSES[0]
 # itself. One vocabulary for both: for a finding, `supported` means the run
 # showed the defect; for a claim, that it showed the claimed behavior.
 RUNTIME_STATUSES = ("supported", "contradicted", "not_exercised", "not_observable")
+# A finding rated one of these gets an attempt to reproduce it by running,
+# with or without a battle test. Lows are left to the battle test: they
+# cannot move the verdict unless the run shows them worse than rated.
+FINDINGS_PASS_SEVERITIES = tuple(
+    severity for severity in VALID_SEVERITIES
+    if SEVERITY_RANK[severity] >= SEVERITY_RANK["medium"]
+)
 # Ascending strictness: the three verdicts publish_verdict() can return.
 PUBLISHED_VERDICTS = ("APPROVE", "COMMENT", "REQUEST_CHANGES")
 # With no review attached a runtime run can comment or request changes,
@@ -124,7 +137,8 @@ _STAGE_T_FIELDS = ("scenarios", "instruction_defects", "left_changed")
 _SCENARIO_FIELDS = ("id", "title", "steps")
 _STEP_FIELDS = ("n", "action", "expected", "observed", "result", "evidence")
 _DEFECT_FIELDS = ("id", "scenario", "step", "problem")
-_STAGE_B_FIELDS = ("attacks", "cut", "left_changed")
+_STAGE_B_FIELDS = ("attacks", "cut", "findings_not_attempted", "left_changed")
+_NOT_ATTEMPTED_FIELDS = ("id", "reason")
 _ATTACK_FIELDS = (
     "id", "target", "hypothesis", "method", "source", "result", "observed",
     "severity", "repro_steps", "evidence",
@@ -304,11 +318,15 @@ def _steps_clause(summary):
     return ", ".join(parts)
 
 
-def _attacks_clause(summary, battle, battle_skipped):
-    if not battle:
+def _battle_skipped_clause(battle_skipped):
+    if not battle_skipped:
         return ""
-    if battle_skipped:
-        return f"battle stage not run ({_one_line(battle_skipped)})"
+    return f"battle test not run ({_one_line(battle_skipped)})"
+
+
+def _attacks_clause(summary, attacks_ran):
+    if not attacks_ran:
+        return ""
     attacks = summary["attacks"]
     total = sum(attacks.values())
     if not total:
@@ -345,13 +363,14 @@ def _findings_clause(summary):
 
 
 def verdict_line(status, blocked_reason, review_verdict, summary, overall, *,
-                 battle=False, battle_skipped=None):
+                 attacks_ran=False, battle_skipped=None):
     """The one line both reports open with.
 
     It says what ran as well as what went wrong. "Nothing failed" over a
     run that judged nothing would read as a clean bill of health at the top
-    of a PR comment, and so would a run whose battle stage was asked for and
-    never ran.
+    of a PR comment, and so would a run whose battle test was asked for and
+    never ran. `attacks_ran` is true whenever stage B wrote a draft, for the
+    findings pass alone as much as for a battle test.
     """
     review = (
         f"Review: {review_verdict}." if review_verdict else "Review: none attached."
@@ -363,7 +382,8 @@ def verdict_line(status, blocked_reason, review_verdict, summary, overall, *,
             clause
             for clause in (
                 _steps_clause(summary),
-                _attacks_clause(summary, battle, battle_skipped),
+                _attacks_clause(summary, attacks_ran),
+                _battle_skipped_clause(battle_skipped),
                 _findings_clause(summary),
             )
             if clause
@@ -578,6 +598,71 @@ def _validate_stage_b(stage, problems):
             _text_list(attack.get("repro_steps"), f"{here}.repro_steps", problems)
     _text_list(stage.get("cut"), f"{where}.cut", problems)
     _text_list(stage.get("left_changed"), f"{where}.left_changed", problems)
+    for index, entry in _entries(
+        stage.get("findings_not_attempted"), f"{where}.findings_not_attempted",
+        problems,
+    ):
+        here = f"{where}.findings_not_attempted[{index}]"
+        if _fields(entry, _NOT_ATTEMPTED_FIELDS, here, problems):
+            _text(entry.get("reason"), f"{here}.reason", problems)
+
+
+def _validate_findings_pass(stage, ledger, battle_ran, problems):
+    """Stage B against the ledger: every owed finding is accounted for.
+
+    A finding rated medium or higher has an attack sourced from it, or an
+    entry saying why running cannot show it, and never both. Without a
+    battle test there is no exploration, so every attack comes from a
+    finding.
+    """
+    where = DRAFT_FILES["stage_b"]
+    known = {finding["id"]: finding for finding in ledger or []}
+    attacks = [a for a in stage.get("attacks") or [] if isinstance(a, dict)]
+    sourced = {}
+    for index, attack in enumerate(attacks):
+        source = attack.get("source")
+        if source in known:
+            sourced.setdefault(source, []).append(attack.get("id"))
+        elif not battle_ran:
+            problems.append(
+                f"{where}.attacks[{index}].source is {source!r}, and no battle "
+                "test ran: without `battle` every attack reproduces a finding "
+                f"of the attached review (one of: {', '.join(known) or 'none'})"
+            )
+    listed = set()
+    entries = stage.get("findings_not_attempted")
+    for index, entry in enumerate(entries if isinstance(entries, list) else []):
+        if not isinstance(entry, dict):
+            continue
+        here = f"{where}.findings_not_attempted[{index}]"
+        entry_id = entry.get("id")
+        if entry_id not in known:
+            problems.append(
+                f"{here}.id is {entry_id!r}, which is not a finding in the "
+                "attached review"
+            )
+        elif entry_id in sourced:
+            problems.append(
+                f"{here}.id is {entry_id}, and {', '.join(sourced[entry_id])} is "
+                "sourced from it: a finding is attempted or it is not"
+            )
+        else:
+            listed.add(entry_id)
+    for finding_id in _owed_findings(ledger):
+        if finding_id not in sourced and finding_id not in listed:
+            problems.append(
+                f"{where} has no attack sourced from {finding_id}, a finding "
+                f"rated {known[finding_id]['severity']}. Attempt it, or list it "
+                "in findings_not_attempted with the reason running cannot show it"
+            )
+
+
+def _owed_findings(ledger):
+    """Ids of the findings the findings pass must account for."""
+    return [
+        finding["id"] for finding in ledger or []
+        if finding["severity"] in FINDINGS_PASS_SEVERITIES
+    ]
 
 
 def claims_to_confirm(stage_t, stage_b):
@@ -945,41 +1030,60 @@ def _validate_reconciliation(draft, expected, stage_t, stage_b, unjudged, proble
 # ---------------------------------------------------------------------------
 
 def _load_drafts(run_dir, problems):
-    """(run, stage_t, stage_b), each validated; stages are None when unread."""
+    """(run, stage_t, stage_b, ledger), each validated.
+
+    The stages are None when unread, and the ledger when no review is
+    attached. The ledger is read here because it decides whether stage B was
+    owed: a finding rated medium or higher needs an attempt.
+    """
     drafts = Path(run_dir) / SCRATCH_SUBDIR
     run = collect_json_object(
         drafts / DRAFT_FILES["run"], DRAFT_FILES["run"], problems
     )
     if run is None:
-        return None, None, None
+        return None, None, None, None
     _validate_run(run, problems)
     if problems or run["status"] == "blocked":
-        return run, None, None
+        return run, None, None, None
     stage_t = collect_json_object(
         drafts / DRAFT_FILES["stage_t"], DRAFT_FILES["stage_t"], problems
     )
     if stage_t is not None:
         _validate_stage_t(stage_t, problems)
+    ledger = _review_ledger(run.get("review_run"), problems)
+    owed = _owed_findings(ledger)
+    battle_ran = run["battle"] and run.get("battle_skipped") is None
     stage_b = None
     stage_b_path = drafts / DRAFT_FILES["stage_b"]
-    ran = run["battle"] and run.get("battle_skipped") is None
-    if ran and not stage_b_path.exists():
+    if (battle_ran or owed) and not stage_b_path.exists():
+        why = []
+        if battle_ran:
+            why.append(f"{DRAFT_FILES['run']} says a battle test was asked for and ran")
+        if owed:
+            why.append(
+                "the attached review has findings rated medium or higher that "
+                f"each need an attempt ({', '.join(owed)})"
+            )
         problems.append(
-            f"{DRAFT_FILES['stage_b']} is missing, and {DRAFT_FILES['run']} says "
-            "a battle stage was asked for and ran. Run stage B, or set "
-            f"{DRAFT_FILES['run']}.battle_skipped to the reason it could not run"
+            f"{DRAFT_FILES['stage_b']} is missing, and {'; and '.join(why)}. Run "
+            "stage B" + (
+                f", or set {DRAFT_FILES['run']}.battle_skipped to the reason the "
+                "battle test could not run" if battle_ran and not owed else ""
+            )
         )
-    elif not ran and stage_b_path.exists():
+    elif not (battle_ran or owed) and stage_b_path.exists():
         problems.append(
-            f"{DRAFT_FILES['stage_b']} exists, and {DRAFT_FILES['run']} says the "
-            "battle stage did not run (battle is false, or battle_skipped gives "
-            f"a reason). Correct {DRAFT_FILES['run']}, or remove the draft"
+            f"{DRAFT_FILES['stage_b']} exists, and nothing asked for stage B: no "
+            "battle test ran (battle is false, or battle_skipped gives a reason) "
+            "and no attached review has a finding rated medium or higher. "
+            f"Correct {DRAFT_FILES['run']}, or remove the draft"
         )
-    elif ran:
+    elif stage_b_path.exists():
         stage_b = collect_json_object(stage_b_path, DRAFT_FILES["stage_b"], problems)
         if stage_b is not None:
             _validate_stage_b(stage_b, problems)
-    return run, stage_t, stage_b
+            _validate_findings_pass(stage_b, ledger, battle_ran, problems)
+    return run, stage_t, stage_b, ledger
 
 
 def _load_facts(run_dir, problems):
@@ -989,12 +1093,12 @@ def _load_facts(run_dir, problems):
     `save` and `reconcile` both start here, so they cannot disagree about
     what there is to judge.
     """
-    run, stage_t, stage_b = _load_drafts(run_dir, problems)
+    run, stage_t, stage_b, ledger = _load_drafts(run_dir, problems)
     if problems:
         return None
     facts = {
         "run": run, "stage_t": stage_t, "stage_b": stage_b, "claims": {},
-        "confirmer_left_changed": [], "ledger": None, "verify": [],
+        "confirmer_left_changed": [], "ledger": ledger, "verify": [],
         "expected": {"claims": [], "findings": [], "verify": []},
     }
     completed = run["status"] == "completed"
@@ -1012,7 +1116,7 @@ def _load_facts(run_dir, problems):
     facts["review_verdict"] = _review_verdict(
         run.get("review_run"), run["pr"]["head_sha"], problems
     )
-    if not problems:
+    if run["status"] == "blocked" and not problems:
         facts["ledger"] = _review_ledger(run.get("review_run"), problems)
     if problems:
         return None
@@ -1048,7 +1152,7 @@ def build_result(facts, judgements):
     claims, review_verdict = facts["claims"], facts["review_verdict"]
     judged, finding_status, verify_status = judgements
     scenarios, defects, attacks, cut, left_changed = [], [], None, [], []
-    review_findings, verify_items = None, []
+    review_findings, verify_items, not_attempted = None, [], []
     if run["status"] == "completed":
         for scenario in stage_t["scenarios"]:
             ids = [f"{scenario['id']}.{step['n']}" for step in scenario["steps"]]
@@ -1068,6 +1172,10 @@ def build_result(facts, judgements):
                 for attack in stage_b["attacks"]
             ]
             cut = list(stage_b["cut"])
+            not_attempted = [
+                {"id": entry["id"], "reason": entry["reason"]}
+                for entry in stage_b["findings_not_attempted"]
+            ]
             left_changed.extend(stage_b["left_changed"])
         left_changed.extend(facts["confirmer_left_changed"])
         if facts["ledger"] is not None:
@@ -1094,6 +1202,7 @@ def build_result(facts, judgements):
         "instruction_defects": defects,
         "attacks": attacks,
         "attacks_cut": cut,
+        "findings_not_attempted": not_attempted,
         "review_findings": review_findings,
         "verify_items": verify_items,
         "left_changed": left_changed,
@@ -1101,7 +1210,8 @@ def build_result(facts, judgements):
         "review_verdict": review_verdict,
         "verdict_line": verdict_line(
             run["status"], run.get("blocked_reason"), review_verdict, summary,
-            overall, battle=run["battle"], battle_skipped=run.get("battle_skipped"),
+            overall, attacks_ran=stage_b is not None,
+            battle_skipped=run.get("battle_skipped"),
         ),
         "overall_verdict": overall,
     }
@@ -1329,7 +1439,7 @@ def run_reconcile(args):
 
 def run_claims(args):
     problems = []
-    run, stage_t, stage_b = _load_drafts(args.run_dir, problems)
+    run, stage_t, stage_b, _ = _load_drafts(args.run_dir, problems)
     if problems:
         return _report_problems(problems, args.run_dir)
     ids = [] if run["status"] == "blocked" else claims_to_confirm(stage_t, stage_b)

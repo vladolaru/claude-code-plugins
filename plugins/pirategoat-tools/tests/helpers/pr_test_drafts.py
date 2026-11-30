@@ -45,10 +45,10 @@ def stage_t(*outcomes):
     }
 
 
-def attack(attack_id="B1", outcome="held", severity=None):
+def attack(attack_id="B1", outcome="held", severity=None, source="diff"):
     return {
         "id": attack_id, "target": "Refund amount", "hypothesis": "h",
-        "method": "m", "source": "diff", "result": outcome,
+        "method": "m", "source": source, "result": outcome,
         "observed": "The total went negative.", "severity": severity,
         "repro_steps": ["Open the order.", "Refund 0.001."] if outcome in (
             "reproduced", "pre_existing") else None,
@@ -57,7 +57,8 @@ def attack(attack_id="B1", outcome="held", severity=None):
 
 
 def stage_b(*attacks):
-    return {"attacks": list(attacks), "cut": [], "left_changed": []}
+    return {"attacks": list(attacks), "cut": [], "findings_not_attempted": [],
+            "left_changed": []}
 
 
 def claims(**answers):
@@ -73,7 +74,7 @@ def claims(**answers):
     }
 
 
-def finding(finding_id, severity="medium", title="A finding", channel=None):
+def finding(finding_id, severity="low", title="A finding", channel=None):
     entry = {"id": finding_id, "severity": severity, "title": title}
     if channel:
         entry["channel"] = channel

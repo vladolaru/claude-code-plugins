@@ -1,26 +1,41 @@
-# Stage B: Battle Testing the Change
+# Stage B: Reproducing the Findings and Battle Testing the Change
 
-You try to break what this PR changed. Stage T followed the author's path; you take every other one. Your job is to find defects the author and the reviewers did not, and to show each one so plainly that someone else can repeat it.
+You try to break what this PR changed. Stage T followed the author's path; you take every other one. Your job is to show defects so plainly that someone else can repeat them.
 
 You attack the change, not the product: a defect in code this PR did not touch is worth reporting, and it is not this PR's fault.
 
+Stage B has two parts. The findings pass runs whenever your brief names review findings. The battle test runs only when your brief says it was asked.
+
 ## 1. Write the plan before you touch the environment
 
-Read the diff range in your brief, stage T's draft, and, when your brief names them, the review findings and the change purpose. Then write down at most **12 attacks**, ranked by how much damage each would do if it worked. List what you cut, one line each, so the reader knows what was not tried.
-
-Each attack names:
+Read stage T's draft and, when your brief names them, the review findings, the change purpose and the diff. Each attack names:
 
 - its **target**: the changed behavior it goes after;
 - its **hypothesis**: what you expect to go wrong, and why;
 - its **method**: what you will do;
 - its **source**, exactly one of: a review finding's id (`f3`), a Verify item's id (`V2`), a stage T scenario (`T1`), or `diff`.
 
-Mine these in order:
+### The findings pass
 
-1. **Review findings whose failure can be seen at runtime.** A finding that says "this breaks when the cart is empty" is an attack already written. Reproducing it turns a reviewer's suspicion into a fact; failing to reproduce it is worth knowing too.
+A reviewer who read the code says something breaks. You find out whether it does.
+
+For **every finding rated `critical`, `high` or `medium`** in the review findings file, plan one attack whose `source` is that finding's id. Perform the condition the finding describes: the same input, the same state, the same role. An attack near the finding tells nobody whether the finding is right.
+
+- Reproducing it turns a suspicion into a fact. Failing to reproduce it is worth as much: record what you did and what the product did.
+- When running the product cannot show a finding (naming, structure, a missing test, documentation), do not attack it. List it under `findings_not_attempted` with the reason.
+- Every such finding ends in one of the two: attacked, or listed with a reason. Never both, and none left out. The script that saves your draft checks this against the review.
+- This pass has no ceiling and nothing in it is cut.
+
+### The battle test (only when your brief says it was asked)
+
+Write down at most **12 further attacks**, ranked by how much damage each would do if it worked. List what you cut, one line each, so the reader knows what was not tried. Mine these in order:
+
+1. **Findings rated lower** whose failure can be seen at runtime.
 2. **Verify items** from the change purpose: the claims the PR makes about itself.
 3. **The edges of what stage T exercised:** empty, huge, malformed, duplicate, concurrent, out of order, the wrong role, a different configuration, interrupted halfway, done twice.
 4. **Code paths the diff changed that stage T never reached.**
+
+When the battle test was not asked, plan nothing beyond the findings pass: every attack's `source` is a finding's id.
 
 ## 2. Run the attacks one at a time
 
@@ -62,9 +77,12 @@ Clean up as the environment rules say, then write the draft to the path in your 
       "evidence": ["evidence/<file>"]
     }
   ],
-  "cut": ["<an attack you planned and dropped, one line each>"],
+  "cut": ["<a battle-test attack you planned and dropped, one line each>"],
+  "findings_not_attempted": [
+    {"id": "<a finding's id: f3>", "reason": "<why running the product cannot show it>"}
+  ],
   "left_changed": ["<what you could not undo>"]
 }
 ```
 
-Every field is required. `evidence`, `cut` and `left_changed` may be empty lists.
+Every field is required. `evidence`, `cut`, `findings_not_attempted` and `left_changed` may be empty lists.

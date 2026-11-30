@@ -25,7 +25,7 @@ You run two commands in order for one pull request: the review, then the runtime
 
 **Parse:** `${CODEX_SKILL_ARGUMENTS}`
 
-- `battle` anywhere in the arguments is this command's mode word: it asks `$pirategoat-tools:pr-test` for the battle stage. Take it out.
+- `battle` anywhere in the arguments is this command's mode word: it asks `$pirategoat-tools:pr-test` for the battle test. Take it out. Without it the run still tries to reproduce every review finding rated medium or higher; `battle` adds exploration beyond the findings.
 - Everything else belongs to `$pirategoat-tools:pr-review` and passes to it unchanged: the PR URL or number, or nothing, and its own words such as `quick` or `refresh deps`.
 
 Usage: `$pirategoat-tools:pr-review-and-test [PR_URL_or_number] [battle]`

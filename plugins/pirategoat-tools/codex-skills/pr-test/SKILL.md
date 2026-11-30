@@ -25,7 +25,7 @@ You verify a pull request by running it, not by reading it. The whole procedure 
 
 **Parse:** `${CODEX_SKILL_ARGUMENTS}`
 
-- `battle` anywhere in the arguments is a mode word: it asks for the battle stage after the testing instructions. Take it out before reading the rest. It is never a PR.
+- `battle` anywhere in the arguments is a mode word: it asks for the battle test after the testing instructions. Take it out before reading the rest. It is never a PR.
 - What remains is a PR URL or a PR number. Pass it to the skill as given; the skill checks that a URL names this repository.
 - If nothing remains, the PR is not given; the skill's first step resolves the current branch's open PR, or stops with the usage line.
 

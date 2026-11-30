@@ -107,7 +107,7 @@ class TestWhatTheReportSays:
             stage_b=stage_b(attack("B1", "reproduced", "high"), attack("B2", "held")),
             confirmation=claims(B1=True),
         )
-        battle = _section(report.render(saved), "## Battle testing")
+        battle = _section(report.render(saved), report.ATTACKS_HEADING)
         assert "| B1 | Refund amount | diff | reproduced (confirmed) | high |" in battle
         assert "| B2 | Refund amount | diff | held |  |" in battle
         assert "1. Open the order." in battle and "2. Refund 0.001." in battle
@@ -117,13 +117,31 @@ class TestWhatTheReportSays:
             run_dir, run=run_draft(battle=True), stage_t=stage_t("pass"),
             stage_b=stage_b(attack("B1", "pre_existing")),
         )
-        battle = _section(report.render(saved), "## Battle testing")
+        battle = _section(report.render(saved), report.ATTACKS_HEADING)
         assert "### Defects this PR did not cause" in battle
         assert "1. Open the order." in battle
 
     def test_a_run_not_asked_for_a_battle_stage_has_no_battle_section(self, run_dir):
         saved = _saved(run_dir, run=run_draft(), stage_t=stage_t("pass"))
-        assert "## Battle testing" not in report.render(saved).splitlines()
+        assert report.ATTACKS_HEADING not in report.render(saved).splitlines()
+
+    def test_the_findings_pass_is_shown_without_a_battle_test(self, run_dir, tmp_path):
+        """Stage B runs for the findings pass alone. Its attacks, and the
+        findings it could not attempt, are in the report either way."""
+        review = review_run(tmp_path, "COMMENT", findings=[
+            finding("f1", "high"), finding("f2", "medium"),
+        ])
+        draft = stage_b(attack("B1", "held", source="f1"))
+        draft["findings_not_attempted"] = [{"id": "f2", "reason": "A naming issue."}]
+        saved = _saved(run_dir, run=run_draft(review_run=review),
+                       stage_t=stage_t("pass"), stage_b=draft)
+        text = report.render_sections(saved)
+        attacks = _section(text, report.ATTACKS_HEADING)
+        assert "| B1 | Refund amount | f1 | held |  |" in attacks
+        assert "- f2: A naming issue." in attacks
+        assert "- Finding f2 was not attempted: A naming issue." in _section(
+            text, "## Not run"
+        )
 
     def test_what_did_not_run_is_listed_with_its_reason(self, run_dir):
         blocked = stage_t("pass", "blocked")
@@ -136,7 +154,7 @@ class TestWhatTheReportSays:
         )
         not_run = _section(report.render(saved), "## Not run")
         assert "- T1 step 2 (blocked): No browser was available." in not_run
-        assert "- Battle stage: no diff of the tested commit" in not_run
+        assert "- Battle test: no diff of the tested commit" in not_run
         assert any("Stage T" in line and "orchestrator" in line for line in not_run)
 
     def test_a_blocked_run_says_that_nothing_ran_and_why(self, run_dir):
@@ -274,14 +292,15 @@ class TestTheJudgementsAreShown:
     def _sections(self, run_dir, tmp_path, title="Refund rounds wrong"):
         review = review_run(
             tmp_path, "COMMENT",
-            findings=[finding("f1", "low", title), finding("f2")],
+            findings=[finding("f1", "low", title), finding("f2", "medium")],
             verify=[("V1", "Refunds round to two decimals")],
         )
         saved = _saved(
             run_dir,
             run=run_draft(battle=True, review_run=review),
             stage_t=stage_t("pass", "fail", "fail", "fail"),
-            stage_b=stage_b(attack("B1", "reproduced", "high"), attack("B2", "held")),
+            stage_b=stage_b(attack("B1", "reproduced", "high"),
+                            attack("B2", "held", source="f2")),
             confirmation=claims(T1_2=True, T1_3=True, T1_4=True, B1=True),
             reconciliation=reconciliation(
                 claims=[judged("T1.2"), judged("T1.3", "instructions"),
@@ -321,7 +340,7 @@ class TestTheJudgementsAreShown:
             and "Cause: this PR's change. Why T1.2 has this cause." in line
             for line in steps
         )
-        battle = _section(text, "## Battle testing")
+        battle = _section(text, report.ATTACKS_HEADING)
         assert any("The same issue as review finding f1." in line for line in battle)
 
     def test_a_failure_the_instructions_caused_is_an_instruction_defect(

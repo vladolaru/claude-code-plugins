@@ -138,7 +138,8 @@ class TestDraftContract:
     @pytest.mark.parametrize(("path", "allowed"), [
         (STAGE_T, result._STAGE_T_FIELDS + result._SCENARIO_FIELDS
          + result._STEP_FIELDS + result._DEFECT_FIELDS),
-        (STAGE_B, result._STAGE_B_FIELDS + result._ATTACK_FIELDS),
+        (STAGE_B, result._STAGE_B_FIELDS + result._ATTACK_FIELDS
+         + result._NOT_ATTEMPTED_FIELDS),
     ], ids=["stage-t", "stage-b"])
     def test_a_stage_example_uses_exactly_the_fields_save_accepts(
         self, path, allowed
@@ -377,9 +378,21 @@ class TestProcedureCallsTheScripts:
         for value in result.CAUSES + result.RUNTIME_STATUSES:
             assert f"| `{value}` |" in text, value
 
-    def test_stage_b_is_tied_to_the_field_that_says_it_ran(self):
-        (heading,) = [
-            line for line in SKILL.read_text().splitlines()
-            if line.startswith("### 7. Stage B")
-        ]
-        assert "`battle`" in heading and "`battle_skipped`" in heading
+    def test_stage_b_runs_for_the_findings_pass_or_the_battle_test(self):
+        """Stage B used to run only when `battle` was asked, so no finding
+        was tried by running in an ordinary review-and-test."""
+        step = _between(SKILL.read_text(), "### 7. ", "### 8. ")
+        assert "review-findings.json" in step
+        assert "`summary.by_severity`" in step
+        for severity in result.FINDINGS_PASS_SEVERITIES:
+            assert f"`{severity}`" in step, severity
+        assert "`battle`" in step and "`battle_skipped`" in step
+        assert "Battle test: <asked | not asked | asked, and not possible:" in step
+
+    def test_stage_b_is_told_what_the_findings_pass_covers(self):
+        text = STAGE_B.read_text()
+        covered = _between(text, "### The findings pass", "### The battle test")
+        for severity in result.FINDINGS_PASS_SEVERITIES:
+            assert f"`{severity}`" in covered, severity
+        assert "`low`" not in covered
+        assert "`findings_not_attempted`" in covered

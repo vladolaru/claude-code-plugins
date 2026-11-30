@@ -265,7 +265,7 @@ class TestVerdictLine:
     ):
         line = result.verdict_line(
             "completed", None, review, summary, overall,
-            battle=bool(sum(summary["attacks"].values())),
+            attacks_ran=bool(sum(summary["attacks"].values())),
         )
         assert line == expected
 
@@ -283,7 +283,7 @@ class TestVerdictLine:
             steps={"pass": 2, "fail": 1}, attacks={"reproduced": 1, "held": 1}
         )
         line = result.verdict_line(
-            "completed", None, None, summary, "COMMENT", battle=True
+            "completed", None, None, summary, "COMMENT", attacks_ran=True
         )
         assert (
             "Runtime: 2 of 3 steps passed, 1 failed once and did not recur; "
@@ -296,7 +296,7 @@ class TestVerdictLine:
             failed=1, unrepeated_steps=1, high=1, unrepeated_defects=1,
         )
         line = result.verdict_line(
-            "completed", None, None, summary, "REQUEST_CHANGES", battle=True
+            "completed", None, None, summary, "REQUEST_CHANGES", attacks_ran=True
         )
         assert (
             "Runtime: 2 of 4 steps passed, 1 failed, 1 failed and could not be "
@@ -311,7 +311,7 @@ class TestVerdictLine:
             other_causes={"instructions": 1, "environment": 1, "pre_existing": 1},
         )
         line = result.verdict_line(
-            "completed", None, None, summary, "REQUEST_CHANGES", battle=True
+            "completed", None, None, summary, "REQUEST_CHANGES", attacks_ran=True
         )
         assert (
             "Runtime: 1 of 5 steps passed, 1 failed, 1 failed because of the "
@@ -336,17 +336,17 @@ class TestVerdictLine:
         exactly like the line of a run that was never asked for one."""
         line = result.verdict_line(
             "completed", None, None, _summary(steps={"pass": 1}), "COMMENT",
-            battle=True, battle_skipped="no diff of the tested\ncommit",
+            battle_skipped="no diff of the tested\ncommit",
         )
         assert line == (
-            "Review: none attached. Runtime: 1 of 1 step passed; battle stage "
+            "Review: none attached. Runtime: 1 of 1 step passed; battle test "
             "not run (no diff of the tested commit). Overall: COMMENT."
         )
 
     def test_a_battle_stage_that_ran_no_attack_is_said_so(self):
         line = result.verdict_line(
             "completed", None, None, _summary(steps={"pass": 1}), "COMMENT",
-            battle=True,
+            attacks_ran=True,
         )
         assert "1 of 1 step passed; no attacks were run." in line
 

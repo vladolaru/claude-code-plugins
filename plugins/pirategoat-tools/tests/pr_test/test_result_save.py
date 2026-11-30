@@ -163,7 +163,7 @@ class TestSave:
             True, "no diff of the tested commit",
         )
         assert saved["attacks"] is None
-        assert "battle stage not run (no diff of the tested commit)" in (
+        assert "battle test not run (no diff of the tested commit)" in (
             saved["verdict_line"]
         )
 

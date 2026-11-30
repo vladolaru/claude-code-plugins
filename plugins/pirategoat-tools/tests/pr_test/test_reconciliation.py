@@ -106,12 +106,14 @@ class TestTheJudgementsReachTheResult:
     def _saved(self, run_dir, tmp_path):
         run = _reviewed(
             tmp_path, verdict="APPROVE",
-            findings=[finding("f1", "low", "Refund rounds wrong"), finding("f2")],
+            findings=[finding("f1", "low", "Refund rounds wrong"),
+                      finding("f2", "medium")],
             verify=[("V1", "Refunds round to two decimals")],
         )
         _write(
             run_dir, run=run, stage_t=stage_t("pass", "fail"),
-            stage_b=stage_b(attack("B1", "reproduced", "high"), attack("B2", "held")),
+            stage_b=stage_b(attack("B1", "reproduced", "high"),
+                            attack("B2", "held", source="f2")),
             confirmation=claims(T1_2=True, B1=True),
             reconciliation=reconciliation(
                 claims=[judged("T1.2", "instructions"), judged("B1", same_as="f1")],
@@ -162,7 +164,7 @@ class TestTheJudgementsReachTheResult:
         run = _reviewed(tmp_path, verdict="REQUEST_CHANGES",
                         findings=[finding("f1", "high")])
         _write(run_dir, run=run, stage_t=stage_t("pass"),
-               stage_b=stage_b(attack("B1", "held")),
+               stage_b=stage_b(attack("B1", "held", source="f1")),
                reconciliation=reconciliation(
                    findings=[status("f1", "contradicted", ["B1"])]))
         saved, problems = result.save(run_dir)
