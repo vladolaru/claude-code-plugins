@@ -15,7 +15,10 @@ from pathlib import Path
 import pytest
 
 from pr_test import report, result
-from helpers.pr_test_drafts import attack, claims, run_draft, stage_b, stage_t
+from helpers.pr_test_drafts import (
+    attack, claims, finding, judged, reconciliation, review_run, run_draft,
+    stage_b, stage_t, status, write_default_reconciliation,
+)
 
 SCRIPT = Path(result.__file__).resolve()
 
@@ -30,6 +33,8 @@ def run_dir(tmp_path):
 def _saved(run_dir, **drafts):
     for key, payload in drafts.items():
         (run_dir / "tmp" / result.DRAFT_FILES[key]).write_text(json.dumps(payload))
+    if "reconciliation" not in drafts:
+        write_default_reconciliation(run_dir)
     saved, problems = result.save(run_dir)
     assert problems == [], problems
     return saved
@@ -77,7 +82,10 @@ class TestWhatTheReportSays:
             confirmation=claims(T1_2=True),
         )
         section = _section(report.render(saved), "## Testing instructions")
-        assert "- Step 2, repeated by the confirmer: Saw it again." in section
+        assert any(
+            line.startswith("- Step 2, repeated by the confirmer: Saw it again.")
+            for line in section
+        )
 
     def test_claims_that_did_not_recur_and_claims_nobody_repeated_are_apart(
         self, run_dir
@@ -256,3 +264,111 @@ class TestStandingIn:
         saved, problems = result.save(run_dir)
         assert saved is None
         assert any("run.json.stood_in_for" in problem for problem in problems)
+
+
+class TestTheJudgementsAreShown:
+    """What the reconciler judged is in the part a PR comment carries: a
+    status for every finding and every claim of the PR's, and the cause of
+    every confirmed failure."""
+
+    def _sections(self, run_dir, tmp_path, title="Refund rounds wrong"):
+        review = review_run(
+            tmp_path, "COMMENT",
+            findings=[finding("f1", "low", title), finding("f2")],
+            verify=[("V1", "Refunds round to two decimals")],
+        )
+        saved = _saved(
+            run_dir,
+            run=run_draft(battle=True, review_run=review),
+            stage_t=stage_t("pass", "fail", "fail", "fail"),
+            stage_b=stage_b(attack("B1", "reproduced", "high"), attack("B2", "held")),
+            confirmation=claims(T1_2=True, T1_3=True, T1_4=True, B1=True),
+            reconciliation=reconciliation(
+                claims=[judged("T1.2"), judged("T1.3", "instructions"),
+                        judged("T1.4", "environment"), judged("B1", same_as="f1")],
+                findings=[status("f1", "supported", ["B1"]),
+                          status("f2", "contradicted", ["B2"])],
+                verify=[status("V1", "supported", ["T1.1"])],
+            ),
+        )
+        return saved, report.render_sections(saved)
+
+    def test_every_finding_has_a_status_and_what_showed_it(self, run_dir, tmp_path):
+        _, text = self._sections(run_dir, tmp_path)
+        rows = _section(text, "## Review findings at runtime")
+        assert (
+            "| f1 | Refund rounds wrong | low | supported | B1 | "
+            "Why f1 has this status. |" in rows
+        )
+        assert any(row.startswith("| f2 | A finding | medium | contradicted | B2 |")
+                   for row in rows)
+
+    def test_every_claim_of_the_prs_has_a_status(self, run_dir, tmp_path):
+        _, text = self._sections(run_dir, tmp_path)
+        rows = _section(text, "## The PR's claims at runtime")
+        assert any(
+            row.startswith("| V1 | Refunds round to two decimals | supported | T1.1 |")
+            for row in rows
+        )
+
+    def test_a_confirmed_claim_shows_its_cause_and_the_finding_it_is(
+        self, run_dir, tmp_path
+    ):
+        _, text = self._sections(run_dir, tmp_path)
+        steps = _section(text, "## Testing instructions")
+        assert any(
+            line.startswith("- Step 2, repeated by the confirmer:")
+            and "Cause: this PR's change. Why T1.2 has this cause." in line
+            for line in steps
+        )
+        battle = _section(text, "## Battle testing")
+        assert any("The same issue as review finding f1." in line for line in battle)
+
+    def test_a_failure_the_instructions_caused_is_an_instruction_defect(
+        self, run_dir, tmp_path
+    ):
+        _, text = self._sections(run_dir, tmp_path)
+        defects = _section(text, "## Instruction defects")
+        assert (
+            "- T1.3 (a confirmed failed step): Why T1.3 has this cause." in defects
+        )
+
+    def test_what_the_pr_did_not_cause_is_listed_apart(self, run_dir, tmp_path):
+        saved, text = self._sections(run_dir, tmp_path)
+        apart = _section(text, "## Confirmed, and not caused by this PR's change")
+        assert apart == [
+            "- T1.4: the environment. Why T1.4 has this cause.",
+        ]
+        rows = [l for l in _section(text, "## Testing instructions")
+                if l.startswith("| 4 |")]
+        assert rows[0].endswith("| fail (confirmed; cause: the environment) |")
+        assert saved["overall_verdict"] == "REQUEST_CHANGES"
+
+    def test_the_new_sections_name_no_local_path(self, run_dir, tmp_path):
+        saved, text = self._sections(run_dir, tmp_path)
+        assert saved["review_run"] not in text
+        assert saved["review_run"] in report.render(saved)
+
+    def test_a_findings_title_cannot_break_the_table(self, run_dir, tmp_path):
+        _, text = self._sections(run_dir, tmp_path, title="a | b\n## Evidence")
+        (row,) = [l for l in text.splitlines() if l.startswith("| f1 |")]
+        assert row.replace("\\|", "").count("|") == 7
+        assert "## Evidence" not in text.splitlines()
+
+    def test_a_run_with_nothing_judged_has_none_of_these_sections(self, run_dir):
+        saved = _saved(run_dir, run=run_draft(), stage_t=stage_t("pass"))
+        headings = [l for l in report.render_sections(saved).splitlines()
+                    if l.startswith("## ")]
+        assert headings == [
+            "## Testing instructions", "## Instruction defects",
+            "## Claims that did not recur", "## Claims nobody could repeat",
+            "## Left changed", "## Not run",
+        ]
+
+    def test_a_reconciliation_nobody_performed_is_said_so(self, run_dir):
+        saved = _saved(
+            run_dir, run=run_draft(stood_in_for=["reconciler"]),
+            stage_t=stage_t("fail"), confirmation=claims(T1_1=True),
+        )
+        not_run = _section(report.render_sections(saved), "## Not run")
+        assert any(line.startswith("- The reconciliation:") for line in not_run)

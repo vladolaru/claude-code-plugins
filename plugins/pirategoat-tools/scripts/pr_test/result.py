@@ -13,6 +13,9 @@ happened and computes the overall verdict.
                            battle stage ran, refused when it says it did not)
     tmp/confirmation.json  the confirmer: one claim per failed step and per
                            reproduced attack
+    tmp/reconciliation.json  the reconciler: the cause of each confirmed
+                           claim, and what the run showed about every review
+                           finding and every claim the PR makes about itself
 
 Agents judge the facts (did the step fail, is the defect real, how severe).
 This module does only the arithmetic, and only on confirmed facts. It holds
@@ -31,9 +34,18 @@ absence. ``run.json`` says whether a battle stage was asked for and, when it
 could not run, why; a missing ``stage-b.json`` is then an error, not a run
 that reads as if it had never been asked.
 
+One verdict is settled over both halves. The review's ladder counts
+(five mediums request changes), so it runs once over the union: every ledger
+finding, at the stricter of its own severity and that of a confirmed defect
+that is the same issue, plus every confirmed defect that is no finding. Only
+what the PR's change caused raises it. Nothing the run shows lowers a
+finding: one contradicted at runtime keeps counting and is flagged.
+
 ``claims`` lists what the confirmer must repeat and writes its brief, so the
 orchestrator never assembles one by hand and the stage's reasoning never
-reaches the confirmer.
+reaches the confirmer. ``reconcile`` does the same for the reconciler: it
+lists every id that needs a judgement, and ``save`` refuses a judgement
+that contradicts the facts.
 
 No telemetry: nothing here imports the telemetry modules or the manifest
 builders, and ``tests/pr_test/test_no_telemetry.py`` keeps it that way.
@@ -57,6 +69,7 @@ from review.atomic_io import (  # noqa: E402
     atomic_write_text,
     collect_json_object,
 )
+from review.change_purpose import parse_change_purpose  # noqa: E402
 from review.run_paths import (  # noqa: E402
     PR_TEST_ARTIFACTS,
     SCRATCH_SUBDIR,
@@ -64,15 +77,23 @@ from review.run_paths import (  # noqa: E402
     pr_test_artifact_path,
 )
 from review.verdict_rules import (  # noqa: E402
+    SEVERITY_RANK,
     VALID_SEVERITIES,
+    derive_review_state,
     publish_verdict,
-    verdict_for_counts,
 )
 
 RESULT_SCHEMA = 1
 RUN_STATUSES = ("completed", "blocked")
 STEP_RESULTS = ("pass", "fail", "blocked", "skipped")
 ATTACK_RESULTS = ("reproduced", "pre_existing", "held", "not_runnable")
+# What caused a confirmed claim. Only the first raises the verdict.
+CAUSES = ("pr_change", "pre_existing", "instructions", "environment")
+PR_CAUSED = CAUSES[0]
+# What the run showed about a review finding or a claim the PR makes about
+# itself. One vocabulary for both: for a finding, `supported` means the run
+# showed the defect; for a claim, that it showed the claimed behavior.
+RUNTIME_STATUSES = ("supported", "contradicted", "not_exercised", "not_observable")
 # Ascending strictness: the three verdicts publish_verdict() can return.
 PUBLISHED_VERDICTS = ("APPROVE", "COMMENT", "REQUEST_CHANGES")
 # With no review attached a runtime run can comment or request changes,
@@ -85,8 +106,10 @@ DRAFT_FILES = {
     "stage_t": "stage-t.json",
     "stage_b": "stage-b.json",
     "confirmation": "confirmation.json",
+    "reconciliation": "reconciliation.json",
 }
 CLAIMS_BRIEF = "claims.md"
+RECONCILE_BRIEF = "reconcile.md"
 # The part of the report a PR comment may carry, written beside the drafts
 # for the orchestrator to copy whole into the merged comment.
 COMMENT_SECTIONS = "runtime-sections.md"
@@ -108,6 +131,9 @@ _ATTACK_FIELDS = (
 )
 _CONFIRMATION_FIELDS = ("claims", "left_changed")
 _CLAIM_FIELDS = ("id", "confirmed", "observed", "evidence")
+_RECONCILIATION_FIELDS = ("claims", "findings", "verify")
+_JUDGED_CLAIM_FIELDS = ("id", "cause", "same_as", "reason")
+_STATUS_FIELDS = ("id", "runtime", "by", "reason")
 
 _ID_RES = {
     "scenario": (re.compile(r"T[1-9][0-9]*"), "T1"),
@@ -122,61 +148,135 @@ _HEAD_SHA_RE = re.compile(r"[0-9a-f]{40,64}")
 # Arithmetic
 # ---------------------------------------------------------------------------
 
-def summarize(scenarios, attacks):
-    """Count what happened. Only confirmed claims reach the verdict counts.
+def _stricter(first, second):
+    return first if SEVERITY_RANK[first] >= SEVERITY_RANK[second] else second
+
+
+def summarize(scenarios, attacks, findings=None, verify=None):
+    """Count what happened, and settle the union the verdict is read from.
+
+    Only confirmed claims the PR's change caused reach the verdict counts. A
+    claim with no `cause` comes from a run that had nothing to reconcile and
+    counts as the PR's, which is what the cause defaults to everywhere.
 
     A claim nobody could repeat (`confirmed` is null) is counted apart from
     one that was repeated and did not recur (`confirmed` is false).
+
+    `findings` is the attached review's ledger. The union is every finding,
+    at the stricter of its own severity and that of a confirmed defect that
+    is the same issue, plus every confirmed defect that is no finding. A
+    finding the run showed stops being advisory: the advisory channel holds
+    what a reviewer could not show, and the run showed it.
     """
     steps = {result: 0 for result in STEP_RESULTS}
-    confirmed_failed_steps = unrepeated_failed_steps = 0
+    failed_by_cause = {cause: 0 for cause in CAUSES}
+    unrepeated_failed_steps = 0
     for scenario in scenarios:
         for step in scenario["steps"]:
             steps[step["result"]] += 1
             if step["result"] == "fail":
-                confirmed_failed_steps += step.get("confirmed") is True
+                if step.get("confirmed") is True:
+                    failed_by_cause[step.get("cause") or PR_CAUSED] += 1
                 unrepeated_failed_steps += step.get("confirmed") is None
     attack_counts = {result: 0 for result in ATTACK_RESULTS}
     by_severity = {severity: 0 for severity in VALID_SEVERITIES}
-    unrepeated_defects = 0
+    unrepeated_defects = defects_not_caused = 0
+    shown = {}  # finding id -> the strictest severity the run showed it at
+    union = []
     for attack in attacks or []:
         attack_counts[attack["result"]] += 1
-        if attack["result"] == "reproduced":
-            if attack.get("confirmed") is True:
-                by_severity[attack["severity"]] += 1
-            unrepeated_defects += attack.get("confirmed") is None
+        if attack["result"] != "reproduced":
+            continue
+        unrepeated_defects += attack.get("confirmed") is None
+        if attack.get("confirmed") is not True:
+            continue
+        if (attack.get("cause") or PR_CAUSED) != PR_CAUSED:
+            defects_not_caused += 1
+            continue
+        by_severity[attack["severity"]] += 1
+        same_as = attack.get("same_as")
+        if same_as is None:
+            union.append({"id": attack["id"], "severity": attack["severity"]})
+        else:
+            shown[same_as] = _stricter(
+                attack["severity"], shown.get(same_as, attack["severity"])
+            )
+    for finding in findings or []:
+        entry = {"id": finding["id"], "severity": finding["severity"],
+                 "channel": finding.get("channel")}
+        if finding["id"] in shown:
+            entry["severity"] = _stricter(entry["severity"], shown[finding["id"]])
+            entry["channel"] = None
+        union.append(entry)
     return {
         "steps": steps,
         "attacks": attack_counts,
-        "confirmed_failed_steps": confirmed_failed_steps,
+        "confirmed_failed_steps": failed_by_cause[PR_CAUSED],
+        "failed_steps_by_cause": failed_by_cause,
         "confirmed_defects_by_severity": by_severity,
+        "defects_not_caused": defects_not_caused,
+        "union_verdict": derive_review_state(union)["verdict"],
         "unrepeated_failed_steps": unrepeated_failed_steps,
         "unrepeated_defects": unrepeated_defects,
+        "findings_at_runtime": _status_counts(findings),
+        "verify_at_runtime": _status_counts(verify),
     }
 
 
+def _status_counts(entries):
+    """How many entries have each runtime status, or None when none was judged."""
+    if not entries or "runtime" not in entries[0]:
+        return None
+    counts = {status: 0 for status in RUNTIME_STATUSES}
+    for entry in entries:
+        counts[entry["runtime"]] += 1
+    return counts
+
+
 def overall_verdict(review_verdict, summary):
-    """The strictest of the floor, the failed-step rule and the defect ladder.
+    """The strictest of the floor, the union's ladder and the step rules.
 
     Nothing lowers the review's verdict, and a clean run never approves on
-    its own. Defects raise the floor by severity through the review's own
-    ladder, so a reproduced low changes nothing, as it would in the review.
-    A claim nobody could repeat is an open question: it asks for no change,
-    and the run does not approve over it.
+    its own. The union goes through the review's own ladder, so a reproduced
+    low changes nothing, as it would in the review. A failed step requests
+    changes only when the PR's change caused it.
+
+    The run never approves over a failure it has not put to rest. That is a
+    claim nobody could repeat, and also a confirmed claim attributed to
+    something other than the PR: two testers saw it fail, and the cause is
+    one participant's judgement that nothing re-checks. Such a claim asks
+    for no change and keeps the verdict at COMMENT or stricter.
     """
-    candidates = [review_verdict or NO_REVIEW_FLOOR]
-    if summary["confirmed_failed_steps"]:
+    candidates = [
+        review_verdict or NO_REVIEW_FLOOR,
+        publish_verdict(summary["union_verdict"]),
+    ]
+    by_cause = summary["failed_steps_by_cause"]
+    if by_cause[PR_CAUSED]:
         candidates.append("REQUEST_CHANGES")
-    if summary["unrepeated_failed_steps"] or summary["unrepeated_defects"]:
+    if (
+        sum(by_cause.values()) - by_cause[PR_CAUSED]
+        or summary["defects_not_caused"]
+        or summary["unrepeated_failed_steps"]
+        or summary["unrepeated_defects"]
+    ):
         candidates.append(NO_REVIEW_FLOOR)
-    candidates.append(
-        publish_verdict(verdict_for_counts(summary["confirmed_defects_by_severity"]))
-    )
     return max(candidates, key=PUBLISHED_VERDICTS.index)
 
 
 def _plural(count, noun):
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
+
+
+_OTHER_CAUSE_WORDING = (
+    ("instructions", "because of the instructions"),
+    ("environment", "because of the environment"),
+    ("pre_existing", "on a defect this PR did not cause"),
+)
+_STATUS_WORDING = (
+    ("supported", "supported"), ("contradicted", "contradicted"),
+    ("not_exercised", "not exercised"), ("not_observable", "not observable"),
+)
 
 
 def _steps_clause(summary):
@@ -188,13 +288,16 @@ def _steps_clause(summary):
     confirmed = summary["confirmed_failed_steps"]
     if confirmed:
         parts.append(f"{confirmed} failed")
+    by_cause = summary["failed_steps_by_cause"]
+    for cause, wording in _OTHER_CAUSE_WORDING:
+        if by_cause[cause]:
+            parts.append(f"{by_cause[cause]} failed {wording}")
     unrepeated = summary["unrepeated_failed_steps"]
     if unrepeated:
         parts.append(f"{unrepeated} failed and could not be independently repeated")
-    if steps["fail"] - confirmed - unrepeated:
-        parts.append(
-            f"{steps['fail'] - confirmed - unrepeated} failed once and did not recur"
-        )
+    did_not_recur = steps["fail"] - sum(by_cause.values()) - unrepeated
+    if did_not_recur:
+        parts.append(f"{did_not_recur} failed once and did not recur")
     not_judged = steps["blocked"] + steps["skipped"]
     if not_judged:
         parts.append(f"{not_judged} not judged")
@@ -219,12 +322,26 @@ def _attacks_clause(summary, battle, battle_skipped):
         clause = f"{defects} of {_plural(total, 'attack')} reproduced a defect ({detail})"
     else:
         clause = f"none of {_plural(total, 'attack')} reproduced a defect"
+    not_caused = summary["defects_not_caused"]
+    if not_caused:
+        clause += f", {not_caused} reproduced a defect this PR did not cause"
     unrepeated = summary["unrepeated_defects"]
     if unrepeated:
         clause += f", {unrepeated} could not be independently repeated"
-    if attacks["reproduced"] - defects - unrepeated:
-        clause += f", {attacks['reproduced'] - defects - unrepeated} did not recur"
+    did_not_recur = attacks["reproduced"] - defects - not_caused - unrepeated
+    if did_not_recur:
+        clause += f", {did_not_recur} did not recur"
     return clause
+
+
+def _findings_clause(summary):
+    counts = summary["findings_at_runtime"]
+    if not counts:
+        return ""
+    return "review findings at runtime: " + ", ".join(
+        f"{counts[status]} {wording}"
+        for status, wording in _STATUS_WORDING if counts[status]
+    )
 
 
 def verdict_line(status, blocked_reason, review_verdict, summary, overall, *,
@@ -247,6 +364,7 @@ def verdict_line(status, blocked_reason, review_verdict, summary, overall, *,
             for clause in (
                 _steps_clause(summary),
                 _attacks_clause(summary, battle, battle_skipped),
+                _findings_clause(summary),
             )
             if clause
         )
@@ -349,12 +467,13 @@ def _validate_run(run, problems):
     if (
         not isinstance(stood_in, list)
         or len(set(map(str, stood_in))) != len(stood_in)
-        or any(stage not in report.STAGE_LABELS for stage in stood_in)
+        or any(who not in report.STOOD_IN for who in stood_in)
     ):
         problems.append(
-            f"{where}.stood_in_for must list each stage you performed yourself, "
-            f"once (allowed: {', '.join(report.STAGE_LABELS)}; [] for none). "
-            "Nobody stands in for the confirmer: record its claims as null"
+            f"{where}.stood_in_for must list, once each, the stages you "
+            f"performed yourself and `{report.RECONCILER}` when no reconciler "
+            f"produced a draft (allowed: {', '.join(report.STOOD_IN)}; [] for "
+            "none). Nobody stands in for the confirmer: record its claims as null"
         )
     environment = run.get("environment")
     if environment is None and blocked:
@@ -564,6 +683,263 @@ def _review_verdict(review_run, head_sha, problems):
     return verdict
 
 
+def _review_ledger(review_run, problems):
+    """The attached review's findings, reduced to what settling needs.
+
+    None when no review is attached. A review that published a verdict has a
+    ledger; one that cannot be read cannot be reconciled with, so it is not
+    attached.
+    """
+    if review_run is None:
+        return None
+    ledger = collect_json_object(
+        artifact_path(review_run, "review_findings_json"), "review_run ledger",
+        problems,
+    )
+    if ledger is None:
+        return None
+    findings = []
+    for finding in ledger.get("findings") or []:
+        if (
+            not isinstance(finding, dict)
+            or not isinstance(finding.get("id"), str)
+            or finding.get("severity") not in VALID_SEVERITIES
+        ):
+            problems.append(
+                "review_run ledger has a finding with no id or no severity from "
+                f"{', '.join(VALID_SEVERITIES)}; it cannot be reconciled with. "
+                f"Set {DRAFT_FILES['run']}.review_run to null"
+            )
+            return None
+        findings.append({
+            "id": finding["id"],
+            "title": str(finding.get("title") or ""),
+            "severity": finding["severity"],
+            "channel": finding.get("channel"),
+        })
+    return findings
+
+
+def _verify_items(review_run):
+    """The claims the PR makes about itself, from the review's change purpose.
+
+    Empty with no review, and with a purpose that has no Verify tier: those
+    are facts about the review, not faults in this run.
+    """
+    if review_run is None:
+        return []
+    try:
+        text = Path(artifact_path(review_run, "change_purpose")).read_text()
+    except OSError:
+        return []
+    return [
+        {"id": item["id"], "text": item["text"]}
+        for item in parse_change_purpose(text)["verify"]
+    ]
+
+
+def to_reconcile(stage_t, stage_b, claims, ledger, verify):
+    """Every id that needs a judgement, by list, in draft order.
+
+    Claims are the confirmed ones only: a claim that did not recur is
+    settled, and one nobody could repeat is an open question already.
+    """
+    return {
+        "claims": [
+            claim_id for claim_id in claims_to_confirm(stage_t, stage_b)
+            if (claims.get(claim_id) or {}).get("confirmed") is True
+        ],
+        "findings": [finding["id"] for finding in ledger or []],
+        "verify": [item["id"] for item in verify],
+    }
+
+
+def _passing_evidence(stage_t, stage_b):
+    """Ids of what behaved correctly: passed steps and held attacks."""
+    ids = [
+        f"{scenario['id']}.{step['n']}"
+        for scenario in stage_t["scenarios"]
+        for step in scenario["steps"] if step["result"] == "pass"
+    ]
+    ids += [
+        attack["id"] for attack in (stage_b or {}).get("attacks", [])
+        if attack["result"] == "held"
+    ]
+    return ids
+
+
+def _judged_entries(draft, key, fields, expected, what, problems):
+    """One list of the reconciliation, as {id: entry}; every expected id once."""
+    where = f"{DRAFT_FILES['reconciliation']}.{key}"
+    judged = {}
+    for index, entry in _entries(draft.get(key), where, problems):
+        here = f"{where}[{index}]"
+        if not _fields(entry, fields, here, problems):
+            continue
+        entry_id = entry.get("id")
+        if entry_id not in expected:
+            problems.append(
+                f"{here}.id is {entry_id!r}, which is not {what} (expected: "
+                f"{', '.join(expected) or 'none'})"
+            )
+        elif entry_id in judged:
+            problems.append(f"{here}.id {entry_id} is judged twice")
+        else:
+            judged[entry_id] = (here, entry)
+        _text(entry.get("reason"), f"{here}.reason", problems)
+    for missing in (entry_id for entry_id in expected if entry_id not in judged):
+        problems.append(
+            f"{where} has no entry for {missing}; every id `reconcile` listed "
+            "needs one"
+        )
+    return judged
+
+
+def _validate_statuses(judged, supporting, contradicting, kind, named_by, problems):
+    """Runtime statuses, each consistent with the evidence it cites.
+
+    `supporting` and `contradicting` are the ids `by` may name for those two
+    statuses. For a finding, `named_by` maps its id to the confirmed claims
+    that name it in `same_as`, and it is supported exactly when one does.
+    """
+    for entry_id, (here, entry) in judged.items():
+        runtime = entry.get("runtime")
+        _one_of(runtime, RUNTIME_STATUSES, f"{here}.runtime", problems)
+        by = entry.get("by")
+        _text_list(by, f"{here}.by", problems)
+        if runtime not in RUNTIME_STATUSES or not isinstance(by, list):
+            continue
+        if named_by is not None:
+            naming = named_by.get(entry_id, [])
+            if naming and runtime != "supported":
+                problems.append(
+                    f"{here} is {entry_id}, which {', '.join(naming)} names in "
+                    "same_as, so its runtime is supported"
+                )
+                continue
+            if runtime == "supported":
+                if not naming:
+                    problems.append(
+                        f"{here}.runtime is supported, and no confirmed claim "
+                        f"names {entry_id} in same_as"
+                    )
+                elif sorted(by) != sorted(naming):
+                    problems.append(
+                        f"{here}.by must be exactly the confirmed claims that "
+                        f"name {entry_id}: {', '.join(naming)}"
+                    )
+                continue
+        if runtime in ("not_exercised", "not_observable"):
+            if by:
+                problems.append(f"{here}.by must be empty for {runtime}")
+            continue
+        if not by:
+            problems.append(
+                f"{here}.by must name at least one step or attack for {runtime}"
+            )
+        allowed, described = (
+            (supporting, kind["supporting"]) if runtime == "supported"
+            else (contradicting, kind["contradicting"])
+        )
+        for cited in by:
+            if cited not in allowed:
+                problems.append(f"{here}.by has {cited!r}, which is not {described}")
+
+
+_PASSED = "a passed step or a held attack"
+_CONFIRMED = "a confirmed claim"
+
+
+def _validate_reconciliation(draft, expected, stage_t, stage_b, unjudged, problems):
+    """The reconciler's judgements, checked against the facts.
+
+    `unjudged` is true when no reconciler produced a draft. The orchestrator
+    then records the plain reading and judges nothing: every confirmed claim
+    is the PR's, and the run exercised no finding and no claim. A cause that
+    excuses the PR is a judgement only an independent reconciler makes.
+
+    Returns ({claim id: entry}, {finding id: entry}, {Verify id: entry}).
+    """
+    where = DRAFT_FILES["reconciliation"]
+    asked = [entry_id for ids in expected.values() for entry_id in ids]
+    if draft is None:
+        if asked:
+            problems.append(
+                f"{where} is missing, and {len(asked)} id(s) need a judgement: "
+                f"{', '.join(asked)}. Run the reconciliation pass, then save again"
+            )
+        return {}, {}, {}
+    if not asked:
+        problems.append(
+            f"{where} exists, and this run has nothing to reconcile (no "
+            "confirmed claim and no review attached). Remove it"
+        )
+        return {}, {}, {}
+    if not _fields(draft, _RECONCILIATION_FIELDS, where, problems):
+        return {}, {}, {}
+    claims = _judged_entries(
+        draft, "claims", _JUDGED_CLAIM_FIELDS, expected["claims"],
+        "a confirmed claim", problems,
+    )
+    named_by = {}
+    for claim_id, (here, entry) in claims.items():
+        cause = entry.get("cause")
+        _one_of(cause, CAUSES, f"{here}.cause", problems)
+        if cause == "instructions" and "." not in claim_id:
+            problems.append(
+                f"{here}.cause is 'instructions', which is a cause for a step "
+                "only; an attack follows no instructions"
+            )
+        same_as = entry.get("same_as")
+        if same_as is None:
+            continue
+        if same_as not in expected["findings"]:
+            problems.append(
+                f"{here}.same_as is {same_as!r}, which is not a finding in the "
+                "attached review (use null when it is none of them)"
+            )
+        else:
+            named_by.setdefault(same_as, []).append(claim_id)
+    if unjudged:
+        for claim_id, (here, entry) in claims.items():
+            if entry.get("cause") != PR_CAUSED or entry.get("same_as") is not None:
+                problems.append(
+                    f"{here} must have cause {PR_CAUSED} and same_as null: "
+                    f"{DRAFT_FILES['run']}.stood_in_for says no reconciler "
+                    "judged this run, and nobody else picks a cause"
+                )
+    passing = _passing_evidence(stage_t, stage_b)
+    findings = _judged_entries(
+        draft, "findings", _STATUS_FIELDS, expected["findings"],
+        "a finding in the attached review", problems,
+    )
+    _validate_statuses(
+        findings, expected["claims"], passing,
+        {"supporting": _CONFIRMED, "contradicting": _PASSED}, named_by, problems,
+    )
+    verify = _judged_entries(
+        draft, "verify", _STATUS_FIELDS, expected["verify"],
+        "a claim in the attached review's change purpose", problems,
+    )
+    _validate_statuses(
+        verify, passing, expected["claims"],
+        {"supporting": _PASSED, "contradicting": _CONFIRMED}, None, problems,
+    )
+    if unjudged:
+        for judged in (findings, verify):
+            for _, (here, entry) in judged.items():
+                if entry.get("runtime") != "not_exercised":
+                    problems.append(
+                        f"{here}.runtime must be not_exercised: "
+                        f"{DRAFT_FILES['run']}.stood_in_for says no reconciler "
+                        "judged this run"
+                    )
+    return tuple(
+        {entry_id: entry for entry_id, (_, entry) in judged.items()}
+        for judged in (claims, findings, verify)
+    )
+
+
 # ---------------------------------------------------------------------------
 # Loading, settling, publishing
 # ---------------------------------------------------------------------------
@@ -606,39 +982,103 @@ def _load_drafts(run_dir, problems):
     return run, stage_t, stage_b
 
 
-def _with_claim(entry, claim):
+def _load_facts(run_dir, problems):
+    """Everything settled before reconciliation, or None when a draft is bad.
+
+    The drafts, the confirmer's answers, and what the attached review holds.
+    `save` and `reconcile` both start here, so they cannot disagree about
+    what there is to judge.
+    """
+    run, stage_t, stage_b = _load_drafts(run_dir, problems)
+    if problems:
+        return None
+    facts = {
+        "run": run, "stage_t": stage_t, "stage_b": stage_b, "claims": {},
+        "confirmer_left_changed": [], "ledger": None, "verify": [],
+        "expected": {"claims": [], "findings": [], "verify": []},
+    }
+    completed = run["status"] == "completed"
+    if completed:
+        path = Path(run_dir) / SCRATCH_SUBDIR / DRAFT_FILES["confirmation"]
+        confirmation = (
+            collect_json_object(path, DRAFT_FILES["confirmation"], problems)
+            if path.exists()
+            else None
+        )
+        if not problems:
+            facts["claims"], facts["confirmer_left_changed"] = _validate_confirmation(
+                confirmation, claims_to_confirm(stage_t, stage_b), problems
+            )
+    facts["review_verdict"] = _review_verdict(
+        run.get("review_run"), run["pr"]["head_sha"], problems
+    )
+    if not problems:
+        facts["ledger"] = _review_ledger(run.get("review_run"), problems)
+    if problems:
+        return None
+    if completed:
+        facts["verify"] = _verify_items(run.get("review_run"))
+        facts["expected"] = to_reconcile(
+            stage_t, stage_b, facts["claims"], facts["ledger"], facts["verify"]
+        )
+    return facts
+
+
+def _with_claim(entry, claim, judged=None):
     settled = dict(entry)
     if claim is not None:
         settled["confirmed"] = claim["confirmed"]
         settled["confirmer_observed"] = claim["observed"]
         settled["confirmer_evidence"] = list(claim["evidence"])
+    if judged is not None:
+        settled["cause"] = judged["cause"]
+        settled["same_as"] = judged["same_as"]
+        settled["cause_reason"] = judged["reason"]
     return settled
 
 
-def build_result(run, stage_t, stage_b, claims, confirmer_left_changed, review_verdict):
+def _with_status(entry, status):
+    return {**entry, "runtime": status["runtime"], "by": list(status["by"]),
+            "reason": status["reason"]}
+
+
+def build_result(facts, judgements):
     """Join validated drafts into the canonical result and settle the verdict."""
+    run, stage_t, stage_b = facts["run"], facts["stage_t"], facts["stage_b"]
+    claims, review_verdict = facts["claims"], facts["review_verdict"]
+    judged, finding_status, verify_status = judgements
     scenarios, defects, attacks, cut, left_changed = [], [], None, [], []
+    review_findings, verify_items = None, []
     if run["status"] == "completed":
         for scenario in stage_t["scenarios"]:
+            ids = [f"{scenario['id']}.{step['n']}" for step in scenario["steps"]]
             scenarios.append({
                 "id": scenario["id"],
                 "title": scenario["title"],
                 "steps": [
-                    _with_claim(step, claims.get(f"{scenario['id']}.{step['n']}"))
-                    for step in scenario["steps"]
+                    _with_claim(step, claims.get(step_id), judged.get(step_id))
+                    for step, step_id in zip(scenario["steps"], ids)
                 ],
             })
         defects = [dict(defect) for defect in stage_t["instruction_defects"]]
         left_changed.extend(stage_t["left_changed"])
         if stage_b is not None:
             attacks = [
-                _with_claim(attack, claims.get(attack["id"]))
+                _with_claim(attack, claims.get(attack["id"]), judged.get(attack["id"]))
                 for attack in stage_b["attacks"]
             ]
             cut = list(stage_b["cut"])
             left_changed.extend(stage_b["left_changed"])
-        left_changed.extend(confirmer_left_changed)
-    summary = summarize(scenarios, attacks)
+        left_changed.extend(facts["confirmer_left_changed"])
+        if facts["ledger"] is not None:
+            review_findings = [
+                _with_status(finding, finding_status[finding["id"]])
+                for finding in facts["ledger"]
+            ]
+        verify_items = [
+            _with_status(item, verify_status[item["id"]]) for item in facts["verify"]
+        ]
+    summary = summarize(scenarios, attacks, review_findings, verify_items)
     overall = overall_verdict(review_verdict, summary)
     return {
         "schema": RESULT_SCHEMA,
@@ -654,6 +1094,8 @@ def build_result(run, stage_t, stage_b, claims, confirmer_left_changed, review_v
         "instruction_defects": defects,
         "attacks": attacks,
         "attacks_cut": cut,
+        "review_findings": review_findings,
+        "verify_items": verify_items,
         "left_changed": left_changed,
         "summary": summary,
         "review_verdict": review_verdict,
@@ -671,29 +1113,25 @@ def save(run_dir):
     Nothing is written when there is any problem.
     """
     problems = []
-    run, stage_t, stage_b = _load_drafts(run_dir, problems)
+    facts = _load_facts(run_dir, problems)
     if problems:
         return None, problems
-    claims, confirmer_left_changed = {}, []
-    if run["status"] == "completed":
-        path = Path(run_dir) / SCRATCH_SUBDIR / DRAFT_FILES["confirmation"]
-        confirmation = (
-            collect_json_object(path, DRAFT_FILES["confirmation"], problems)
+    judgements = ({}, {}, {})
+    if facts["run"]["status"] == "completed":
+        path = Path(run_dir) / SCRATCH_SUBDIR / DRAFT_FILES["reconciliation"]
+        draft = (
+            collect_json_object(path, DRAFT_FILES["reconciliation"], problems)
             if path.exists()
             else None
         )
         if not problems:
-            claims, confirmer_left_changed = _validate_confirmation(
-                confirmation, claims_to_confirm(stage_t, stage_b), problems
+            judgements = _validate_reconciliation(
+                draft, facts["expected"], facts["stage_t"], facts["stage_b"],
+                report.RECONCILER in facts["run"]["stood_in_for"], problems,
             )
-    review_verdict = _review_verdict(
-        run.get("review_run"), run["pr"]["head_sha"], problems
-    )
     if problems:
         return None, problems
-    result = build_result(
-        run, stage_t, stage_b, claims, confirmer_left_changed, review_verdict
-    )
+    result = build_result(facts, judgements)
     atomic_write_json(pr_test_artifact_path(run_dir, "runtime_result"), result)
     return result, []
 
@@ -754,6 +1192,84 @@ def claims_brief(stage_t, stage_b):
     return "\n".join(lines)
 
 
+def reconcile_brief(facts):
+    """What the reconciler must judge, and the facts it judges from.
+
+    Ids and facts only, each on one line. How to judge is in the skill's
+    reference file; what was written by a PR author or a participant is data
+    here and can start no section of its own.
+    """
+    stage_t, stage_b, claims = facts["stage_t"], facts["stage_b"], facts["claims"]
+    expected = facts["expected"]
+    lines = [
+        "# What to reconcile", "",
+        "Write one entry for every id under a heading below, and none for any "
+        "other.", "",
+    ]
+    if expected["claims"]:
+        lines += ["## Confirmed claims", ""]
+        for scenario in stage_t["scenarios"]:
+            for step in scenario["steps"]:
+                claim_id = f"{scenario['id']}.{step['n']}"
+                if claim_id not in expected["claims"]:
+                    continue
+                lines += [
+                    f"### {claim_id} (a failed step of {scenario['id']}: "
+                    f"{_one_line(scenario['title'])})", "",
+                    f"- Action: {_one_line(step['action'])}",
+                    f"- Expected: {_one_line(step['expected'])}",
+                    f"- The first tester observed: {_one_line(step['observed'])}",
+                    "- The confirmer observed: "
+                    f"{_one_line(claims[claim_id]['observed'])}", "",
+                ]
+        for attack in (stage_b or {}).get("attacks", []):
+            if attack["id"] not in expected["claims"]:
+                continue
+            lines += [
+                f"### {attack['id']} (a reproduced attack, rated "
+                f"{attack['severity']}, aimed at: {_one_line(attack['source'])})", "",
+                f"- Target: {_one_line(attack['target'])}",
+                f"- Hypothesis: {_one_line(attack['hypothesis'])}",
+                f"- Method: {_one_line(attack['method'])}",
+                f"- The first tester observed: {_one_line(attack['observed'])}",
+                "- The confirmer observed: "
+                f"{_one_line(claims[attack['id']]['observed'])}", "",
+            ]
+    if expected["findings"]:
+        lines += ["## Review findings", ""]
+        lines += [
+            f"- {finding['id']} ({finding['severity']}): "
+            f"{_one_line(finding['title'])}"
+            for finding in facts["ledger"]
+        ] + [""]
+    if expected["verify"]:
+        lines += ["## The PR's claims", ""]
+        lines += [
+            f"- {item['id']}: {_one_line(item['text'])}" for item in facts["verify"]
+        ] + [""]
+    lines += ["## Evidence you may cite", ""]
+    lines.append(
+        "- Confirmed claims: " + (", ".join(expected["claims"]) or "none")
+    )
+    for scenario in stage_t["scenarios"]:
+        for step in scenario["steps"]:
+            if step["result"] == "pass":
+                lines.append(
+                    f"- {scenario['id']}.{step['n']} (a passed step): "
+                    f"{_one_line(step['action'])} Observed: "
+                    f"{_one_line(step['observed'])}"
+                )
+    for attack in (stage_b or {}).get("attacks", []):
+        if attack["result"] == "held":
+            lines.append(
+                f"- {attack['id']} (a held attack on "
+                f"{_one_line(attack['target'])}): {_one_line(attack['method'])} "
+                f"Observed: {_one_line(attack['observed'])}"
+            )
+    lines.append("")
+    return "\n".join(lines)
+
+
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
@@ -795,6 +1311,22 @@ def run_save(args):
     return 0
 
 
+def run_reconcile(args):
+    problems = []
+    facts = _load_facts(args.run_dir, problems)
+    if problems:
+        return _report_problems(problems, args.run_dir)
+    asked = [entry_id for ids in facts["expected"].values() for entry_id in ids]
+    if not asked:
+        print("RECONCILE: none")
+        return 0
+    brief = Path(args.run_dir) / SCRATCH_SUBDIR / RECONCILE_BRIEF
+    atomic_write_text(brief, reconcile_brief(facts))
+    print(f"RECONCILE: {' '.join(asked)}")
+    print(f"BRIEF: {brief}")
+    return 0
+
+
 def run_claims(args):
     problems = []
     run, stage_t, stage_b = _load_drafts(args.run_dir, problems)
@@ -819,6 +1351,8 @@ def _build_parser():
     for name, handler, help_text in (
         ("claims", run_claims,
          "List the claims the confirmer must repeat and write its brief."),
+        ("reconcile", run_reconcile,
+         "List what the reconciler must judge and write its brief."),
         ("save", run_save,
          "Validate the drafts, compute the verdict, publish runtime-result.json."),
     ):

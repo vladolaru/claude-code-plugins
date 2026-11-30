@@ -12,6 +12,8 @@ from pr_test import result
 from helpers.pr_test_drafts import (
     attack as _attack,
     claims as _claims,
+    review_run as _review_run,
+    write_default_reconciliation as _reconcile,
     run_draft as _run,
     stage_b as _stage_b,
     stage_t as _stage_t,
@@ -29,17 +31,6 @@ def run_dir(tmp_path):
 
 def _write(run_dir, key, payload):
     (run_dir / "tmp" / result.DRAFT_FILES[key]).write_text(json.dumps(payload))
-
-
-def _review_run(tmp_path, verdict, head_sha="a" * 40):
-    """A review run directory holding the two files `save` reads."""
-    review = tmp_path / "review-run"
-    review.mkdir()
-    (review / "pipeline-result.json").write_text(json.dumps({"verdict": verdict}))
-    (review / "review-context.json").write_text(
-        json.dumps({"git": {"head_sha": head_sha}})
-    )
-    return str(review)
 
 
 def _published(run_dir):
@@ -65,6 +56,7 @@ class TestSave:
         _write(run_dir, "run", _run())
         _write(run_dir, "stage_t", _stage_t("pass", "fail"))
         _write(run_dir, "confirmation", _claims(T1_2=True))
+        _reconcile(run_dir)
         saved, problems = result.save(run_dir)
         assert problems == []
         assert saved["overall_verdict"] == "REQUEST_CHANGES"
@@ -97,6 +89,7 @@ class TestSave:
         _write(run_dir, "stage_t", _stage_t("pass"))
         _write(run_dir, "stage_b", _stage_b(_attack("B1", "reproduced", severity)))
         _write(run_dir, "confirmation", _claims(B1=True))
+        _reconcile(run_dir)
         saved, problems = result.save(run_dir)
         assert problems == []
         assert saved["review_verdict"] == "APPROVE"
@@ -191,6 +184,7 @@ class TestSave:
         _write(run_dir, "stage_t", stage_t)
         _write(run_dir, "stage_b", stage_b)
         _write(run_dir, "confirmation", claims)
+        _reconcile(run_dir)
         saved, _ = result.save(run_dir)
         assert saved["left_changed"] == [
             "Order 41 could not be deleted.", "A test-mode customer remains.",

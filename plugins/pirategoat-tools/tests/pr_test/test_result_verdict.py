@@ -14,34 +14,50 @@ REVIEWS = [None, *result.PUBLISHED_VERDICTS]
 
 
 def _summary(failed=0, steps=None, attacks=None, unrepeated_steps=0,
-             unrepeated_defects=0, **severities):
+             unrepeated_defects=0, other_causes=None, not_caused=0,
+             findings=None, **severities):
     by_severity = {severity: 0 for severity in VALID_SEVERITIES}
     by_severity.update(severities)
+    by_cause = {cause: 0 for cause in result.CAUSES}
+    by_cause.update(other_causes or {}, pr_change=failed)
     return {
         "steps": {**{name: 0 for name in result.STEP_RESULTS}, **(steps or {})},
         "attacks": {**{name: 0 for name in result.ATTACK_RESULTS}, **(attacks or {})},
         "confirmed_failed_steps": failed,
+        "failed_steps_by_cause": by_cause,
         "confirmed_defects_by_severity": by_severity,
+        "defects_not_caused": not_caused,
+        "union_verdict": verdict_for_counts(by_severity),
         "unrepeated_failed_steps": unrepeated_steps,
         "unrepeated_defects": unrepeated_defects,
+        "findings_at_runtime": findings,
+        "verify_at_runtime": None,
     }
 
 
-def _step(n, outcome, confirmed=None):
+def _step(n, outcome, confirmed=None, **judged):
     step = {
         "n": n, "action": "a", "expected": "e", "observed": "o",
-        "result": outcome, "evidence": [],
+        "result": outcome, "evidence": [], **judged,
     }
     if confirmed is not None:
         step["confirmed"] = confirmed
     return step
 
 
-def _attack(attack_id, outcome, severity=None, confirmed=None):
-    attack = {"id": attack_id, "result": outcome, "severity": severity}
+def _attack(attack_id, outcome, severity=None, confirmed=None, **judged):
+    attack = {"id": attack_id, "result": outcome, "severity": severity, **judged}
     if confirmed is not None:
         attack["confirmed"] = confirmed
     return attack
+
+
+def _finding(finding_id, severity, channel=None):
+    return {"id": finding_id, "severity": severity, "channel": channel}
+
+
+def _reproduced(attack_id, severity, **judged):
+    return _attack(attack_id, "reproduced", severity, True, **judged)
 
 
 class TestSummarize:
@@ -90,7 +106,78 @@ class TestSummarize:
         assert set(summary["attacks"].values()) == {0}
 
 
+class TestTheUnion:
+    """The review's ladder counts: five mediums request changes, three highs
+    block. Settled per half, three mediums from the review and two new ones
+    from the run each said COMMENT. One ladder runs over all of them."""
+
+    def _verdict(self, findings, attacks, steps=()):
+        scenarios = [{"id": "T1", "title": "t", "steps": list(steps)}]
+        return result.summarize(scenarios, attacks, findings)["union_verdict"]
+
+    def test_review_findings_and_new_runtime_defects_are_counted_together(self):
+        findings = [_finding(f"f{n}", "medium") for n in (1, 2, 3)]
+        attacks = [_reproduced("B1", "medium"), _reproduced("B2", "medium")]
+        assert self._verdict(findings, []) == "comment"
+        assert self._verdict([], attacks) == "comment"
+        assert self._verdict(findings, attacks) == "request_changes"
+
+    def test_a_defect_that_is_a_finding_counts_once_at_the_stricter_severity(self):
+        findings = [_finding(f"f{n}", "medium") for n in (1, 2, 3, 4)]
+        same = [_reproduced("B1", "medium", same_as="f1")]
+        assert self._verdict(findings, same) == "comment"
+        stricter = [_reproduced("B1", "high", same_as="f1")]
+        assert self._verdict(findings, stricter) == "request_changes"
+
+    def test_a_ledger_severity_is_never_lowered_by_a_milder_runtime_one(self):
+        findings = [_finding("f1", "high")]
+        assert self._verdict(
+            findings, [_reproduced("B1", "low", same_as="f1")]
+        ) == "request_changes"
+
+    def test_an_advisory_finding_gates_only_once_the_run_shows_it(self):
+        findings = [_finding("f1", "high", channel="advisory")]
+        assert self._verdict(findings, []) == "approve"
+        assert self._verdict(
+            findings, [_reproduced("B1", "high", same_as="f1")]
+        ) == "request_changes"
+
+    @pytest.mark.parametrize("cause", ["pre_existing", "environment"])
+    def test_a_defect_the_pr_did_not_cause_is_counted_apart(self, cause):
+        attacks = [_reproduced("B1", "critical", cause=cause)]
+        summary = result.summarize([], attacks, [])
+        assert summary["union_verdict"] == "approve"
+        assert summary["defects_not_caused"] == 1
+        assert set(summary["confirmed_defects_by_severity"].values()) == {0}
+
+    def test_a_failed_step_is_counted_under_its_cause(self):
+        steps = [
+            _step(1, "fail", True), _step(2, "fail", True, cause="pr_change"),
+            _step(3, "fail", True, cause="instructions"),
+            _step(4, "fail", True, cause="environment"),
+        ]
+        summary = result.summarize([{"id": "T1", "title": "t", "steps": steps}], None)
+        assert summary["confirmed_failed_steps"] == 2
+        assert summary["failed_steps_by_cause"] == {
+            "pr_change": 2, "pre_existing": 0, "instructions": 1, "environment": 1,
+        }
+
+
 class TestOverallVerdict:
+    @pytest.mark.parametrize("cause", ["instructions", "environment", "pre_existing"])
+    def test_a_failure_attributed_elsewhere_asks_no_change_and_cannot_approve(
+        self, cause
+    ):
+        """Two testers saw it fail. The cause is one participant's judgement
+        that nothing re-checks, so it excuses the PR from a change request
+        and no further: an approving review does not stand over it."""
+        summary = _summary(other_causes={cause: 1})
+        assert result.overall_verdict("APPROVE", summary) == "COMMENT"
+        assert result.overall_verdict(None, summary) == "COMMENT"
+
+    def test_a_defect_attributed_elsewhere_cannot_approve_either(self):
+        assert result.overall_verdict("APPROVE", _summary(not_caused=1)) == "COMMENT"
+
     @pytest.mark.parametrize("review", REVIEWS)
     def test_a_clean_run_returns_the_floor(self, review):
         assert result.overall_verdict(review, _summary()) == (review or "COMMENT")
@@ -215,6 +302,33 @@ class TestVerdictLine:
             "Runtime: 2 of 4 steps passed, 1 failed, 1 failed and could not be "
             "independently repeated; 1 of 3 attacks reproduced a defect "
             "(1 high), 1 could not be independently repeated." in line
+        )
+
+    def test_failures_and_defects_are_named_by_their_cause(self):
+        summary = _summary(
+            failed=1, steps={"pass": 1, "fail": 4}, not_caused=1, high=1,
+            attacks={"reproduced": 2},
+            other_causes={"instructions": 1, "environment": 1, "pre_existing": 1},
+        )
+        line = result.verdict_line(
+            "completed", None, None, summary, "REQUEST_CHANGES", battle=True
+        )
+        assert (
+            "Runtime: 1 of 5 steps passed, 1 failed, 1 failed because of the "
+            "instructions, 1 failed because of the environment, 1 failed on a "
+            "defect this PR did not cause; 1 of 2 attacks reproduced a defect "
+            "(1 high), 1 reproduced a defect this PR did not cause." in line
+        )
+
+    def test_what_the_run_showed_about_the_reviews_findings_is_counted(self):
+        summary = _summary(steps={"pass": 1}, findings={
+            "supported": 2, "contradicted": 1, "not_exercised": 4,
+            "not_observable": 0,
+        })
+        line = result.verdict_line("completed", None, "COMMENT", summary, "COMMENT")
+        assert (
+            "1 of 1 step passed; review findings at runtime: 2 supported, "
+            "1 contradicted, 4 not exercised. Overall: COMMENT." in line
         )
 
     def test_a_battle_stage_that_was_asked_for_and_not_run_is_said_so(self):

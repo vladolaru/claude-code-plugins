@@ -103,6 +103,7 @@ tests/
 │       └── test_wp_env.py            # wp-env resolver tests
 ├── pr_test/                          # Tests for scripts/pr_test/ and the verifying-prs-at-runtime skill
 │   ├── test_no_telemetry.py          # Guard: importing result.py loads no telemetry code
+│   ├── test_reconciliation.py        # The reconciler's draft: what must be judged, every validation rule, one verdict over both halves
 │   ├── test_report.py                # runtime-report.md rendered from the result; draft text cannot change its structure
 │   ├── test_result_save.py           # The save channel: draft validation, confirmation gate, claims brief, CLI
 │   ├── test_result_verdict.py        # Summary counts, the strictest-of-three verdict, the verdict line

@@ -26,8 +26,25 @@ the verdict line and the claims brief as well.
 """
 
 EVIDENCE_HEADING = "## Evidence"
+# Whose brief the orchestrator may perform itself. The confirmer is absent on
+# purpose: nobody who saw the run confirms its claims. The reconciler is
+# apart for the same reason: the orchestrator does not judge in its place,
+# it records that nobody judged.
 STAGE_LABELS = {"stage_t": "Stage T", "stage_b": "Stage B"}
+RECONCILER = "reconciler"
+STOOD_IN = (*STAGE_LABELS, RECONCILER)
 _HOW_SETTLED = {True: "confirmed", False: "did not recur", None: "not repeated"}
+PR_CAUSED = "pr_change"
+CAUSE_LABELS = {
+    PR_CAUSED: "this PR's change",
+    "pre_existing": "a defect this PR did not cause",
+    "instructions": "the testing instructions",
+    "environment": "the environment",
+}
+STATUS_LABELS = {
+    "supported": "supported", "contradicted": "contradicted",
+    "not_exercised": "not exercised", "not_observable": "not observable by running",
+}
 
 
 def one_line(text):
@@ -53,7 +70,25 @@ def _settled(entry, claimed):
     """`fail` or `reproduced`, with how the confirmation pass settled it."""
     if entry["result"] != claimed:
         return entry["result"]
-    return f"{claimed} ({_HOW_SETTLED[entry.get('confirmed')]})"
+    how = _HOW_SETTLED[entry.get("confirmed")]
+    if entry.get("confirmed") is True and not _pr_caused(entry):
+        how += f"; cause: {CAUSE_LABELS[entry['cause']]}"
+    return f"{claimed} ({how})"
+
+
+def _pr_caused(entry):
+    """True for a claim the PR's change caused, and for one nobody judged."""
+    return entry.get("cause") in (None, PR_CAUSED)
+
+
+def _judgement(entry):
+    """The cause of a confirmed claim and the finding it is, as a sentence or two."""
+    if entry.get("cause") is None:
+        return ""
+    text = f" Cause: {CAUSE_LABELS[entry['cause']]}. {one_line(entry['cause_reason'])}"
+    if entry.get("same_as"):
+        text += f" The same issue as review finding {entry['same_as']}."
+    return text
 
 
 def _numbered(items):
@@ -86,7 +121,7 @@ def _testing_instructions(result):
         lines.append("")
         confirmed = [
             f"- Step {step['n']}, repeated by the confirmer: "
-            f"{one_line(step['confirmer_observed'])}"
+            f"{one_line(step['confirmer_observed'])}{_judgement(step)}"
             for step in scenario["steps"]
             if step["result"] == "fail" and step.get("confirmed") is True
         ]
@@ -102,7 +137,12 @@ def _instruction_defects(result):
         if defect["step"] is not None:
             where += f", step {defect['step']}"
         lines.append(f"- {defect['id']} ({where}): {one_line(defect['problem'])}")
-    if not result["instruction_defects"]:
+    lines += [
+        f"- {claim_id} (a confirmed failed step): {one_line(step['cause_reason'])}"
+        for claim_id, step in _confirmed(result)
+        if step.get("cause") == "instructions"
+    ]
+    if len(lines) == 2:
         lines.append("None.")
     return lines + [""]
 
@@ -143,13 +183,15 @@ def _battle(result):
     confirmed = [
         attack for attack in attacks
         if attack["result"] == "reproduced" and attack.get("confirmed") is True
+        and _pr_caused(attack)
     ]
     if confirmed:
         lines += ["### Confirmed defects", ""]
         for attack in confirmed:
             lines += _defect(
                 attack,
-                f"The confirmer observed: {one_line(attack['confirmer_observed'])}",
+                f"The confirmer observed: {one_line(attack['confirmer_observed'])}"
+                f"{_judgement(attack)}",
             )
     pre_existing = [attack for attack in attacks if attack["result"] == "pre_existing"]
     if pre_existing:
@@ -162,20 +204,79 @@ def _battle(result):
     return lines
 
 
-def _claims(result):
-    """Every claim that was not confirmed, as (id, entry)."""
+def _all_claims(result):
+    """Every failed step and reproduced attack, as (id, entry)."""
     claims = [
         (f"{scenario_id}.{step['n']}", step)
         for scenario_id, step in _steps(result)
         if step["result"] == "fail"
     ]
-    claims += [
+    return claims + [
         (attack["id"], attack)
         for attack in result["attacks"] or []
         if attack["result"] == "reproduced"
     ]
-    return [(claim_id, entry) for claim_id, entry in claims
+
+
+def _claims(result):
+    """Every claim that was not confirmed, as (id, entry)."""
+    return [(claim_id, entry) for claim_id, entry in _all_claims(result)
             if entry.get("confirmed") is not True]
+
+
+def _confirmed(result):
+    return [(claim_id, entry) for claim_id, entry in _all_claims(result)
+            if entry.get("confirmed") is True]
+
+
+def _statuses(heading, header, rows):
+    return [heading, ""] + _table(header, rows) + [""]
+
+
+def _review_findings(result):
+    if not result["review_findings"]:
+        return []
+    return _statuses(
+        "## Review findings at runtime",
+        ("Finding", "Title", "Severity", "At runtime", "Shown by", "Why"),
+        [
+            (finding["id"], finding["title"], finding["severity"],
+             STATUS_LABELS[finding["runtime"]], ", ".join(finding["by"]),
+             finding["reason"])
+            for finding in result["review_findings"]
+        ],
+    )
+
+
+def _verify_items(result):
+    if not result["verify_items"]:
+        return []
+    return _statuses(
+        "## The PR's claims at runtime",
+        ("Claim", "Text", "At runtime", "Shown by", "Why"),
+        [
+            (item["id"], item["text"], STATUS_LABELS[item["runtime"]],
+             ", ".join(item["by"]), item["reason"])
+            for item in result["verify_items"]
+        ],
+    )
+
+
+def _not_caused(result):
+    """Confirmed claims the reconciler attributed to something outside the PR.
+
+    They ask for no change and keep the run from approving, so they get a
+    section of their own instead of a line among the defects.
+    """
+    items = [
+        f"- {claim_id}: {CAUSE_LABELS[entry['cause']]}. "
+        f"{one_line(entry['cause_reason'])}"
+        for claim_id, entry in _confirmed(result)
+        if entry.get("cause") in ("pre_existing", "environment")
+    ]
+    if not items:
+        return []
+    return ["## Confirmed, and not caused by this PR's change", ""] + items + [""]
 
 
 def _unconfirmed(result):
@@ -225,11 +326,18 @@ def _not_run(result):
             )
     if result["battle_skipped"]:
         items.append(f"- Battle stage: {one_line(result['battle_skipped'])}")
-    for stage in result["stood_in_for"]:
-        items.append(
-            f"- {STAGE_LABELS[stage]} was performed by the orchestrator, "
-            "because its subagent could not."
-        )
+    for who in result["stood_in_for"]:
+        if who == RECONCILER:
+            items.append(
+                "- The reconciliation: no reconciler produced a draft. Every "
+                "confirmed claim is recorded as this PR's, and no finding or "
+                "claim of the PR's as exercised."
+            )
+        else:
+            items.append(
+                f"- {STAGE_LABELS[who]} was performed by the orchestrator, "
+                "because its subagent could not."
+            )
     return lines + (items or ["Everything asked for was run."]) + [""]
 
 
@@ -275,7 +383,8 @@ def render_sections(result):
         return "\n".join(_not_run(result))
     return "\n".join(
         _testing_instructions(result) + _instruction_defects(result)
-        + _battle(result) + _unconfirmed(result) + _left_changed(result)
+        + _battle(result) + _review_findings(result) + _verify_items(result)
+        + _not_caused(result) + _unconfirmed(result) + _left_changed(result)
         + _not_run(result)
     )
 

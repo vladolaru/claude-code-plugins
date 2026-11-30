@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from pr_test import result
+from pr_test import report, result
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]
 SKILL_DIR = PLUGIN_ROOT / "skills" / "verifying-prs-at-runtime"
@@ -25,7 +25,8 @@ SKILL = SKILL_DIR / "SKILL.md"
 RULES = SKILL_DIR / "references" / "environment-rules.md"
 STAGE_T = SKILL_DIR / "references" / "testing-instructions.md"
 STAGE_B = SKILL_DIR / "references" / "battle-testing.md"
-ALL_FILES = (SKILL, RULES, STAGE_T, STAGE_B)
+RECONCILING = SKILL_DIR / "references" / "reconciling.md"
+ALL_FILES = (SKILL, RULES, STAGE_T, STAGE_B, RECONCILING)
 
 
 def _json_blocks(path):
@@ -57,7 +58,9 @@ class TestSkillFiles:
     def test_every_file_the_procedure_hands_out_exists(self, path):
         assert path.is_file()
 
-    @pytest.mark.parametrize("path", (RULES, STAGE_T, STAGE_B), ids=lambda p: p.name)
+    @pytest.mark.parametrize(
+        "path", (RULES, STAGE_T, STAGE_B, RECONCILING), ids=lambda p: p.name
+    )
     def test_the_procedure_names_each_reference_by_its_path(self, path):
         assert f"references/{path.name}" in SKILL.read_text()
 
@@ -111,8 +114,8 @@ class TestExecutionConsent:
 class TestDraftContract:
     @pytest.mark.parametrize("key", sorted(result.DRAFT_FILES))
     def test_the_procedure_spells_every_draft_filename(self, key):
-        # The orchestrator writes run.json itself and names the other three
-        # by path in the briefs it hands out, so all four are spelled here.
+        # The orchestrator writes run.json itself and names the others by
+        # path in the briefs it hands out, so every one is spelled here.
         assert f"tmp/{result.DRAFT_FILES[key]}" in SKILL.read_text()
 
     def test_stage_t_shows_every_step_result_and_only_those(self):
@@ -170,7 +173,8 @@ class TestDraftContract:
                        "VERDICT_LINE:", "CLAIMS: none", "CLAIMS: <ids>",
                        "BRIEF: <path>", "INVALID runtime result:",
                        "REPORT: <path>", "SECTIONS: <path>",
-                       "REPORT: not rendered"):
+                       "REPORT: not rendered", "RECONCILE: none",
+                       "RECONCILE: <ids>"):
             assert marker in text, marker
 
 
@@ -258,14 +262,14 @@ class TestProcedureCanBeFollowed:
         # A build made for the PR outlives the checkout. Left alone, the
         # environment serves the PR's assets on the branch the user returns to.
         text = SKILL.read_text()
-        finish = text[text.index("### 11. Finish"):]
+        finish = text[text.index("### 12. Finish"):]
         assert "rebuild" in finish
 
     def test_the_caller_that_moved_the_checkout_is_told_about_the_build(self):
         # The chain restores the workspace itself. Unless the skill hands it
         # the build command, it goes back with the PR's build still served.
         text = SKILL.read_text()
-        finish = text[text.index("### 11. Finish"):]
+        finish = text[text.index("### 12. Finish"):]
         assert "build command" in finish
 
     def test_a_failed_restore_stops_the_run(self):
@@ -323,18 +327,55 @@ class TestProcedureCallsTheScripts:
         orchestrator to write it would put a hand-written copy over the
         rendered one."""
         text = SKILL.read_text()
-        merged = _between(text, "### 10. ", "### 11. ")
+        merged = _between(text, "### 11. ", "### 12. ")
         assert "review-comment.md" in merged
         assert "**`<RUN_DIR>/runtime-report.md`**, always" not in text
 
     def test_the_merge_has_a_rule_for_each_way_the_two_halves_can_meet(self):
-        merged = _between(SKILL.read_text(), "### 10. ", "### 11. ")
+        merged = _between(SKILL.read_text(), "### 11. ", "### 12. ")
         for label in ("**A finding the run reproduced**",
                       "**The two severities differ:**",
-                      "**A finding that was attacked and held**",
+                      "**A finding the run contradicted**",
                       "**A defect the run found on its own**"):
             assert label in merged, label
         assert "review-findings.json" in merged
+
+    def test_the_merge_reads_the_reconcilers_fields(self):
+        # The comment follows the judgements in the result. Matching by what
+        # an attack was aimed at let a defect be filed under a finding it
+        # was not.
+        merged = _between(SKILL.read_text(), "### 11. ", "### 12. ")
+        for field in ("`same_as`", "`runtime`", "`review_findings`", "`cause`"):
+            assert field in merged, field
+        assert "`source`" not in merged
+
+    def test_the_reconciler_runs_between_confirmation_and_save(self):
+        text = SKILL.read_text()
+        step = _between(text, "### 9. ", "### 10. ")
+        assert "pr_test/result.py\" reconcile --run-dir" in step
+        assert "references/reconciling.md" in step
+        assert "tmp/reconciliation.json" in step
+        assert text.index("result.py\" claims") < text.index("result.py\" reconcile")
+        assert text.index("result.py\" reconcile") < text.index("result.py\" save")
+
+    def test_nobody_picks_a_cause_in_the_reconcilers_place(self):
+        section = _between(SKILL.read_text(),
+                           "## When a participant cannot do its work", "## Procedure")
+        assert "**The reconciler's judgements are not yours either.**" in section
+        assert f"`{report.RECONCILER}`" in section
+        assert "`pr_change`" in section and "`not_exercised`" in section
+
+    def test_the_reconciler_is_shown_the_fields_and_words_save_accepts(self):
+        text = RECONCILING.read_text()
+        (block,) = _json_blocks(RECONCILING)
+        assert _keys(json.loads(block)) == set(
+            result._RECONCILIATION_FIELDS + result._JUDGED_CLAIM_FIELDS
+            + result._STATUS_FIELDS
+        )
+        assert f"<{' | '.join(result.CAUSES)}>" in text
+        assert f"<{' | '.join(result.RUNTIME_STATUSES)}>" in text
+        for value in result.CAUSES + result.RUNTIME_STATUSES:
+            assert f"| `{value}` |" in text, value
 
     def test_stage_b_is_tied_to_the_field_that_says_it_ran(self):
         (heading,) = [

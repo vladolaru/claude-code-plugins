@@ -1,0 +1,85 @@
+# Reconciling the Run With the Review
+
+You drive nothing and change nothing. Two things have happened to this PR: people read it, and people ran it. You say how the two fit together, so that one result can be settled from both.
+
+Your brief names a file that lists every id you must judge, with the facts for each. Write exactly one entry for every id it lists, and none for any other. A script checks your entries against the facts and rejects any that contradict them.
+
+Every judgement is one word from a fixed list, plus a `reason` of one or two sentences that names what you looked at: the diff hunk, the instruction's wording, the step that showed it. A reason that could be written without opening a file is not one.
+
+## 1. The cause of each confirmed claim
+
+A confirmed claim is a failure two testers saw: a failed testing step, or a reproduced attack. Decide what caused it. Read the diff before you decide.
+
+| Cause | When |
+|---|---|
+| `pr_change` | The diff changes the code that produces the failure. Your reason names the hunk. |
+| `pre_existing` | The failure is real and the diff does not touch its cause: the same steps would fail on the base branch. Your reason says how the diff shows that. |
+| `instructions` | The product did what the PR intends, and the instruction is wrong: a stale value, a missing prerequisite, a step out of order. A failed step only, never an attack. |
+| `environment` | The cause is this store's state or configuration, and neither the code nor the instruction: a currency, a missing plugin, data an earlier step left. |
+
+When you cannot tell, the cause is `pr_change`. The other three excuse the PR from a change request, so each needs evidence you can point at. A doubt is not evidence.
+
+Then say whether the claim is the same issue as a review finding. `same_as` is that finding's id, or `null`.
+
+- It is the same issue when fixing the finding would make this failure go away. Being in the same file, or about the same feature, is not enough.
+- An attack that was aimed at a finding did not necessarily reproduce it. Judge what it found, not what it aimed at.
+- With no review attached there are no findings, and `same_as` is `null`.
+
+## 2. What the run showed about each review finding
+
+| `runtime` | When | `by` |
+|---|---|---|
+| `supported` | A confirmed claim is this finding: you named it in that claim's `same_as`. | Exactly those claims. |
+| `contradicted` | A passed step or a held attack performed the condition the finding says fails, and the product behaved correctly. | Those passed steps and held attacks. |
+| `not_exercised` | The run could have shown it and did not go there. | Empty. |
+| `not_observable` | Running the product cannot show it: naming, structure, a missing test, documentation. | Empty. |
+
+`contradicted` is the strong word here. Use it only when the step or attack did what the finding describes: the same input, the same state, the same role. An attack near the finding that held is `not_exercised`. A contradicted finding is not withdrawn. It keeps its place and its severity, and the reader sees your evidence beside it.
+
+## 3. What the run showed about each claim the PR makes
+
+The change purpose lists what the PR claims about itself. For these the same four words read the other way round, because a claim is something that should hold:
+
+| `runtime` | When | `by` |
+|---|---|---|
+| `supported` | A passed step or a held attack exercised the claim and it held. | Those passed steps and held attacks. |
+| `contradicted` | A confirmed claim shows it does not hold. | Those confirmed claims. |
+| `not_exercised` | The run could have shown it and did not go there. | Empty. |
+| `not_observable` | Running the product cannot show it. | Empty. |
+
+Most claims a run does not touch are `not_exercised`. Saying so is the point: it tells the reader what was only read.
+
+## 4. Write the draft
+
+Write it to the path in your brief:
+
+```json
+{
+  "claims": [
+    {
+      "id": "<a confirmed claim's id: T1.3 or B2>",
+      "cause": "<pr_change | pre_existing | instructions | environment>",
+      "same_as": "<a finding id such as f3, or null>",
+      "reason": "<what you looked at, and what it showed>"
+    }
+  ],
+  "findings": [
+    {
+      "id": "<a finding's id: f3>",
+      "runtime": "<supported | contradicted | not_exercised | not_observable>",
+      "by": ["<ids from the brief's evidence list; empty for not_exercised and not_observable>"],
+      "reason": "<what you looked at, and what it showed>"
+    }
+  ],
+  "verify": [
+    {
+      "id": "<a claim's id: V1>",
+      "runtime": "<supported | contradicted | not_exercised | not_observable>",
+      "by": ["<ids from the brief's evidence list; empty for not_exercised and not_observable>"],
+      "reason": "<what you looked at, and what it showed>"
+    }
+  ]
+}
+```
+
+Every field is required. A list is empty when your brief lists no id of that kind.

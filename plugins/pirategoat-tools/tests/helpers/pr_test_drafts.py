@@ -1,5 +1,8 @@
 """Draft builders for `/pr-test` tests: what each participant would write.
 
+`review_run()` builds the three files of an attached review that `save`
+reads, and `reconciliation()` the reconciler's draft.
+
 Every builder returns a draft `result.py save` accepts as it stands, so a
 test changes only the field it is about.
 """
@@ -68,3 +71,73 @@ def claims(**answers):
         ],
         "left_changed": [],
     }
+
+
+def finding(finding_id, severity="medium", title="A finding", channel=None):
+    entry = {"id": finding_id, "severity": severity, "title": title}
+    if channel:
+        entry["channel"] = channel
+    return entry
+
+
+def review_run(tmp_path, verdict, head_sha="a" * 40, findings=(), verify=()):
+    """An attached review run: its verdict, the head it read, its ledger and,
+    when `verify` names claims, its change purpose. Returns the path."""
+    import json
+
+    review = tmp_path / "review-run"
+    (review / "pipeline").mkdir(parents=True)
+    (review / "pipeline-result.json").write_text(json.dumps({"verdict": verdict}))
+    (review / "review-context.json").write_text(
+        json.dumps({"git": {"head_sha": head_sha}})
+    )
+    (review / "review-findings.json").write_text(
+        json.dumps({"findings": list(findings)})
+    )
+    if verify:
+        lines = ["## Verify"]
+        lines += [f"{item}. {text} — source: PR description"
+                  for item, text in verify]
+        lines += ["## Context", "none", "## Author's description (extracted)", "none"]
+        (review / "pipeline" / "change-purpose.md").write_text("\n".join(lines))
+    return str(review)
+
+
+def judged(claim_id, cause="pr_change", same_as=None):
+    return {"id": claim_id, "cause": cause, "same_as": same_as,
+            "reason": f"Why {claim_id} has this cause."}
+
+
+def status(item_id, runtime="not_exercised", by=()):
+    return {"id": item_id, "runtime": runtime, "by": list(by),
+            "reason": f"Why {item_id} has this status."}
+
+
+def reconciliation(claims=(), findings=(), verify=()):
+    return {"claims": list(claims), "findings": list(findings),
+            "verify": list(verify)}
+
+
+def write_default_reconciliation(run_dir):
+    """Judge everything the drafts in `run_dir` need judged, the plain way:
+    every confirmed claim is the PR's and is no finding, and the run
+    exercised no finding and no claim of the PR's. Writes nothing when
+    there is nothing to judge."""
+    import json
+
+    from pr_test import result
+
+    problems = []
+    facts = result._load_facts(run_dir, problems)
+    assert not problems, problems
+    expected = facts["expected"]
+    if not any(expected.values()):
+        return
+    draft = reconciliation(
+        claims=[judged(claim_id) for claim_id in expected["claims"]],
+        findings=[status(finding_id) for finding_id in expected["findings"]],
+        verify=[status(item_id) for item_id in expected["verify"]],
+    )
+    (run_dir / "tmp" / result.DRAFT_FILES["reconciliation"]).write_text(
+        json.dumps(draft)
+    )

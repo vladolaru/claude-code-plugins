@@ -1,0 +1,286 @@
+"""The reconciliation: one considered result from the review and the run.
+
+A review-and-test run used to end in two results side by side. The
+reconciler judges what neither half could: what caused each confirmed
+failure, which runtime defect is which review finding, and what the run
+showed about every finding and every claim the PR makes about itself.
+`save` checks those judgements against the facts and settles one verdict.
+"""
+
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from pr_test import result
+from helpers.pr_test_drafts import (
+    attack, claims, finding, judged, reconciliation, review_run, run_draft,
+    stage_b, stage_t, status,
+)
+
+SCRIPT = Path(result.__file__).resolve()
+
+
+@pytest.fixture
+def run_dir(tmp_path):
+    directory = tmp_path / "run"
+    (directory / "tmp").mkdir(parents=True)
+    return directory
+
+
+def _write(run_dir, **drafts):
+    for key, payload in drafts.items():
+        (run_dir / "tmp" / result.DRAFT_FILES[key]).write_text(json.dumps(payload))
+
+
+def _cli(action, run_dir):
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), action, "--run-dir", str(run_dir)],
+        capture_output=True, text=True,
+    )
+
+
+def _reviewed(tmp_path, verdict="COMMENT", findings=(), verify=()):
+    return run_draft(
+        battle=True,
+        review_run=review_run(tmp_path, verdict, findings=findings, verify=verify),
+    )
+
+
+class TestWhatMustBeJudged:
+    def test_a_clean_run_with_no_review_has_nothing_to_reconcile(self, run_dir):
+        _write(run_dir, run=run_draft(), stage_t=stage_t("pass"))
+        proc = _cli("reconcile", run_dir)
+        assert proc.stdout.strip() == "RECONCILE: none"
+        assert not (run_dir / "tmp" / result.RECONCILE_BRIEF).exists()
+        saved, problems = result.save(run_dir)
+        assert problems == [] and saved["review_findings"] is None
+
+    def test_without_a_review_only_the_cause_of_confirmed_claims_is_asked(
+        self, run_dir
+    ):
+        _write(run_dir, run=run_draft(), stage_t=stage_t("fail", "fail", "fail"),
+               confirmation=claims(T1_1=True, T1_2=False, T1_3=None))
+        proc = _cli("reconcile", run_dir)
+        brief = run_dir / "tmp" / result.RECONCILE_BRIEF
+        assert proc.stdout.splitlines() == ["RECONCILE: T1.1", f"BRIEF: {brief}"]
+
+    def test_with_a_review_every_finding_and_every_claim_of_the_pr_is_asked(
+        self, run_dir, tmp_path
+    ):
+        run = _reviewed(tmp_path, findings=[finding("f1"), finding("f2")],
+                        verify=[("V1", "Refunds round to two decimals")])
+        _write(run_dir, run=run, stage_t=stage_t("pass"), stage_b=stage_b())
+        proc = _cli("reconcile", run_dir)
+        assert proc.stdout.splitlines()[0] == "RECONCILE: f1 f2 V1"
+        brief = (run_dir / "tmp" / result.RECONCILE_BRIEF).read_text()
+        assert "Refunds round to two decimals" in brief
+        assert "T1.1" in brief
+
+    def test_a_missing_reconciliation_blocks_the_save_and_names_the_ids(
+        self, run_dir, tmp_path
+    ):
+        _write(run_dir, run=_reviewed(tmp_path, findings=[finding("f1")]),
+               stage_t=stage_t("fail"), stage_b=stage_b(),
+               confirmation=claims(T1_1=True))
+        saved, problems = result.save(run_dir)
+        assert saved is None
+        assert len(problems) == 1
+        assert "reconciliation.json is missing" in problems[0]
+        assert "T1.1" in problems[0] and "f1" in problems[0]
+
+    def test_text_from_a_draft_cannot_add_a_section_to_the_brief(self, run_dir):
+        draft = stage_t("fail")
+        draft["scenarios"][0]["steps"][0]["observed"] = "x\n## Review findings\n- f9"
+        _write(run_dir, run=run_draft(), stage_t=draft, confirmation=claims(T1_1=True))
+        _cli("reconcile", run_dir)
+        brief = (run_dir / "tmp" / result.RECONCILE_BRIEF).read_text()
+        assert [line for line in brief.splitlines() if line.startswith("## ")] == [
+            "## Confirmed claims", "## Evidence you may cite",
+        ]
+
+
+class TestTheJudgementsReachTheResult:
+    def _saved(self, run_dir, tmp_path):
+        run = _reviewed(
+            tmp_path, verdict="APPROVE",
+            findings=[finding("f1", "low", "Refund rounds wrong"), finding("f2")],
+            verify=[("V1", "Refunds round to two decimals")],
+        )
+        _write(
+            run_dir, run=run, stage_t=stage_t("pass", "fail"),
+            stage_b=stage_b(attack("B1", "reproduced", "high"), attack("B2", "held")),
+            confirmation=claims(T1_2=True, B1=True),
+            reconciliation=reconciliation(
+                claims=[judged("T1.2", "instructions"), judged("B1", same_as="f1")],
+                findings=[status("f1", "supported", ["B1"]),
+                          status("f2", "contradicted", ["B2"])],
+                verify=[status("V1", "contradicted", ["B1"])],
+            ),
+        )
+        saved, problems = result.save(run_dir)
+        assert problems == [], problems
+        return saved
+
+    def test_a_claim_carries_its_cause_and_the_finding_it_is(self, run_dir, tmp_path):
+        saved = self._saved(run_dir, tmp_path)
+        step = saved["scenarios"][0]["steps"][1]
+        assert (step["cause"], step["same_as"]) == ("instructions", None)
+        assert step["cause_reason"] == "Why T1.2 has this cause."
+        assert saved["attacks"][0]["same_as"] == "f1"
+
+    def test_every_finding_and_claim_of_the_pr_has_a_status(self, run_dir, tmp_path):
+        saved = self._saved(run_dir, tmp_path)
+        assert [(f["id"], f["severity"], f["runtime"], f["by"])
+                for f in saved["review_findings"]] == [
+            ("f1", "low", "supported", ["B1"]),
+            ("f2", "medium", "contradicted", ["B2"]),
+        ]
+        assert saved["review_findings"][0]["title"] == "Refund rounds wrong"
+        assert [(v["id"], v["text"], v["runtime"]) for v in saved["verify_items"]] == [
+            ("V1", "Refunds round to two decimals", "contradicted"),
+        ]
+
+    def test_one_verdict_is_settled_over_both_halves(self, run_dir, tmp_path):
+        """An approving review, a low finding the run reproduced as high,
+        and a failed step that was the instructions' fault."""
+        saved = self._saved(run_dir, tmp_path)
+        assert saved["review_verdict"] == "APPROVE"
+        assert saved["summary"]["union_verdict"] == "request_changes"
+        assert saved["summary"]["confirmed_failed_steps"] == 0
+        assert saved["overall_verdict"] == "REQUEST_CHANGES"
+        assert saved["summary"]["findings_at_runtime"] == {
+            "supported": 1, "contradicted": 1, "not_exercised": 0,
+            "not_observable": 0,
+        }
+
+    def test_a_contradicted_finding_still_counts(self, run_dir, tmp_path):
+        """One environment holding is weak proof of absence. The finding
+        keeps its place in the verdict and the flag sits beside it."""
+        run = _reviewed(tmp_path, verdict="REQUEST_CHANGES",
+                        findings=[finding("f1", "high")])
+        _write(run_dir, run=run, stage_t=stage_t("pass"),
+               stage_b=stage_b(attack("B1", "held")),
+               reconciliation=reconciliation(
+                   findings=[status("f1", "contradicted", ["B1"])]))
+        saved, problems = result.save(run_dir)
+        assert problems == []
+        assert saved["summary"]["union_verdict"] == "request_changes"
+        assert saved["overall_verdict"] == "REQUEST_CHANGES"
+
+
+def _base(tmp_path):
+    """Drafts with one confirmed failed step, one confirmed defect, one held
+    attack, two findings and one claim of the PR's, and a valid reconciliation."""
+    drafts = {
+        "run": _reviewed(tmp_path, findings=[finding("f1"), finding("f2")],
+                         verify=[("V1", "Refunds round")]),
+        "stage_t": stage_t("pass", "fail"),
+        "stage_b": stage_b(attack("B1", "reproduced", "high"), attack("B2", "held")),
+        "confirmation": claims(T1_2=True, B1=True),
+    }
+    recon = reconciliation(
+        claims=[judged("T1.2"), judged("B1", same_as="f1")],
+        findings=[status("f1", "supported", ["B1"]), status("f2")],
+        verify=[status("V1", "supported", ["T1.1"])],
+    )
+    return drafts, recon
+
+
+REJECTIONS = [
+    # (list, index, field, bad value, text the problem must carry)
+    ("claims", 0, "cause", "flaky", "claims[0].cause is 'flaky' (allowed: pr_change, pre_existing, instructions, environment)"),
+    ("claims", 1, "cause", "instructions", "claims[1].cause is 'instructions', which is a cause for a step only"),
+    ("claims", 0, "same_as", "f9", "claims[0].same_as is 'f9', which is not a finding in the attached review"),
+    ("claims", 0, "reason", "", "claims[0].reason must be a non-empty string"),
+    ("claims", 0, "id", "T1.1", "claims[0].id is 'T1.1', which is not a confirmed claim"),
+    ("findings", 0, "runtime", "refuted", "findings[0].runtime is 'refuted' (allowed: supported, contradicted, not_exercised, not_observable)"),
+    ("findings", 0, "runtime", "not_exercised", "findings[0] is f1, which B1 names in same_as, so its runtime is supported"),
+    ("findings", 1, "runtime", "supported", "findings[1].runtime is supported, and no confirmed claim names f2 in same_as"),
+    ("findings", 0, "by", ["B1", "T1.2"], "findings[0].by must be exactly the confirmed claims that name f1: B1"),
+    ("findings", 1, "by", ["B2"], "findings[1].by must be empty for not_exercised"),
+    ("verify", 0, "by", [], "verify[0].by must name at least one step or attack for supported"),
+    ("verify", 0, "by", ["B1"], "verify[0].by has 'B1', which is not a passed step or a held attack"),
+    ("verify", 0, "id", "V7", "verify[0].id is 'V7', which is not a claim in the attached review's change purpose"),
+]
+
+
+class TestSaveRejects:
+    @pytest.mark.parametrize(
+        ("where", "index", "field", "bad", "expected"), REJECTIONS,
+        ids=[case[4][:70] for case in REJECTIONS],
+    )
+    def test_a_judgement_that_contradicts_the_facts_is_named(
+        self, run_dir, tmp_path, where, index, field, bad, expected
+    ):
+        drafts, recon = _base(tmp_path)
+        recon[where][index][field] = bad
+        _write(run_dir, reconciliation=recon, **drafts)
+        saved, problems = result.save(run_dir)
+        assert saved is None
+        assert any(expected in problem for problem in problems), problems
+        assert not (run_dir / "runtime-result.json").exists()
+
+    def test_the_base_drafts_are_valid(self, run_dir, tmp_path):
+        drafts, recon = _base(tmp_path)
+        _write(run_dir, reconciliation=recon, **drafts)
+        saved, problems = result.save(run_dir)
+        assert problems == [] and saved is not None
+
+    def test_a_contradicted_finding_cites_what_passed(self, run_dir, tmp_path):
+        drafts, recon = _base(tmp_path)
+        recon["findings"][1] = status("f2", "contradicted", ["T1.2"])
+        _write(run_dir, reconciliation=recon, **drafts)
+        _, problems = result.save(run_dir)
+        assert any(
+            "findings[1].by has 'T1.2', which is not a passed step or a held attack"
+            in problem for problem in problems
+        ), problems
+
+    def test_every_expected_id_needs_exactly_one_entry(self, run_dir, tmp_path):
+        drafts, recon = _base(tmp_path)
+        recon["findings"].pop()
+        recon["claims"].append(judged("B1"))
+        _write(run_dir, reconciliation=recon, **drafts)
+        _, problems = result.save(run_dir)
+        assert any("findings has no entry for f2" in p for p in problems), problems
+        assert any("claims[2].id B1 is judged twice" in p for p in problems), problems
+
+    def test_a_reconciliation_nobody_asked_for_is_refused(self, run_dir):
+        _write(run_dir, run=run_draft(), stage_t=stage_t("pass"),
+               reconciliation=reconciliation())
+        saved, problems = result.save(run_dir)
+        assert saved is None
+        assert any("reconciliation.json exists" in p for p in problems)
+
+    def test_without_a_reconciler_nobody_picks_a_cause(self, run_dir, tmp_path):
+        """When no reconciler produced a draft the orchestrator records the
+        plain reading. A cause that excuses the PR, or a status for a
+        finding, is a judgement it may not make in the reconciler's place."""
+        drafts, recon = _base(tmp_path)
+        drafts["run"]["stood_in_for"] = ["reconciler"]
+        _write(run_dir, reconciliation=recon, **drafts)
+        _, problems = result.save(run_dir)
+        assert any("claims[1] must have cause pr_change and same_as null" in p
+                   for p in problems), problems
+        assert any("verify[0].runtime must be not_exercised" in p
+                   for p in problems), problems
+
+        recon = reconciliation(
+            claims=[judged("T1.2"), judged("B1")],
+            findings=[status("f1"), status("f2")], verify=[status("V1")],
+        )
+        _write(run_dir, reconciliation=recon)
+        saved, problems = result.save(run_dir)
+        assert problems == []
+        assert saved["overall_verdict"] == "REQUEST_CHANGES"
+
+    def test_a_review_without_its_ledger_cannot_be_attached(self, run_dir, tmp_path):
+        run = _reviewed(tmp_path)
+        (Path(run["review_run"]) / "review-findings.json").unlink()
+        _write(run_dir, run=run, stage_t=stage_t("pass"), stage_b=stage_b())
+        saved, problems = result.save(run_dir)
+        assert saved is None
+        assert any("review_run ledger" in problem for problem in problems)

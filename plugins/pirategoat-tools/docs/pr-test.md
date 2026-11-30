@@ -14,6 +14,7 @@ Read this before changing `/pr-test`, `/pr-review-and-test`, the `verifying-prs-
           ├─ stage T        subagent → tmp/stage-t.json
           ├─ stage B        subagent → tmp/stage-b.json        (battle only)
           ├─ result.py claims → confirmer subagent → tmp/confirmation.json
+          ├─ result.py reconcile → reconciler subagent → tmp/reconciliation.json
           ├─ result.py save                            runtime-result.json
           │                                             runtime-report.md, rendered from it
           └─ the orchestrator writes review-comment.md  (only with a review)
@@ -30,7 +31,7 @@ Read this before changing `/pr-test`, `/pr-review-and-test`, the `verifying-prs-
 
 ## Who decides what
 
-Agents judge facts; a second agent confirms every fact that can raise the verdict; a script does the arithmetic.
+Agents judge facts; a second agent confirms every fact that can raise the verdict; a third says how the run and the review fit together; a script does the arithmetic.
 
 - **Stages claim.** Stage T says a step failed. Stage B says an attack reproduced, and how severe the defect is.
 - **The confirmer repeats.** One fresh subagent gets only what is needed to repeat each claim: the steps and the claimed observation, written by `result.py claims`. It never sees a hypothesis or a method. A claim that does not recur stays in the result with both observations and counts nowhere. This exists because the commonest cause of a false failure is the environment (a stale build, a cached response, leftover state), and one participant's word would otherwise reach the verdict unchecked.
@@ -46,15 +47,34 @@ When stage T or stage B returns no draft twice, or reports it had no browser, th
 
 **The orchestrator never stands in for the confirmer.** An earlier version let it, working "from the claims brief alone". But it wrote the briefs and may have performed a stage itself, so it would have confirmed claims it already believed, and a run could request changes on its own word. When no confirmer produces a draft, the orchestrator records every claim as null. The cost is real and accepted: on a host whose subagents cannot drive a browser, a failed browser step can never be confirmed, so it can never request changes there; it shows as an open question instead.
 
+## One result from two halves
+
+A review-and-test run first ended in two results side by side, and four things fell between them:
+
+- **The verdict was settled per half, and the review's ladder counts.** Five mediums request changes. Three from the review and two new ones from the run each said `COMMENT`.
+- **Runtime claims were replayed, never judged.** A confirmed failed step requested changes whether the PR, a wrong value in the instructions, the environment or an older bug caused it.
+- **Runtime evidence never met a finding.** Nobody said whether a held attack had tested the finding it was aimed at.
+- **Nothing said what was only read.** A PR whose instructions test a trivial path read "6 of 6 passed".
+
+The reconciler closes them. It is a fourth participant that drives nothing: it reads the diff, the drafts, the confirmation and, with a review attached, the ledger and the change purpose, and it writes judgements from fixed vocabularies, each keyed by an id. `result.py reconcile` lists the ids, as `claims` does for the confirmer, and `save` refuses a judgement that contradicts the facts: a finding is `supported` exactly when a confirmed claim names it, and a `contradicted` finding must cite a passed step or a held attack.
+
+**One verdict over the union.** The review's own ladder (`derive_review_state()`, so the advisory channel is honored) runs once over every ledger finding, at the stricter of its severity and that of a confirmed defect that is the same issue, plus every confirmed defect that is no finding. A finding the run showed stops being advisory.
+
+**Cause gates the verdict.** Only a failure the PR's change caused requests changes. A confirmed claim attributed to the instructions, the environment or an older bug asks for no change, and the run does not approve over it either: two testers saw it fail, and the cause is one participant's judgement that nothing re-checks. This floor was added after a side review of the first design, which had let an approval stand over such a failure.
+
+**Nothing the run shows lowers a finding.** A contradicted finding keeps its place and its severity and is flagged with the evidence. One environment behaving correctly is weak proof of absence.
+
+**Nobody picks a cause in the reconciler's place.** When no reconciler produces a draft, the orchestrator records the plain reading (every confirmed claim is the PR's, nothing was exercised) and `save` accepts nothing else from it.
+
 ## Who writes the reports
 
-Nobody reconciles the runtime results with the review the way the reconciliator settles reviewers' findings. Three hands do three smaller things:
+The reconciler judges; these three write what a person reads:
 
 - **`report.py` renders `runtime-report.md`** from `runtime-result.json`, in the same `save` call. The orchestrator used to author it, and nothing would have noticed a dropped step, a misquoted verdict line or a table broken by a PR author's text. Every value from a draft is folded onto one line, and a table cell has its pipes escaped.
 - **`save` also writes `tmp/runtime-sections.md`,** the part of the report a PR comment may carry: everything between the environment and the evidence, so it names no address and no file path. The orchestrator pastes it whole.
-- **The orchestrator writes `review-comment.md`,** the one file that needs judgement, by four rules: a reproduced finding is one item, matched by ledger id; two differing severities are both shown; a finding that held keeps its severity; a defect the run found on its own stays a separate item, with a note when it overlaps a finding.
+- **The orchestrator writes `review-comment.md`,** the one file that needs judgement, by four rules that follow the reconciler's judgements in the result: a reproduced finding is one item, matched by `same_as`; two differing severities are both shown; a contradicted finding keeps its place and its severity; a defect that is no finding is a separate item.
 
-Nothing checks the merged comment against the result, and overlap between a runtime defect and a review finding is noted, never resolved. Resolving it belongs to a pass that feeds runtime results into reconciliation, which is deliberately absent (below).
+Nothing checks the merged comment against the result.
 
 ## The working tree is never set aside
 
@@ -95,7 +115,7 @@ Runtime runs live in a sibling tree of `reviews/`, so nothing that walks review 
 ├── runtime-report.md        # rendered from the result by result.py save
 ├── review-comment.md        # merged PR comment draft; only with an attached review
 ├── evidence/                # screenshots, request logs, command output
-└── tmp/                     # the four drafts, claims.md, runtime-sections.md, pr-body.md, scratch
+└── tmp/                     # the five drafts, claims.md, reconcile.md, runtime-sections.md, pr-body.md, scratch
 ```
 
 `run_paths.py` allocates it (`allocate-pr-test`, newest ten kept) and owns the four root filenames in `PR_TEST_ARTIFACTS`. `result.py` owns the draft filenames in `DRAFT_FILES`. A run directory is created `0700`: it holds screenshots and request logs from signed-in sessions and, where the clone declares a snapshot, the environment's secrets. Review runs keep the umask's mode.
@@ -109,9 +129,10 @@ Runtime runs live in a sibling tree of `reviews/`, so nothing that walks review 
 
 ## Known limits
 
-- **The confirmer checks that a defect recurs, not that the PR caused it.** A defect the battle stage wrongly files as `reproduced` instead of `pre_existing` will confirm and raise the verdict. The repro steps sit beside the severity in the comment for the person who decides whether to post it.
+- **Cause is one participant's judgement.** The confirmer checks that a defect recurs; the reconciler says what caused it, and nothing re-checks that. A wrong `pr_change` requests changes on a defect the PR did not cause, and the repro steps sit beside it for the person who decides whether to post. A wrong excuse is bounded: it cannot approve.
+- **Coverage needs a review.** The claims the PR makes about itself come from the review's change purpose. A `/pr-test` run with no review gets a cause for every failure and no statement of what was only read.
 - **The 12-attack cap is prose.** Follow-up attacks are allowed on one that reproduced, so `result.py` cannot enforce a count.
 
 ## Tests
 
-`tests/pr_test/` holds five files: the verdict arithmetic, the save channel, the rendered report, the no-telemetry guard, and the skill contract, which ties the prose participants read (draft filenames, result vocabulary, the JSON examples' fields) to what `result.py` accepts. A rename on one side fails there instead of at the end of a long run.
+`tests/pr_test/` holds six files: the verdict arithmetic, the save channel, the reconciliation, the rendered report, the no-telemetry guard, and the skill contract, which ties the prose participants read (draft filenames, result vocabulary, the JSON examples' fields) to what `result.py` accepts. A rename on one side fails there instead of at the end of a long run.
