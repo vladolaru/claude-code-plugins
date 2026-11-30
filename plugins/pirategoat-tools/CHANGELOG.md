@@ -5,6 +5,12 @@ All notable changes to the pirategoat-tools plugin will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.124.3] - 2026-11-30
+
+### Fixed
+
+- `security-reviewer` no longer accepts `absint()`/`intval()` as the fix for an object ID read back from storage or a filter. Coercion makes the SQL safe but turns a malformed value into a different, valid ID, so the reviewer now asks for strict validation and for stored data with any invalid element to be rebuilt.
+
 ## [1.124.2] - 2026-11-29
 
 ### Fixed
