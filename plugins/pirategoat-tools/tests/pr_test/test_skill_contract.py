@@ -174,7 +174,7 @@ class TestDraftContract:
                        "VERDICT_LINE:", "CLAIMS: none", "CLAIMS: <ids>",
                        "BRIEF: <path>", "INVALID runtime result:",
                        "REPORT: <path>", "SECTIONS: <path>",
-                       "REPORT: not rendered", "RECONCILE: none",
+                       "REPORT: not rendered", "STALE: <path>", "RECONCILE: none",
                        "RECONCILE: <ids>"):
             assert marker in text, marker
 

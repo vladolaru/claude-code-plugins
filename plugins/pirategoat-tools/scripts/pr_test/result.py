@@ -1432,12 +1432,17 @@ def run_save(args):
         # Rendering and writing fail the same way for the reader: whatever
         # Markdown is left would describe an earlier result. Both files go,
         # including one the failed pair had already written.
+        print(f"REPORT: not rendered ({type(error).__name__}: {error})")
         for stale in (report_path, sections_path):
             try:
                 stale.unlink(missing_ok=True)
             except OSError:
                 pass
-        print(f"REPORT: not rendered ({type(error).__name__}: {error})")
+            # Said only when the file is still there: whatever stopped the
+            # write may stop the removal too, and an older file left beside
+            # the new result must not be taken for its report.
+            if stale.exists():
+                print(f"STALE: {stale}")
         return 0
     print(f"SECTIONS: {sections_path}")
     print(f"REPORT: {report_path}")

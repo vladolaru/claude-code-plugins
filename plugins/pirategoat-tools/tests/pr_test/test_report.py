@@ -285,9 +285,33 @@ class TestSaveWritesTheReport:
             capture_output=True, text=True,
         )
         assert proc.returncode == 0, proc.stderr
-        assert proc.stdout.splitlines()[-1].startswith("REPORT: not rendered (")
+        lines = proc.stdout.splitlines()
+        assert any(line.startswith("REPORT: not rendered (") for line in lines)
         assert (run_dir / "runtime-result.json").is_file()
         assert not sections.exists()
+        assert f"STALE: {sections}" not in lines
+
+    def test_a_stale_report_that_cannot_be_removed_is_named(self, run_dir):
+        """With the drafts' directory read-only the sections can be neither
+        written nor removed. Left unsaid, the older file would sit beside
+        the new result and be read as its report."""
+        for key, payload in (("run", run_draft()), ("stage_t", stage_t("pass"))):
+            (run_dir / "tmp" / result.DRAFT_FILES[key]).write_text(json.dumps(payload))
+        sections = run_dir / "tmp" / result.COMMENT_SECTIONS
+        sections.write_text("from an earlier save")
+        (run_dir / "tmp").chmod(0o500)
+        try:
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT), "save", "--run-dir", str(run_dir)],
+                capture_output=True, text=True,
+            )
+        finally:
+            (run_dir / "tmp").chmod(0o700)
+        lines = proc.stdout.splitlines()
+        assert proc.returncode == 0, proc.stderr
+        assert any(line.startswith("REPORT: not rendered (") for line in lines)
+        assert f"STALE: {sections}" in lines
+        assert not (run_dir / "runtime-report.md").exists()
 
     def test_a_rejected_save_writes_no_report(self, run_dir):
         (run_dir / "tmp" / "run.json").write_text(json.dumps(run_draft(status="done")))

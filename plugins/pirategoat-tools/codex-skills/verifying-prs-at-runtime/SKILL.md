@@ -283,7 +283,7 @@ python3 "$PLUGIN_ROOT/scripts/pr_test/result.py" save --run-dir "<RUN_DIR>"
 
 - `INVALID runtime result: <file>...` lines name the draft, the field and what is accepted. Fix `run.json` yourself; send any other file's lines to the participant that wrote it, then run `save` again.
 - `SAVED runtime-result.json`, `OVERALL_VERDICT:` and `VERDICT_LINE:` mean it is settled. The verdict is the script's: never restate it as anything else, and never compute one yourself.
-- `REPORT: <path>` is `runtime-report.md`, rendered from the result in the same call, and `SECTIONS: <path>` is the part of it a PR comment may carry. Never edit either: a change belongs in a draft, followed by `save` again. `REPORT: not rendered (...)` means the result stands and neither file exists. Skip step 11, since the merged comment is built from them, and in step 12 say that no report and no merged comment were written, quoting the line.
+- `REPORT: <path>` is `runtime-report.md`, rendered from the result in the same call, and `SECTIONS: <path>` is the part of it a PR comment may carry. Never edit either: a change belongs in a draft, followed by `save` again. `REPORT: not rendered (...)` means the result stands and neither file exists. Skip step 11, since the merged comment is built from them, and in step 12 say that no report and no merged comment were written, quoting the line. A `STALE: <path>` line after it names a Markdown file from an earlier save that could not be removed: it describes another result, so never read or paste it, and tell the user it is there.
 
 ### 11. Write the merged comment
 
