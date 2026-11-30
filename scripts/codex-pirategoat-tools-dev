@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+#
+# Launch Codex with the WORKTREE pirategoat-tools instead of the released
+# one, for this session only.
+#
+#   codex-pirategoat-tools-dev                 # interactive
+#   codex-pirategoat-tools-dev exec "..."      # headless; args pass through
+#
+# Codex cannot load a plugin from a folder. It loads a plugin only from its
+# own cache, `$CODEX_HOME/plugins/cache/<marketplace>/<plugin>/<version>/`,
+# and only when a config FILE names it: a `-c` override neither enables nor
+# disables a plugin. So this wrapper does the two things a session needs and
+# nothing a plain `codex` can see:
+#
+#   1. Copies the worktree's plugin into the cache under a marketplace name
+#      of its own (`<marketplace>-dev`), so it never touches a released
+#      install's files.
+#   2. Writes a config profile, `$CODEX_HOME/pirategoat-tools-dev.config.toml`,
+#      that enables that copy and disables the release, and starts Codex with
+#      `--profile pirategoat-tools-dev`.
+#
+# `config.toml` is never written. Without the profile no config names the
+# copy, so Codex does not count it as installed: a plain `codex` is always
+# the released version, or no pirategoat-tools at all. Dev is opt-in, never
+# sticky. What does stay on disk between runs is the copy and the profile
+# file; `--clean` removes both.
+#
+# `--no-daemon` is deliberate: without it the terminal UI can attach to a
+# shared background server that was started without the profile, and that
+# server would not know about the dev copy.
+#
+# --dangerously-bypass-approvals-and-sandbox is deliberate, as
+# --dangerously-skip-permissions is in the Claude wrapper: these sessions
+# exist to exercise the review pipeline end to end, which writes outside the
+# workspace, calls `gh` and starts subagents, and stopping on each of those
+# defeats that. It is scoped to this wrapper, so an ordinary `codex` keeps
+# its approvals and its sandbox. Note that in Codex the flag removes the
+# sandbox as well as the prompts. The yoloing-safe PreToolUse hook is the
+# remaining backstop, and only where that plugin is installed in Codex.
+
+set -euo pipefail
+
+PROFILE="pirategoat-tools-dev"
+PLUGIN="pirategoat-tools"
+
+# Resolve this script's real directory, following symlinks, so the wrapper
+# still finds the worktree when linked onto PATH from somewhere else.
+source_path="${BASH_SOURCE[0]}"
+while [ -L "$source_path" ]; do
+  link_dir="$(cd -P "$(dirname "$source_path")" && pwd)"
+  source_path="$(readlink "$source_path")"
+  case "$source_path" in
+    /*) ;;
+    *) source_path="$link_dir/$source_path" ;;
+  esac
+done
+REPO_ROOT="$(cd -P "$(dirname "$source_path")/.." && pwd)"
+
+PLUGIN_DIR="$REPO_ROOT/plugins/$PLUGIN"
+MARKETPLACE_JSON="$REPO_ROOT/.claude-plugin/marketplace.json"
+CODEX_MANIFEST="$PLUGIN_DIR/.codex-plugin/plugin.json"
+GENERATOR="$REPO_ROOT/scripts/generate_codex_compat.py"
+CODEX_HOME_DIR="${CODEX_HOME:-$HOME/.codex}"
+PROFILE_FILE="$CODEX_HOME_DIR/$PROFILE.config.toml"
+
+fail() {
+  echo "codex-pirategoat-tools-dev: $1" >&2
+  shift
+  for line in "$@"; do
+    echo "  $line" >&2
+  done
+  exit 1
+}
+
+# Fail loudly rather than silently launching the released plugin: a wrapper
+# that quietly does nothing is worse than one that refuses.
+[ -f "$PLUGIN_DIR/scripts/review/pipeline.py" ] ||
+  fail "not a pirategoat-tools worktree" "expected: $PLUGIN_DIR/scripts/review/pipeline.py"
+[ -f "$MARKETPLACE_JSON" ] || fail "missing $MARKETPLACE_JSON"
+[ -f "$CODEX_MANIFEST" ] || fail "missing $CODEX_MANIFEST"
+command -v rsync >/dev/null || fail "rsync is required to copy the plugin into Codex's cache"
+
+# The marketplace name and the version are derived, not hardcoded: the name
+# so a renamed marketplace cannot leave the profile disabling a release that
+# no longer exists, the version because Codex reads it from the manifest and
+# names the cache directory after it.
+read -r MARKETPLACE VERSION <<EOF
+$(python3 - "$MARKETPLACE_JSON" "$CODEX_MANIFEST" <<'PY'
+import json
+import sys
+
+marketplace = json.load(open(sys.argv[1], encoding="utf-8"))["name"]
+version = json.load(open(sys.argv[2], encoding="utf-8"))["version"]
+print(marketplace, version)
+PY
+)
+EOF
+[ -n "${MARKETPLACE:-}" ] && [ -n "${VERSION:-}" ] ||
+  fail "could not read the marketplace name and the plugin version" \
+    "from $MARKETPLACE_JSON" "and $CODEX_MANIFEST"
+DEV_MARKETPLACE="$MARKETPLACE-dev"
+RELEASE_ID="$PLUGIN@$MARKETPLACE"
+DEV_ID="$PLUGIN@$DEV_MARKETPLACE"
+CACHE_ROOT="$CODEX_HOME_DIR/plugins/cache/$DEV_MARKETPLACE"
+CACHE_PLUGIN="$CACHE_ROOT/$PLUGIN"
+
+if [ "${1:-}" = "--clean" ]; then
+  rm -rf "$CACHE_ROOT"
+  rm -f "$PROFILE_FILE"
+  echo "codex-pirategoat-tools-dev: removed $CACHE_ROOT" >&2
+  echo "  and $PROFILE_FILE" >&2
+  exit 0
+fi
+
+# Codex takes one profile, and this wrapper needs it.
+for arg in "$@"; do
+  case "$arg" in
+    --) break ;;
+    -p | --profile | --profile=*)
+      fail "this wrapper starts Codex with --profile $PROFILE, and Codex takes only one" \
+        "for this run, put what your profile sets into $CODEX_HOME_DIR/config.toml"
+      ;;
+  esac
+done
+
+command -v codex >/dev/null || fail "codex is not on PATH"
+[ -d "$CODEX_HOME_DIR" ] || fail "no Codex home at $CODEX_HOME_DIR" "run codex once, or set CODEX_HOME"
+
+# Codex loads the generated adapters, not the commands they are generated
+# from. A stale adapter would test yesterday's command under today's name.
+python3 "$GENERATOR" --check >/dev/null 2>&1 ||
+  fail "the generated Codex files are stale" "run: python3 $GENERATOR"
+
+# The copy is replaced, not merged: `--delete` drops files the worktree no
+# longer has, and a directory left from another version would give Codex two
+# versions to choose between.
+mkdir -p "$CACHE_PLUGIN/$VERSION"
+find "$CACHE_PLUGIN" -mindepth 1 -maxdepth 1 ! -name "$VERSION" -exec rm -rf {} +
+rsync -a --delete \
+  --exclude '__pycache__/' --exclude '.pytest_cache/' --exclude '.DS_Store' \
+  "$PLUGIN_DIR/" "$CACHE_PLUGIN/$VERSION/"
+
+# The copy is not a repository, so nothing in it can say which build it is.
+COMMIT="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+if [ -n "$(git -C "$REPO_ROOT" status --porcelain -- "plugins/$PLUGIN" 2>/dev/null)" ]; then
+  COMMIT="$COMMIT, with uncommitted changes"
+fi
+printf 'source: %s\ncommit: %s\ncopied: %s\n' \
+  "$PLUGIN_DIR" "$COMMIT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+  >"$CACHE_PLUGIN/$VERSION/.dev-source"
+
+cat >"$PROFILE_FILE" <<EOF
+# GENERATED by scripts/codex-pirategoat-tools-dev and rewritten on every run.
+# Codex reads this file only when started with --profile $PROFILE.
+
+[plugins."$DEV_ID"]
+enabled = true
+
+[plugins."$RELEASE_ID"]
+enabled = false
+EOF
+
+echo "codex-pirategoat-tools-dev → $PLUGIN_DIR ($VERSION at $COMMIT)" >&2
+echo "  copied to $CACHE_PLUGIN/$VERSION" >&2
+echo "  session only; $RELEASE_ID disabled for this process" >&2
+echo "  approvals and sandbox OFF (--dangerously-bypass-approvals-and-sandbox)" >&2
+
+exec codex \
+  --profile "$PROFILE" \
+  --no-daemon \
+  --dangerously-bypass-approvals-and-sandbox \
+  "$@"
