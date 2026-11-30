@@ -71,6 +71,7 @@ _RUN_SUBDIRS = (PIPELINE_SUBDIR, REVIEWERS_SUBDIR, SYNTHESIS_SUBDIR, SCRATCH_SUB
 PR_TESTS_SUBDIR = "pr-tests"
 EVIDENCE_SUBDIR = "evidence"
 _PR_TEST_RUN_SUBDIRS = (EVIDENCE_SUBDIR, SCRATCH_SUBDIR)
+PR_TEST_RUN_MODE = 0o700
 PR_TEST_ARTIFACTS = {
     # key -> filename at the runtime run's root. The ONLY place these
     # filenames exist; every consumer resolves through pr_test_artifact_path.
@@ -231,7 +232,12 @@ def _next_run_id(target: Path) -> str:
         timestamp = _next_timestamp(timestamp)
 
 
-def allocate_run_dir(target: Path, subdirs=None) -> Path:
+def allocate_run_dir(target: Path, subdirs=None, mode: int = 0o777) -> Path:
+    """A fresh run directory under `target`, created with `mode`.
+
+    The mode is given to `mkdir`, so a private directory is private from the
+    moment it exists; the default leaves it to the umask, as before.
+    """
     target = Path(target)
     subdirs = _RUN_SUBDIRS if subdirs is None else subdirs
     with _allocation_lock(target):
@@ -240,7 +246,7 @@ def allocate_run_dir(target: Path, subdirs=None) -> Path:
         while True:
             run_dir = runs / _next_run_id(target)
             try:
-                run_dir.mkdir()
+                run_dir.mkdir(mode=mode)
             except FileExistsError:
                 continue
             try:
@@ -254,9 +260,17 @@ def allocate_run_dir(target: Path, subdirs=None) -> Path:
 
 
 def allocate_pr_test_run_dir(repo_root: str, target: str) -> Path:
-    """A fresh runtime verification run: evidence/ and tmp/, newest ten kept."""
+    """A fresh runtime verification run: evidence/ and tmp/, newest ten kept.
+
+    Only its owner can enter it. A run holds screenshots and request logs
+    from signed-in sessions and, where the clone declares one, a snapshot of
+    the environment with its secrets, and `~/.pirategoat-tools` is readable
+    by other accounts on a shared machine. A review run holds neither and
+    keeps the umask's mode.
+    """
     return allocate_run_dir(
-        pr_test_target_dir(repo_root, target), _PR_TEST_RUN_SUBDIRS
+        pr_test_target_dir(repo_root, target), _PR_TEST_RUN_SUBDIRS,
+        mode=PR_TEST_RUN_MODE,
     )
 
 

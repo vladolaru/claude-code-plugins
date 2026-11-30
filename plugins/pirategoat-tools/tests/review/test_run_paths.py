@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -530,6 +531,19 @@ class TestPrTestTree:
         assert run.parent == run_paths.pr_test_target_dir("/r", "7") / "runs"
         assert run_paths.RUN_ID_RE.match(run.name)
         assert sorted(p.name for p in run.iterdir()) == ["evidence", "tmp"]
+
+    def test_only_the_owner_can_enter_a_runtime_run(self, home):
+        """It holds signed-in screenshots and, where the clone declares one,
+        a snapshot with the environment's secrets. A review run holds
+        neither and keeps the mode the umask gives it."""
+        old_umask = os.umask(0o022)
+        try:
+            run = run_paths.allocate_pr_test_run_dir("/r", "7")
+            review = run_paths.allocate_run_dir(run_paths.target_dir("pr", "/r", "7"))
+        finally:
+            os.umask(old_umask)
+        assert stat.S_IMODE(run.stat().st_mode) == 0o700
+        assert stat.S_IMODE(review.stat().st_mode) == 0o755
 
     def test_retention_keeps_the_newest_ten(self, home):
         runs = [
