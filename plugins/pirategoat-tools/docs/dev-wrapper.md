@@ -2,6 +2,8 @@
 
 Read this before exercising plugin changes end to end, and before trusting a review that a dev session produced.
 
+There is one wrapper per host. They reach the same end by different means, because Codex cannot load a plugin from a folder; [Codex](#codex) below covers its wrapper. The rest of this page up to that section is about Claude Code.
+
 Start Claude Code through the wrapper at the repository root:
 
 ```bash
@@ -45,3 +47,41 @@ python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["plugin_commit"]
 - The mount is the live working tree, uncommitted edits included. Check `git status` before starting a session you intend to trust.
 - Edits made during a session do not affect the already-loaded plugin; restart the wrapper.
 - The PreToolUse hook records `$CLAUDE_PLUGIN_ROOT` in `~/.pirategoat-tools/sessions/<session id>/plugin-root` before every Bash call, which under the wrapper is the checkout; a release session open at the same time writes its own file, so the two never mix.
+
+## Codex
+
+```bash
+scripts/codex-pirategoat-tools-dev                       # interactive
+scripts/codex-pirategoat-tools-dev exec "review this branch"   # headless; args pass through
+scripts/codex-pirategoat-tools-dev --clean               # remove what the wrapper left in the Codex home
+```
+
+### What the Codex wrapper does
+
+Codex loads a plugin only from its own cache, `$CODEX_HOME/plugins/cache/<marketplace>/<plugin>/<version>/`, and only when a config file names it. A `-c` override neither enables nor disables a plugin; a config profile does both. So the wrapper:
+
+1. Copies the working tree's `plugins/pirategoat-tools/` into the cache under its own marketplace name, `<marketplace>-dev`, replacing whatever an earlier run left there. A released install lives under `<marketplace>` and is not touched.
+2. Writes `$CODEX_HOME/pirategoat-tools-dev.config.toml`, a profile that enables the copy and disables the release.
+3. Starts `codex --profile pirategoat-tools-dev --no-daemon` with your arguments after it.
+
+`config.toml` is never written. Without the profile no config names the copy, so Codex does not count it as installed, and a plain `codex` is the released version or no pirategoat-tools at all. The profile sits on top of your `config.toml`, so the session keeps your model, MCP servers, hooks and instructions.
+
+`--no-daemon` is part of the mechanism: without it the terminal UI can attach to a shared background server that was started without the profile.
+
+The wrapper refuses to start when the generated Codex files are stale, because Codex loads the adapters under `codex-skills/` and not the commands they are generated from. Run `python3 scripts/generate_codex_compat.py` and start it again.
+
+### How it differs from the Claude wrapper
+
+- **It writes to disk.** The copy and the profile file stay in the Codex home between runs. Both are inert without `--profile`, and `--clean` removes them.
+- **It is a copy, not a mount.** Edits reach Codex at the next start of the wrapper, as on Claude Code, but through a fresh copy each time.
+- **It leaves approvals and the sandbox alone.** Codex's `--dangerously-bypass-approvals-and-sandbox` removes the sandbox as well as the prompts, so the wrapper does not pass it. Add the flags you want; every argument passes through.
+- **It uses Codex's one profile slot.** Starting it with your own `--profile` is refused. For that run, put what your profile sets into `config.toml`.
+- **`plugin_commit` is `null`.** The copy is not a repository, so `_detect_plugin_commit()` has nothing to ask. The wrapper prints the commit it copied and writes it to `.dev-source` at the root of the copy, with a note when the working tree had uncommitted changes.
+
+### Checking what a session loaded
+
+Type `$` in the session and then `pirategoat`: the picker lists the plugin's skills, each with the arguments it takes at the start of its line. To see which build they come from:
+
+```bash
+cat "${CODEX_HOME:-$HOME/.codex}"/plugins/cache/*-dev/pirategoat-tools/*/.dev-source
+```

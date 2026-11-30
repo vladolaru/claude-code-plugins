@@ -12,6 +12,7 @@ tests/
 ├── conftest.py                       # Shared fixtures + sys.path setup (SCRIPTS_DIR on path)
 ├── test_annotation_evaluation.py     # Deferred-annotation (PEP 649) drift guard for every scripts/ module
 ├── test_codex_marketplace.py         # Generated Codex marketplace/plugin.json compatibility tests
+├── test_codex_dev_wrapper.py         # scripts/codex-pirategoat-tools-dev against a temporary Codex home
 ├── test_containment_contract.py      # scripts/containment.py repo-boundary contract tests
 ├── test_instruction_budget.py        # Byte budgets for every AGENTS.md and the CLAUDE.md shims (Codex 32 KiB chain)
 ├── test_git_paths.py                 # Shared Git C-quoted path grammar tests
@@ -754,6 +755,7 @@ The full plugin suite runs in about a minute (`pytest plugins/pirategoat-tools/t
 | `.claude-plugin/marketplace.json` | `pytest plugins/pirategoat-tools/tests/commands/test_commands.py -v` (validates command registration, agent cross-refs) |
 | Any marketplace entry, command, or dual-host adapter | `pytest plugins/pirategoat-tools/tests/test_codex_marketplace.py -v` |
 | `scripts/generate_codex_compat.py` | `pytest plugins/pirategoat-tools/tests/test_codex_marketplace.py -v` |
+| `scripts/codex-pirategoat-tools-dev` | `pytest plugins/pirategoat-tools/tests/test_codex_dev_wrapper.py -v` |
 
 ## Design Principles
 

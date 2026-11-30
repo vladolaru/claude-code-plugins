@@ -1,0 +1,159 @@
+"""`scripts/codex-pirategoat-tools-dev`: the working tree in Codex, one session.
+
+Codex loads a plugin only from its cache and only when a config file names
+it, so the wrapper writes into the Codex home. These tests hold what makes
+that safe: it writes a copy and a profile, never `config.toml`, and a session
+started without the profile is told nothing about the copy.
+
+Every test runs the real script against a temporary Codex home, with a
+stand-in `codex` on PATH that records how it was called.
+"""
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+WRAPPER = REPO_ROOT / "scripts" / "codex-pirategoat-tools-dev"
+MARKETPLACE = json.loads(
+    (REPO_ROOT / ".claude-plugin" / "marketplace.json").read_text()
+)["name"]
+VERSION = json.loads(
+    (REPO_ROOT / "plugins" / "pirategoat-tools" / ".codex-plugin" / "plugin.json").read_text()
+)["version"]
+PROFILE = "pirategoat-tools-dev"
+USER_CONFIG = 'model = "the-users-own"\n'
+
+
+@pytest.fixture
+def codex_home(tmp_path):
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    (home / "config.toml").write_text(USER_CONFIG)
+    return home
+
+
+@pytest.fixture
+def run_wrapper(tmp_path, codex_home):
+    """Run the wrapper with a stand-in `codex` that writes its argv to a file."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    argv_file = tmp_path / "codex-argv.json"
+    fake = bin_dir / "codex"
+    fake.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        f"json.dump(sys.argv[1:], open({str(argv_file)!r}, 'w'))\n"
+    )
+    fake.chmod(0o755)
+
+    def run(*args):
+        result = subprocess.run(
+            [str(WRAPPER), *args],
+            cwd=tmp_path,
+            env={
+                **os.environ,
+                "CODEX_HOME": str(codex_home),
+                "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            },
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        argv = json.loads(argv_file.read_text()) if argv_file.exists() else None
+        return result, argv
+
+    return run
+
+
+def _copy(codex_home):
+    return (
+        codex_home / "plugins" / "cache" / f"{MARKETPLACE}-dev" / "pirategoat-tools"
+    )
+
+
+def test_starts_codex_with_the_profile_and_passes_arguments_through(run_wrapper):
+    result, argv = run_wrapper("exec", "review this branch")
+    assert result.returncode == 0, result.stderr
+    assert argv == ["--profile", PROFILE, "--no-daemon", "exec", "review this branch"]
+
+
+def test_the_profile_enables_the_copy_and_disables_the_release(run_wrapper, codex_home):
+    run_wrapper()
+    profile = (codex_home / f"{PROFILE}.config.toml").read_text()
+    assert (
+        f'[plugins."pirategoat-tools@{MARKETPLACE}-dev"]\nenabled = true' in profile
+    )
+    assert f'[plugins."pirategoat-tools@{MARKETPLACE}"]\nenabled = false' in profile
+
+
+def test_the_users_config_is_never_written(run_wrapper, codex_home):
+    """A plain `codex` reads only config.toml. While that file does not name
+    the copy, Codex does not count the copy as installed."""
+    run_wrapper()
+    assert (codex_home / "config.toml").read_text() == USER_CONFIG
+
+
+def test_the_copy_is_the_working_tree_under_the_manifests_version(run_wrapper, codex_home):
+    run_wrapper()
+    copy = _copy(codex_home) / VERSION
+    assert (copy / ".codex-plugin" / "plugin.json").is_file()
+    assert (copy / "codex-skills" / "pr-review" / "SKILL.md").read_text() == (
+        REPO_ROOT / "plugins" / "pirategoat-tools" / "codex-skills" / "pr-review" / "SKILL.md"
+    ).read_text()
+    assert not list(copy.rglob("__pycache__"))
+    assert f"source: {REPO_ROOT / 'plugins' / 'pirategoat-tools'}" in (
+        copy / ".dev-source"
+    ).read_text()
+
+
+def test_a_copy_left_by_another_version_or_run_is_replaced(run_wrapper, codex_home):
+    """Two version directories would give Codex two versions to choose from,
+    and a file the working tree no longer has would still be loaded."""
+    older = _copy(codex_home) / "0.0.1"
+    older.mkdir(parents=True)
+    (older / "left-over.txt").write_text("x")
+    removed = _copy(codex_home) / VERSION / "commands" / "removed-command.md"
+    removed.parent.mkdir(parents=True)
+    removed.write_text("x")
+
+    run_wrapper()
+
+    assert [path.name for path in _copy(codex_home).iterdir()] == [VERSION]
+    assert not removed.exists()
+
+
+def test_a_second_profile_is_refused_before_anything_is_written(run_wrapper, codex_home):
+    result, argv = run_wrapper("--profile", "mine")
+    assert result.returncode == 1
+    assert "takes only one" in result.stderr
+    assert argv is None
+    assert not (codex_home / f"{PROFILE}.config.toml").exists()
+    assert not (codex_home / "plugins").exists()
+
+
+def test_clean_removes_the_copy_and_the_profile_and_nothing_else(run_wrapper, codex_home):
+    released = codex_home / "plugins" / "cache" / MARKETPLACE / "pirategoat-tools" / "1.0.0"
+    released.mkdir(parents=True)
+    (released / "keep.txt").write_text("x")
+    run_wrapper()
+
+    result, _ = run_wrapper("--clean")
+
+    assert result.returncode == 0, result.stderr
+    assert not (codex_home / "plugins" / "cache" / f"{MARKETPLACE}-dev").exists()
+    assert not (codex_home / f"{PROFILE}.config.toml").exists()
+    assert (released / "keep.txt").is_file()
+    assert (codex_home / "config.toml").read_text() == USER_CONFIG
+
+
+def test_a_missing_codex_home_is_refused(run_wrapper, codex_home):
+    (codex_home / "config.toml").unlink()
+    codex_home.rmdir()
+    result, argv = run_wrapper()
+    assert result.returncode == 1
+    assert "no Codex home" in result.stderr
+    assert argv is None
