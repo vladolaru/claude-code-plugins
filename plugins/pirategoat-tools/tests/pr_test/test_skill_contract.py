@@ -330,7 +330,9 @@ class TestProcedureCallsTheScripts:
     def test_the_merge_has_a_rule_for_each_way_the_two_halves_can_meet(self):
         merged = _between(SKILL.read_text(), "### 10. ", "### 11. ")
         for label in ("**A finding the run reproduced**",
-                      "**A finding that was attacked and held**"):
+                      "**The two severities differ:**",
+                      "**A finding that was attacked and held**",
+                      "**A defect the run found on its own**"):
             assert label in merged, label
         assert "review-findings.json" in merged
 

@@ -52,9 +52,9 @@ Nobody reconciles the runtime results with the review the way the reconciliator 
 
 - **`report.py` renders `runtime-report.md`** from `runtime-result.json`, in the same `save` call. The orchestrator used to author it, and nothing would have noticed a dropped step, a misquoted verdict line or a table broken by a PR author's text. Every value from a draft is folded onto one line, and a table cell has its pipes escaped.
 - **`save` also writes `tmp/runtime-sections.md`,** the part of the report a PR comment may carry: everything between the environment and the evidence, so it names no address and no file path. The orchestrator pastes it whole.
-- **The orchestrator writes `review-comment.md`,** the one file that needs judgement, by two rules: a reproduced finding is one item, matched by ledger id, and a finding that held keeps its severity.
+- **The orchestrator writes `review-comment.md`,** the one file that needs judgement, by four rules: a reproduced finding is one item, matched by ledger id; two differing severities are both shown; a finding that held keeps its severity; a defect the run found on its own stays a separate item, with a note when it overlaps a finding.
 
-Nothing checks the merged comment against the result.
+Nothing checks the merged comment against the result, and overlap between a runtime defect and a review finding is noted, never resolved. Resolving it belongs to a pass that feeds runtime results into reconciliation, which is deliberately absent (below).
 
 ## The working tree is never set aside
 

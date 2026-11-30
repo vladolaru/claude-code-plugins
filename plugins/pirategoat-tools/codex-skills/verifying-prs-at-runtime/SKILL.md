@@ -255,8 +255,10 @@ With a review attached, write `<RUN_DIR>/review-comment.md`, once, then verify i
 - Open with the `verdict_line`, verbatim.
 - Keep the review report's structure and its findings as published.
 - **A finding the run reproduced** is one item with the repro steps attached to it. Match by ledger id: an attack whose `source` is `f3` belongs to finding `f3` in `review-findings.json`. Never match by title.
+- **The two severities differ:** show both and change neither ("the review rated this medium; reproduced at runtime as high"). The verdict already took the stricter one.
 - **A finding that was attacked and held** gains "not reproduced at runtime" and keeps its severity. Failing to reproduce is not a refutation: never drop or downgrade it.
-- After the review's findings, paste the file `SECTIONS:` named, whole and unchanged. It holds the tables and lists of the run and names no local path.
+- **A defect the run found on its own** (an attack whose `source` is not a finding id) stays a separate item under "Also found at runtime", after the review's findings. When it describes the same problem as a finding, say which finding in one line, and still keep both: only an id makes two items one.
+- After those, paste the file `SECTIONS:` named, whole and unchanged. It holds the tables and lists of the run and names no local path.
 - Elsewhere in the comment, describe evidence in words with the observed values. Local file paths stay out of it.
 
 ### 11. Finish
