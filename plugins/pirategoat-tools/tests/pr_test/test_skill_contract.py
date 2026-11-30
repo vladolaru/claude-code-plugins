@@ -168,7 +168,9 @@ class TestDraftContract:
         text = SKILL.read_text()
         for marker in ("SAVED runtime-result.json", "OVERALL_VERDICT:",
                        "VERDICT_LINE:", "CLAIMS: none", "CLAIMS: <ids>",
-                       "BRIEF: <path>", "INVALID runtime result:"):
+                       "BRIEF: <path>", "INVALID runtime result:",
+                       "REPORT: <path>", "SECTIONS: <path>",
+                       "REPORT: not rendered"):
             assert marker in text, marker
 
 
@@ -315,6 +317,22 @@ class TestProcedureCallsTheScripts:
         assert "run_paths.py\" allocate-pr-test" in text
         assert "pr_test/result.py\" claims --run-dir" in text
         assert "pr_test/result.py\" save --run-dir" in text
+
+    def test_the_orchestrator_is_given_no_report_to_write(self):
+        """`save` renders `runtime-report.md`. A step telling the
+        orchestrator to write it would put a hand-written copy over the
+        rendered one."""
+        text = SKILL.read_text()
+        merged = _between(text, "### 10. ", "### 11. ")
+        assert "review-comment.md" in merged
+        assert "**`<RUN_DIR>/runtime-report.md`**, always" not in text
+
+    def test_the_merge_has_a_rule_for_each_way_the_two_halves_can_meet(self):
+        merged = _between(SKILL.read_text(), "### 10. ", "### 11. ")
+        for label in ("**A finding the run reproduced**",
+                      "**A finding that was attacked and held**"):
+            assert label in merged, label
+        assert "review-findings.json" in merged
 
     def test_stage_b_is_tied_to_the_field_that_says_it_ran(self):
         (heading,) = [

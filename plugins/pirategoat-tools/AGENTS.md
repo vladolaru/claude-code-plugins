@@ -60,7 +60,7 @@ This file holds the rules and the map. A fact about one module lives in that mod
 | `scripts/review/user_settings.py` | Requester-side machine-local settings (`~/.config/pirategoat/config.json`). |
 | `scripts/review/dependency_refresh.py` | Validating save channel for the opt-in dependency refresh report. |
 | `scripts/review/workspace_setup.py` | Worktree preparation for a review. |
-| `scripts/pr_test/result.py` | The one write path of a `/pr-test` run's `runtime-result.json`, and its verdict arithmetic. |
+| `scripts/pr_test/result.py`, `report.py` | The one write path of a `/pr-test` run's `runtime-result.json` with its verdict arithmetic, and the report rendered from it. |
 | `scripts/containment.py` | The single repo-boundary decision; no inline containment checks anywhere else. |
 | `scripts/git_paths.py` | Git C-quoted path grammar and `FULL_SHA_RE`. |
 | `scripts/hosts/` | Upstream-host discovery: `host_context.py` CLI, `chain.py` resolver chain, `resolvers/`, `scan_roots.py`, `repo_config.py`, `identity.py`, `headers.py` (leaf), `cache/` ecosystem source cache. |

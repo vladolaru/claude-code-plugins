@@ -26,14 +26,14 @@ Shell variables do not survive between commands here. Where a command below prin
 ## Four rules for the whole run
 
 1. **Only a proven environment.** Nothing runs until step 5 has proven one local environment that serves this clone at the tested commit. Read `$SKILL_DIR/references/environment-rules.md` now; it binds you as well as the participants.
-2. **You never write the result.** `runtime-result.json` is written only by `result.py save`, from drafts. You write one draft, `run.json`. A participant's draft is that participant's: when `save` rejects it, send the error lines back to the participant that wrote it.
+2. **You never write the result or its report.** `runtime-result.json` and `runtime-report.md` are written only by `result.py save`, from drafts. You write one draft, `run.json`. A participant's draft is that participant's: when `save` rejects it, send the error lines back to the participant that wrote it.
 3. **Participants never read this file.** Hand each one the paths its brief names and nothing else. The confirmer in particular must not see why a claim was made.
 4. **Nothing is posted.** The run ends with files. Posting a comment to the PR is a separate request from the user.
 
 ## When a participant cannot do its work
 
 - **It returns without its draft:** dispatch it once more with the same brief.
-- **Stage T or stage B still has no draft, or reports that it had no browser for steps that need one:** perform its brief yourself. Read the files the brief names, do the work, and write its draft as it would have. The report says which stage you stood in for.
+- **Stage T or stage B still has no draft, or reports that it had no browser for steps that need one:** perform its brief yourself. Read the files the brief names, do the work, and write its draft as it would have. Add the stage to `stood_in_for` in `run.json`, so the report says so.
 - **The confirmer is never you.** A confirmation counts because whoever makes it has not seen the run. You wrote the briefs and may have stood in for a stage, so your repeating a claim confirms nothing. If the confirmer still has no draft after the second dispatch, write `tmp/confirmation.json` yourself with every claim's `confirmed` set to `null` and its `observed` saying why no independent tester could repeat it. That records that the pass did not happen; it does not perform it. `save` counts those claims as not repeated: they request no change, and the run does not approve over them.
 
 ## Procedure
@@ -149,6 +149,7 @@ Then write `<RUN_DIR>/tmp/run.json`, your one draft. The commands in steps 8 and
   "review_run": "<the attached review run's path, or null>",
   "battle": "<true when battle was asked, otherwise false>",
   "battle_skipped": "<why the battle stage could not run, when it was asked and could not; otherwise null>",
+  "stood_in_for": ["<stage_t or stage_b, for each stage you performed yourself; usually empty>"],
   "environment": {
     "address": "<the environment's address>",
     "sources": ["<where each fact came from>"],
@@ -239,30 +240,20 @@ python3 "$PLUGIN_ROOT/scripts/pr_test/result.py" save --run-dir "<RUN_DIR>"
 
 - `INVALID runtime result: <file>...` lines name the draft, the field and what is accepted. Fix `run.json` yourself; send any other file's lines to the participant that wrote it, then run `save` again.
 - `SAVED runtime-result.json`, `OVERALL_VERDICT:` and `VERDICT_LINE:` mean it is settled. The verdict is the script's: never restate it as anything else, and never compute one yourself.
+- `REPORT: <path>` is `runtime-report.md`, rendered from the result in the same call, and `SECTIONS: <path>` is the part of it a PR comment may carry. Never edit either: a change belongs in a draft, followed by `save` again. `REPORT: not rendered (...)` means the result stands and there is no report; say so in step 11 and quote the line.
 
-### 10. Write the reports
+### 10. Write the merged comment
 
-Read `<RUN_DIR>/runtime-result.json` and write from it. Write each file once, then verify it exists.
+`save` has already written `<RUN_DIR>/runtime-report.md`. Read it; you write nothing in it.
 
-**`<RUN_DIR>/runtime-report.md`**, always:
-
-1. The `verdict_line`, verbatim.
-2. The environment in two lines: its address and how it was identified, then the build proof.
-3. One table per scenario: step, expected, observed, result.
-4. Instruction defects.
-5. With a battle stage: the attack table (id, target, source, result, severity), then the repro steps of each confirmed defect, then the attacks that were cut. When `battle_skipped` is set, say that the stage was asked for and did not run, and why.
-6. Claims that did not recur (`confirmed` is false), each with both observations. Then, apart from them, claims nobody could repeat (`confirmed` is null), each with the reason: these are open questions, not cleared ones.
-7. What was left changed.
-8. What was not run, and why, including any participant you stood in for.
-
-**`<RUN_DIR>/review-comment.md`**, only with a review attached. It is a new file; `review-report.md` in the review run is never edited.
+With a review attached, write `<RUN_DIR>/review-comment.md`, once, then verify it exists. With no review there is no merged comment. It is a new file; `review-report.md` in the review run is never edited.
 
 - Open with the `verdict_line`, verbatim.
 - Keep the review report's structure and its findings as published.
-- A review finding the run reproduced is one item with the repro steps attached to it. Match by ledger id: an attack whose `source` is `f3` belongs to finding `f3` in `review-findings.json`. Never match by title.
-- A review finding that was attacked and held gains "not reproduced at runtime" and keeps its severity. Failing to reproduce is not a refutation: never drop or downgrade it.
-- After the review's findings, add the runtime report's sections 3 to 8.
-- Describe evidence in words with the observed values. Local file paths stay out of the comment.
+- **A finding the run reproduced** is one item with the repro steps attached to it. Match by ledger id: an attack whose `source` is `f3` belongs to finding `f3` in `review-findings.json`. Never match by title.
+- **A finding that was attacked and held** gains "not reproduced at runtime" and keeps its severity. Failing to reproduce is not a refutation: never drop or downgrade it.
+- After the review's findings, paste the file `SECTIONS:` named, whole and unchanged. It holds the tables and lists of the run and names no local path.
+- Elsewhere in the comment, describe evidence in words with the observed values. Local file paths stay out of it.
 
 ### 11. Finish
 

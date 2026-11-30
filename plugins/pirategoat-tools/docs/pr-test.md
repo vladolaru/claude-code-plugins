@@ -15,7 +15,8 @@ Read this before changing `/pr-test`, `/pr-review-and-test`, the `verifying-prs-
           ├─ stage B        subagent → tmp/stage-b.json        (battle only)
           ├─ result.py claims → confirmer subagent → tmp/confirmation.json
           ├─ result.py save                            runtime-result.json
-          └─ the orchestrator writes runtime-report.md and review-comment.md
+          │                                             runtime-report.md, rendered from it
+          └─ the orchestrator writes review-comment.md  (only with a review)
 ```
 
 ## Why it runs after the review pipeline and not inside it
@@ -44,6 +45,16 @@ The verdict line both reports open with says what ran as well as what went wrong
 When stage T or stage B returns no draft twice, or reports it had no browser, the orchestrator performs that stage's brief itself, and the report says so.
 
 **The orchestrator never stands in for the confirmer.** An earlier version let it, working "from the claims brief alone". But it wrote the briefs and may have performed a stage itself, so it would have confirmed claims it already believed, and a run could request changes on its own word. When no confirmer produces a draft, the orchestrator records every claim as null. The cost is real and accepted: on a host whose subagents cannot drive a browser, a failed browser step can never be confirmed, so it can never request changes there; it shows as an open question instead.
+
+## Who writes the reports
+
+Nobody reconciles the runtime results with the review the way the reconciliator settles reviewers' findings. Three hands do three smaller things:
+
+- **`report.py` renders `runtime-report.md`** from `runtime-result.json`, in the same `save` call. The orchestrator used to author it, and nothing would have noticed a dropped step, a misquoted verdict line or a table broken by a PR author's text. Every value from a draft is folded onto one line, and a table cell has its pipes escaped.
+- **`save` also writes `tmp/runtime-sections.md`,** the part of the report a PR comment may carry: everything between the environment and the evidence, so it names no address and no file path. The orchestrator pastes it whole.
+- **The orchestrator writes `review-comment.md`,** the one file that needs judgement, by two rules: a reproduced finding is one item, matched by ledger id, and a finding that held keeps its severity.
+
+Nothing checks the merged comment against the result.
 
 ## The working tree is never set aside
 
@@ -81,10 +92,10 @@ Runtime runs live in a sibling tree of `reviews/`, so nothing that walks review 
 ~/.pirategoat-tools/pr-tests/<safe-repo>/<safe-target>/runs/<run-id>/
 ├── environment-brief.md     # preflight's proven facts, handed to every participant
 ├── runtime-result.json      # schema 1; written only by result.py save
-├── runtime-report.md        # authored by the orchestrator from the result
+├── runtime-report.md        # rendered from the result by result.py save
 ├── review-comment.md        # merged PR comment draft; only with an attached review
 ├── evidence/                # screenshots, request logs, command output
-└── tmp/                     # the four drafts, claims.md, pr-body.md, scratch
+└── tmp/                     # the four drafts, claims.md, runtime-sections.md, pr-body.md, scratch
 ```
 
 `run_paths.py` allocates it (`allocate-pr-test`, newest ten kept) and owns the four root filenames in `PR_TEST_ARTIFACTS`. `result.py` owns the draft filenames in `DRAFT_FILES`. A run directory is created `0700`: it holds screenshots and request logs from signed-in sessions and, where the clone declares a snapshot, the environment's secrets. Review runs keep the umask's mode.
@@ -103,4 +114,4 @@ Runtime runs live in a sibling tree of `reviews/`, so nothing that walks review 
 
 ## Tests
 
-`tests/pr_test/` holds four files: the verdict arithmetic, the save channel, the no-telemetry guard, and the skill contract, which ties the prose participants read (draft filenames, result vocabulary, the JSON examples' fields) to what `result.py` accepts. A rename on one side fails there instead of at the end of a long run.
+`tests/pr_test/` holds five files: the verdict arithmetic, the save channel, the rendered report, the no-telemetry guard, and the skill contract, which ties the prose participants read (draft filenames, result vocabulary, the JSON examples' fields) to what `result.py` accepts. A rename on one side fails there instead of at the end of a long run.

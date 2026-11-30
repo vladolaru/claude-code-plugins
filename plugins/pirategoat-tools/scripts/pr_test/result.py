@@ -50,6 +50,8 @@ _SCRIPTS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
+from pr_test import report  # noqa: E402
+from pr_test.report import one_line as _one_line  # noqa: E402
 from review.atomic_io import (  # noqa: E402
     atomic_write_json,
     atomic_write_text,
@@ -85,10 +87,13 @@ DRAFT_FILES = {
     "confirmation": "confirmation.json",
 }
 CLAIMS_BRIEF = "claims.md"
+# The part of the report a PR comment may carry, written beside the drafts
+# for the orchestrator to copy whole into the merged comment.
+COMMENT_SECTIONS = "runtime-sections.md"
 
 _RUN_FIELDS = (
     "status", "blocked_reason", "pr", "review_run", "battle", "battle_skipped",
-    "environment",
+    "stood_in_for", "environment",
 )
 _PR_FIELDS = ("number", "head_sha")
 _ENVIRONMENT_FIELDS = ("address", "sources", "serves_clone_proof", "build_proof")
@@ -172,16 +177,6 @@ def overall_verdict(review_verdict, summary):
 
 def _plural(count, noun):
     return f"{count} {noun}" if count == 1 else f"{count} {noun}s"
-
-
-def _one_line(text):
-    """Text from a draft, on one line.
-
-    Drafts carry words written by PR authors and by participants. Folded
-    onto a line, they cannot start a heading or a new section in a brief,
-    and a reason cannot break the verdict line in two.
-    """
-    return " ".join(str(text).split())
 
 
 def _steps_clause(summary):
@@ -350,6 +345,17 @@ def _validate_run(run, problems):
                 f"{where}.battle_skipped is only for a run asked for a battle "
                 "stage that could not run; use null"
             )
+    stood_in = run.get("stood_in_for")
+    if (
+        not isinstance(stood_in, list)
+        or len(set(map(str, stood_in))) != len(stood_in)
+        or any(stage not in report.STAGE_LABELS for stage in stood_in)
+    ):
+        problems.append(
+            f"{where}.stood_in_for must list each stage you performed yourself, "
+            f"once (allowed: {', '.join(report.STAGE_LABELS)}; [] for none). "
+            "Nobody stands in for the confirmer: record its claims as null"
+        )
     environment = run.get("environment")
     if environment is None and blocked:
         return
@@ -642,6 +648,7 @@ def build_result(run, stage_t, stage_b, claims, confirmer_left_changed, review_v
         "review_run": run.get("review_run"),
         "battle": run["battle"],
         "battle_skipped": run.get("battle_skipped"),
+        "stood_in_for": list(run["stood_in_for"]),
         "environment": run.get("environment"),
         "scenarios": scenarios,
         "instruction_defects": defects,
@@ -770,6 +777,21 @@ def run_save(args):
     print(f"SAVED {PR_TEST_ARTIFACTS['runtime_result']}")
     print(f"OVERALL_VERDICT: {result['overall_verdict']}")
     print(f"VERDICT_LINE: {result['verdict_line']}")
+    # The report is derived from the result just saved. If rendering fails,
+    # the result stands and no report is left behind to disagree with it.
+    report_path = pr_test_artifact_path(args.run_dir, "runtime_report")
+    sections_path = Path(args.run_dir) / SCRATCH_SUBDIR / COMMENT_SECTIONS
+    try:
+        whole, sections = report.render(result), report.render_sections(result)
+    except Exception as error:  # noqa: BLE001 - a degradation, reported below
+        for stale in (report_path, sections_path):
+            stale.unlink(missing_ok=True)
+        print(f"REPORT: not rendered ({type(error).__name__}: {error})")
+        return 0
+    atomic_write_text(sections_path, sections)
+    atomic_write_text(report_path, whole)
+    print(f"SECTIONS: {sections_path}")
+    print(f"REPORT: {report_path}")
     return 0
 
 
