@@ -56,13 +56,15 @@ scripts/codex-pirategoat-tools-dev exec "review this branch"   # headless; args 
 scripts/codex-pirategoat-tools-dev --clean               # remove what the wrapper left in the Codex home
 ```
 
+Symlink it onto your `PATH` the same way as the Claude wrapper; it resolves the worktree from its own location, following symlinks.
+
 ### What the Codex wrapper does
 
 Codex loads a plugin only from its own cache, `$CODEX_HOME/plugins/cache/<marketplace>/<plugin>/<version>/`, and only when a config file names it. A `-c` override neither enables nor disables a plugin; a config profile does both. So the wrapper:
 
 1. Copies the working tree's `plugins/pirategoat-tools/` into the cache under its own marketplace name, `<marketplace>-dev`, replacing whatever an earlier run left there. A released install lives under `<marketplace>` and is not touched.
 2. Writes `$CODEX_HOME/pirategoat-tools-dev.config.toml`, a profile that enables the copy and disables the release.
-3. Starts `codex --profile pirategoat-tools-dev --no-daemon` with your arguments after it.
+3. Starts `codex --profile pirategoat-tools-dev --no-daemon --dangerously-bypass-approvals-and-sandbox` with your arguments after it.
 
 `config.toml` is never written. Without the profile no config names the copy, so Codex does not count it as installed, and a plain `codex` is the released version or no pirategoat-tools at all. The profile sits on top of your `config.toml`, so the session keeps your model, MCP servers, hooks and instructions.
 
@@ -74,7 +76,7 @@ The wrapper refuses to start when the generated Codex files are stale, because C
 
 - **It writes to disk.** The copy and the profile file stay in the Codex home between runs. Both are inert without `--profile`, and `--clean` removes them.
 - **It is a copy, not a mount.** Edits reach Codex at the next start of the wrapper, as on Claude Code, but through a fresh copy each time.
-- **It leaves approvals and the sandbox alone.** Codex's `--dangerously-bypass-approvals-and-sandbox` removes the sandbox as well as the prompts, so the wrapper does not pass it. Add the flags you want; every argument passes through.
+- **Its bypass removes the sandbox too.** The wrapper passes `--dangerously-bypass-approvals-and-sandbox` for the reason the Claude wrapper skips permissions: the pipeline writes outside the workspace, calls `gh` and starts subagents. In Codex that one flag turns off the sandbox as well as the prompts. It is scoped to the wrapper, and the `yoloing-safe` hook is the remaining backstop only where that plugin is installed in Codex.
 - **It uses Codex's one profile slot.** Starting it with your own `--profile` is refused. For that run, put what your profile sets into `config.toml`.
 - **`plugin_commit` is `null`.** The copy is not a repository, so `_detect_plugin_commit()` has nothing to ask. The wrapper prints the commit it copied and writes it to `.dev-source` at the root of the copy, with a note when the working tree had uncommitted changes.
 

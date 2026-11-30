@@ -78,7 +78,14 @@ def _copy(codex_home):
 def test_starts_codex_with_the_profile_and_passes_arguments_through(run_wrapper):
     result, argv = run_wrapper("exec", "review this branch")
     assert result.returncode == 0, result.stderr
-    assert argv == ["--profile", PROFILE, "--no-daemon", "exec", "review this branch"]
+    assert argv == [
+        "--profile",
+        PROFILE,
+        "--no-daemon",
+        "--dangerously-bypass-approvals-and-sandbox",
+        "exec",
+        "review this branch",
+    ]
 
 
 def test_the_profile_enables_the_copy_and_disables_the_release(run_wrapper, codex_home):

@@ -29,9 +29,14 @@
 # shared background server that was started without the profile, and that
 # server would not know about the dev copy.
 #
-# Unlike the Claude wrapper, this one turns no approval or sandbox setting
-# off. Codex's bypass flag removes the sandbox as well as the prompts, so it
-# is yours to add: every argument passes through.
+# --dangerously-bypass-approvals-and-sandbox is deliberate, as
+# --dangerously-skip-permissions is in the Claude wrapper: these sessions
+# exist to exercise the review pipeline end to end, which writes outside the
+# workspace, calls `gh` and starts subagents, and stopping on each of those
+# defeats that. It is scoped to this wrapper, so an ordinary `codex` keeps
+# its approvals and its sandbox. Note that in Codex the flag removes the
+# sandbox as well as the prompts. The yoloing-safe PreToolUse hook is the
+# remaining backstop, and only where that plugin is installed in Codex.
 
 set -euo pipefail
 
@@ -158,6 +163,10 @@ EOF
 echo "codex-pirategoat-tools-dev → $PLUGIN_DIR ($VERSION at $COMMIT)" >&2
 echo "  copied to $CACHE_PLUGIN/$VERSION" >&2
 echo "  session only; $RELEASE_ID disabled for this process" >&2
-echo "  approvals and sandbox are Codex's defaults; pass your own flags to change them" >&2
+echo "  approvals and sandbox OFF (--dangerously-bypass-approvals-and-sandbox)" >&2
 
-exec codex --profile "$PROFILE" --no-daemon "$@"
+exec codex \
+  --profile "$PROFILE" \
+  --no-daemon \
+  --dangerously-bypass-approvals-and-sandbox \
+  "$@"
