@@ -274,6 +274,17 @@ class TestProcedureCanBeFollowed:
         finish = text[text.index("### 12. Finish"):]
         assert "build command" in finish
 
+    def test_the_build_is_handed_over_on_every_way_out_including_a_stop(self):
+        """A STOP after the build skipped the finish step, where the handoff
+        lived. The chain still restored the checkout and had nothing to
+        rebuild from. The rule now sits where the build happens."""
+        (bullet,) = [
+            line for line in SKILL.read_text().splitlines()
+            if line.startswith("- **A build is needed:**")
+        ]
+        assert "STOP" in bullet
+        assert "build command" in bullet
+
     def test_a_failed_restore_stops_the_run(self):
         restoring = _between(SKILL.read_text(), "**Restoring a snapshot.**", "\n\n")
         assert "STOP" in restoring
