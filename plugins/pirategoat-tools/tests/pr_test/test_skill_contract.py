@@ -211,22 +211,23 @@ class TestProcedureCanBeFollowed:
     def test_a_caller_can_say_the_head_is_already_checked_out(self):
         assert "already checked out" in SKILL.read_text()
 
-    def test_without_a_review_the_diff_comes_from_the_pr_itself(self):
+    def test_the_diff_is_never_computed_from_a_local_base(self):
         # A merge base against a stale or wrong remote adds commits the PR
         # never made to what the battle stage attacks.
-        text = SKILL.read_text()
-        assert "gh pr diff" in text
-        assert "git merge-base" not in text
+        assert "git merge-base" not in SKILL.read_text()
 
-    def test_the_diff_is_of_the_tested_commit_when_the_pr_has_moved_on(self):
+    def test_the_diff_is_asked_for_by_the_tested_commits_id(self):
         """`gh pr diff` follows the PR's head. With an older commit under
-        test it returned changes the running environment did not contain."""
+        test it returned changes the running environment did not contain,
+        and even with the head under test a push between the PR lookup and
+        the diff request did the same. One pinned request serves both."""
         text = SKILL.read_text()
         assert "baseRefName" in _between(text, "gh pr view", "```")
         diff = _between(text, "### 4. ", "### 5. ")
         assert "compare/<baseRefName>...<tested commit>" in diff
         assert "application/vnd.github.diff" in diff
         assert "`battle_skipped`" in diff
+        assert "gh pr diff" not in text
 
     def test_untrusted_text_is_not_put_in_a_briefs_first_sentence(self):
         text = SKILL.read_text()

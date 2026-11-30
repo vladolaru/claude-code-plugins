@@ -92,7 +92,7 @@ The run stops on local edits to tracked files and never stashes. The review pipe
 
 In the chain the review has already checked the PR out, and the skill is told so. It then tests that commit even if the PR has gained commits since, so the review and the run describe the same code.
 
-**The battle stage's diff is the tested commit's.** With a review attached it is the review's own range. Without one, `gh pr diff` is right only while the tested commit is the PR's head, because it follows the head. When the PR has moved on, the skill asks the host to compare the base branch with the tested commit, and if that fails the battle stage is skipped with a recorded reason. It never attacks changes the running environment does not contain.
+**The diff is asked for by the tested commit's id.** With a review attached it is the review's own range. Without one, the skill asks the host to compare the base branch with the tested commit. It never asks for the PR's diff by number: that follows the PR's head, so it was wrong whenever an older commit was under test, and also when a push landed between the PR lookup and the diff request. If the call fails, the battle test is skipped with a recorded reason and the reconciler is told there is no diff. It works for fork PRs, checked against two in a public repository.
 
 **Whoever moved the checkout rebuilds after going back.** A build outlives the checkout. `/pr-test` rebuilds when it restores the workspace itself; in the chain it hands the build command and its check to the chain, which restores and then rebuilds.
 
