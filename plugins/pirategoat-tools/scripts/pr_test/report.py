@@ -422,9 +422,14 @@ LOCAL_PATH = "[local path]"
 def _local_path_re(home):
     """A path under `home`: the prefix, then everything up to what ends a path
     in prose (whitespace, a quote, a backtick, a closing bracket), less any
-    sentence punctuation it ended on."""
+    sentence punctuation it ended on.
+
+    The prefix must end at a path component. `/Users/alex2`, `/Users/alex-old`
+    and `/Users/alex.bak` are other directories: cutting them at the prefix
+    would mangle the text and still leave a name in it.
+    """
     return re.compile(
-        re.escape(home) + r"(?:/[^\s`'\")\]>|]*)?(?<![.,;:])"
+        re.escape(home) + r"(?![\w-]|\.\w)(?:/[^\s`'\")\]>|]*)?(?<![.,;:])"
     )
 
 

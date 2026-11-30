@@ -8,6 +8,7 @@ text from a draft can change its structure.
 """
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -244,6 +245,27 @@ class TestThePartAPrCommentCarries:
         assert "`[local path]` (kept), see /wp-admin/x.php" in text
         assert "/Users/alex/private-clone/config.json" in report.render(saved)
 
+    @pytest.mark.parametrize(("observed", "expected"), [
+        ("Read /Users/alex2/private/config.json.", "Read /Users/alex2/private/config.json."),
+        ("Read /Users/alex-old/config.json.", "Read /Users/alex-old/config.json."),
+        ("Read /Users/alex.bak/config.json.", "Read /Users/alex.bak/config.json."),
+        ("It is in /Users/alex.", "It is in [local path]."),
+        ("It is in /Users/alex", "It is in [local path]"),
+        ("Read /Users/alex/x, then stopped.", "Read [local path], then stopped."),
+    ])
+    def test_only_a_path_under_the_home_directory_is_replaced(
+        self, run_dir, observed, expected
+    ):
+        """The home prefix must end at a path component. Without that,
+        `/Users/alex2/...` became `[local path]2/...`: mangled text that
+        still named another person's directory."""
+        draft = stage_t("pass")
+        draft["scenarios"][0]["steps"][0]["observed"] = observed
+        saved = _saved(run_dir, run=run_draft(), stage_t=draft)
+        text = report.render_sections(saved, home="/Users/alex")
+        (row,) = [line for line in text.splitlines() if line.startswith("| 1 |")]
+        assert f"| {expected} |" in row
+
     def test_a_blocked_run_carries_only_why_nothing_ran(self, run_dir):
         saved = _saved(run_dir, run=run_draft(
             status="blocked", blocked_reason="no environment proved out",
@@ -291,6 +313,10 @@ class TestSaveWritesTheReport:
         assert not sections.exists()
         assert f"STALE: {sections}" not in lines
 
+    @pytest.mark.skipif(
+        not hasattr(os, "geteuid") or os.geteuid() == 0,
+        reason="directory permission bits do not stop root, and not on Windows",
+    )
     def test_a_stale_report_that_cannot_be_removed_is_named(self, run_dir):
         """With the drafts' directory read-only the sections can be neither
         written nor removed. Left unsaid, the older file would sit beside
