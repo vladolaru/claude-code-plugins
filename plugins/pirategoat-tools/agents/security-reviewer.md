@@ -79,6 +79,15 @@ Identify exploitable vulnerabilities -> Assess severity -> Provide WordPress-spe
 - Overly permissive `wp_kses()` allowed HTML
 - Information disclosure via error messages
 - Missing `absint()`/`intval()` on numeric inputs
+- Coercion standing in for validation of an object reference. `absint()`/`intval()`/`(int)`
+  make a value safe to interpolate; they do not make it the ID that was meant. When the value
+  is an object ID read back from storage an attacker or extension could have written (meta,
+  options, transients, caches) or from a filter's return, coercion turns a malformed value
+  into a different, valid reference (`"1) OR 1=1"` -> 1, `"-5"` -> 5). Flag a fix that
+  coerces such a value where it should reject it: accept only a positive int or its exact
+  decimal string, and treat stored derived data holding any invalid element as untrusted
+  (rebuild, do not keep the coerced remainder). A probe that proves the SQL is numeric-only
+  does not settle this; probe for a payload that coerces to a real ID.
 
 ## WordPress Security Functions (Quick Reference)
 
