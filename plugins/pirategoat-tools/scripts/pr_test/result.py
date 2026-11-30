@@ -6,9 +6,11 @@ The one write path of ``runtime-result.json``. No participant of a
 ``tmp/``, and ``save`` validates the drafts, joins them, counts what
 happened and computes the overall verdict.
 
-    tmp/run.json           the orchestrator: status, PR, review run, environment
+    tmp/run.json           the orchestrator: status, PR, review run,
+                           environment, and whether a battle stage was asked
     tmp/stage-t.json       stage T: scenarios and instruction defects
-    tmp/stage-b.json       stage B: attacks (absent when battle was not asked)
+    tmp/stage-b.json       stage B: attacks (required when run.json says the
+                           battle stage ran, refused when it says it did not)
     tmp/confirmation.json  the confirmer: one claim per failed step and per
                            reproduced attack
 
@@ -17,6 +19,17 @@ This module does only the arithmetic, and only on confirmed facts. It holds
 no severity threshold: reproduced defects go through
 ``verdict_rules.verdict_for_counts()`` and ``publish_verdict()``, the same
 two functions the review uses.
+
+A claim has three answers, not two. ``confirmed`` is true when a second
+tester saw the claimed behavior, false when it repeated the claim and did
+not, and null when nobody independent could repeat it. A null claim cannot
+request changes, because nobody confirmed it, and it keeps the run from
+approving, because nobody ruled it out.
+
+A stage that was asked for and did not run is a recorded fact, never an
+absence. ``run.json`` says whether a battle stage was asked for and, when it
+could not run, why; a missing ``stage-b.json`` is then an error, not a run
+that reads as if it had never been asked.
 
 ``claims`` lists what the confirmer must repeat and writes its brief, so the
 orchestrator never assembles one by hand and the stage's reasoning never
@@ -73,7 +86,10 @@ DRAFT_FILES = {
 }
 CLAIMS_BRIEF = "claims.md"
 
-_RUN_FIELDS = ("status", "blocked_reason", "pr", "review_run", "environment")
+_RUN_FIELDS = (
+    "status", "blocked_reason", "pr", "review_run", "battle", "battle_skipped",
+    "environment",
+)
 _PR_FIELDS = ("number", "head_sha")
 _ENVIRONMENT_FIELDS = ("address", "sources", "serves_clone_proof", "build_proof")
 _STAGE_T_FIELDS = ("scenarios", "instruction_defects", "left_changed")
@@ -102,25 +118,35 @@ _HEAD_SHA_RE = re.compile(r"[0-9a-f]{40,64}")
 # ---------------------------------------------------------------------------
 
 def summarize(scenarios, attacks):
-    """Count what happened. Only confirmed claims reach the verdict counts."""
+    """Count what happened. Only confirmed claims reach the verdict counts.
+
+    A claim nobody could repeat (`confirmed` is null) is counted apart from
+    one that was repeated and did not recur (`confirmed` is false).
+    """
     steps = {result: 0 for result in STEP_RESULTS}
-    confirmed_failed_steps = 0
+    confirmed_failed_steps = unrepeated_failed_steps = 0
     for scenario in scenarios:
         for step in scenario["steps"]:
             steps[step["result"]] += 1
-            if step["result"] == "fail" and step.get("confirmed") is True:
-                confirmed_failed_steps += 1
+            if step["result"] == "fail":
+                confirmed_failed_steps += step.get("confirmed") is True
+                unrepeated_failed_steps += step.get("confirmed") is None
     attack_counts = {result: 0 for result in ATTACK_RESULTS}
     by_severity = {severity: 0 for severity in VALID_SEVERITIES}
+    unrepeated_defects = 0
     for attack in attacks or []:
         attack_counts[attack["result"]] += 1
-        if attack["result"] == "reproduced" and attack.get("confirmed") is True:
-            by_severity[attack["severity"]] += 1
+        if attack["result"] == "reproduced":
+            if attack.get("confirmed") is True:
+                by_severity[attack["severity"]] += 1
+            unrepeated_defects += attack.get("confirmed") is None
     return {
         "steps": steps,
         "attacks": attack_counts,
         "confirmed_failed_steps": confirmed_failed_steps,
         "confirmed_defects_by_severity": by_severity,
+        "unrepeated_failed_steps": unrepeated_failed_steps,
+        "unrepeated_defects": unrepeated_defects,
     }
 
 
@@ -130,10 +156,14 @@ def overall_verdict(review_verdict, summary):
     Nothing lowers the review's verdict, and a clean run never approves on
     its own. Defects raise the floor by severity through the review's own
     ladder, so a reproduced low changes nothing, as it would in the review.
+    A claim nobody could repeat is an open question: it asks for no change,
+    and the run does not approve over it.
     """
     candidates = [review_verdict or NO_REVIEW_FLOOR]
     if summary["confirmed_failed_steps"]:
         candidates.append("REQUEST_CHANGES")
+    if summary["unrepeated_failed_steps"] or summary["unrepeated_defects"]:
+        candidates.append(NO_REVIEW_FLOOR)
     candidates.append(
         publish_verdict(verdict_for_counts(summary["confirmed_defects_by_severity"]))
     )
@@ -163,19 +193,28 @@ def _steps_clause(summary):
     confirmed = summary["confirmed_failed_steps"]
     if confirmed:
         parts.append(f"{confirmed} failed")
-    if steps["fail"] - confirmed:
-        parts.append(f"{steps['fail'] - confirmed} failed once and did not recur")
+    unrepeated = summary["unrepeated_failed_steps"]
+    if unrepeated:
+        parts.append(f"{unrepeated} failed and could not be independently repeated")
+    if steps["fail"] - confirmed - unrepeated:
+        parts.append(
+            f"{steps['fail'] - confirmed - unrepeated} failed once and did not recur"
+        )
     not_judged = steps["blocked"] + steps["skipped"]
     if not_judged:
         parts.append(f"{not_judged} not judged")
     return ", ".join(parts)
 
 
-def _attacks_clause(summary):
+def _attacks_clause(summary, battle, battle_skipped):
+    if not battle:
+        return ""
+    if battle_skipped:
+        return f"battle stage not run ({_one_line(battle_skipped)})"
     attacks = summary["attacks"]
     total = sum(attacks.values())
     if not total:
-        return ""
+        return "no attacks were run"
     by_severity = summary["confirmed_defects_by_severity"]
     defects = sum(by_severity.values())
     if defects:
@@ -185,17 +224,22 @@ def _attacks_clause(summary):
         clause = f"{defects} of {_plural(total, 'attack')} reproduced a defect ({detail})"
     else:
         clause = f"none of {_plural(total, 'attack')} reproduced a defect"
-    if attacks["reproduced"] - defects:
-        clause += f", {attacks['reproduced'] - defects} did not recur"
+    unrepeated = summary["unrepeated_defects"]
+    if unrepeated:
+        clause += f", {unrepeated} could not be independently repeated"
+    if attacks["reproduced"] - defects - unrepeated:
+        clause += f", {attacks['reproduced'] - defects - unrepeated} did not recur"
     return clause
 
 
-def verdict_line(status, blocked_reason, review_verdict, summary, overall):
+def verdict_line(status, blocked_reason, review_verdict, summary, overall, *,
+                 battle=False, battle_skipped=None):
     """The one line both reports open with.
 
     It says what ran as well as what went wrong. "Nothing failed" over a
     run that judged nothing would read as a clean bill of health at the top
-    of a PR comment.
+    of a PR comment, and so would a run whose battle stage was asked for and
+    never ran.
     """
     review = (
         f"Review: {review_verdict}." if review_verdict else "Review: none attached."
@@ -205,7 +249,10 @@ def verdict_line(status, blocked_reason, review_verdict, summary, overall):
     else:
         runtime = "; ".join(
             clause
-            for clause in (_steps_clause(summary), _attacks_clause(summary))
+            for clause in (
+                _steps_clause(summary),
+                _attacks_clause(summary, battle, battle_skipped),
+            )
             if clause
         )
     return f"{review} Runtime: {runtime}. Overall: {overall}."
@@ -290,6 +337,19 @@ def _validate_run(run, problems):
             )
     if run.get("review_run") is not None:
         _text(run.get("review_run"), f"{where}.review_run", problems)
+    if not isinstance(run.get("battle"), bool):
+        problems.append(
+            f"{where}.battle must be true or false: whether a battle stage "
+            "was asked for"
+        )
+    elif run.get("battle_skipped") is not None:
+        if run["battle"]:
+            _text(run.get("battle_skipped"), f"{where}.battle_skipped", problems)
+        else:
+            problems.append(
+                f"{where}.battle_skipped is only for a run asked for a battle "
+                "stage that could not run; use null"
+            )
     environment = run.get("environment")
     if environment is None and blocked:
         return
@@ -443,8 +503,12 @@ def _validate_confirmation(confirmation, expected, problems):
             problems.append(f"{here}.id {claim_id} is answered twice")
         else:
             answered[claim_id] = claim
-        if not isinstance(claim.get("confirmed"), bool):
-            problems.append(f"{here}.confirmed must be true or false")
+        confirmed = claim.get("confirmed")
+        if confirmed is not None and not isinstance(confirmed, bool):
+            problems.append(
+                f"{here}.confirmed must be true, false or null (null: the "
+                "claim could not be repeated, and observed says why)"
+            )
         _text(claim.get("observed"), f"{here}.observed", problems)
         _text_list(claim.get("evidence"), f"{here}.evidence", problems)
     for missing in (claim_id for claim_id in expected if claim_id not in answered):
@@ -516,7 +580,20 @@ def _load_drafts(run_dir, problems):
         _validate_stage_t(stage_t, problems)
     stage_b = None
     stage_b_path = drafts / DRAFT_FILES["stage_b"]
-    if stage_b_path.exists():
+    ran = run["battle"] and run.get("battle_skipped") is None
+    if ran and not stage_b_path.exists():
+        problems.append(
+            f"{DRAFT_FILES['stage_b']} is missing, and {DRAFT_FILES['run']} says "
+            "a battle stage was asked for and ran. Run stage B, or set "
+            f"{DRAFT_FILES['run']}.battle_skipped to the reason it could not run"
+        )
+    elif not ran and stage_b_path.exists():
+        problems.append(
+            f"{DRAFT_FILES['stage_b']} exists, and {DRAFT_FILES['run']} says the "
+            "battle stage did not run (battle is false, or battle_skipped gives "
+            f"a reason). Correct {DRAFT_FILES['run']}, or remove the draft"
+        )
+    elif ran:
         stage_b = collect_json_object(stage_b_path, DRAFT_FILES["stage_b"], problems)
         if stage_b is not None:
             _validate_stage_b(stage_b, problems)
@@ -563,6 +640,8 @@ def build_result(run, stage_t, stage_b, claims, confirmer_left_changed, review_v
         "blocked_reason": run.get("blocked_reason"),
         "pr": dict(run["pr"]),
         "review_run": run.get("review_run"),
+        "battle": run["battle"],
+        "battle_skipped": run.get("battle_skipped"),
         "environment": run.get("environment"),
         "scenarios": scenarios,
         "instruction_defects": defects,
@@ -572,7 +651,8 @@ def build_result(run, stage_t, stage_b, claims, confirmer_left_changed, review_v
         "summary": summary,
         "review_verdict": review_verdict,
         "verdict_line": verdict_line(
-            run["status"], run.get("blocked_reason"), review_verdict, summary, overall
+            run["status"], run.get("blocked_reason"), review_verdict, summary,
+            overall, battle=run["battle"], battle_skipped=run.get("battle_skipped"),
         ),
         "overall_verdict": overall,
     }

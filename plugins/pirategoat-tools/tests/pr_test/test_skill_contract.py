@@ -4,6 +4,11 @@ Participants learn the draft filenames, the result vocabulary and the field
 names from the skill's files; `result.py` rejects anything else. A rename
 on one side with no test would surface only as a rejected draft at the end
 of a long run.
+
+What is pinned here is what the other half reads: a path, a flag, a field
+name, a vocabulary value, an output marker, or the bold label or heading a
+rule sits under. No test pins a sentence, so the prose stays free to be
+rewritten (`tests/TESTING.md`, on tests that read prose).
 """
 
 import json
@@ -26,6 +31,12 @@ ALL_FILES = (SKILL, RULES, STAGE_T, STAGE_B)
 def _json_blocks(path):
     """Every ```json fenced block in a Markdown file, as text."""
     return re.findall(r"```json\n(.*?)\n```", path.read_text(), flags=re.DOTALL)
+
+
+def _between(text, start, end):
+    """The part of `text` from `start` up to `end`."""
+    begin = text.index(start)
+    return text[begin:text.index(end, begin)]
 
 
 def _keys(node):
@@ -84,17 +95,17 @@ class TestExecutionConsent:
         assert text.index("### 1. Resolve the PR and establish consent") < consent
         assert consent < text.index("### 2. Put the commit to test in the working tree")
 
-    def test_it_applies_the_existing_rule_and_widens_the_question(self):
+    def test_it_applies_the_existing_rule_by_reference(self):
         text = SKILL.read_text()
-        assert "$PLUGIN_ROOT/commands/switch-to.md" in text
-        assert "built and run in this clone's local environment" in text
-        assert "Denied or unanswered means STOP" in text
+        consent = _between(text, "**Execution consent.**", "### 2. ")
+        assert "$PLUGIN_ROOT/commands/switch-to.md" in consent
+        assert "STOP" in consent
 
     def test_the_pr_lookup_asks_who_can_change_the_code(self):
         assert "author,isCrossRepository" in SKILL.read_text()
 
-    def test_a_command_from_a_pr_changed_file_is_read_before_it_runs(self):
-        assert "A command from a file this PR changes" in SKILL.read_text()
+    def test_a_command_from_a_pr_changed_file_has_its_own_rule(self):
+        assert "**A command from a file this PR changes**" in SKILL.read_text()
 
 
 class TestDraftContract:
@@ -144,6 +155,22 @@ class TestDraftContract:
         for field in result._CONFIRMATION_FIELDS + result._CLAIM_FIELDS:
             assert f'"{field}"' in text
 
+    def test_the_confirmer_brief_offers_all_three_answers(self):
+        # `save` takes true, false and null. Offered only two, a confirmer
+        # that could not perform a claim answered false, and the report said
+        # the claim did not recur.
+        brief = _between(SKILL.read_text(), "### 8. ", "### 9. ")
+        assert '"confirmed": <true | false | null>' in brief
+
+    def test_the_procedure_spells_the_markers_save_and_claims_print(self):
+        """The orchestrator acts on these lines, and reads the verdict from
+        them instead of computing one."""
+        text = SKILL.read_text()
+        for marker in ("SAVED runtime-result.json", "OVERALL_VERDICT:",
+                       "VERDICT_LINE:", "CLAIMS: none", "CLAIMS: <ids>",
+                       "BRIEF: <path>", "INVALID runtime result:"):
+            assert marker in text, marker
+
 
 class TestProcedureCanBeFollowed:
     """Defects an independent read of the skill found on 2026-11-28. Each
@@ -160,7 +187,6 @@ class TestProcedureCanBeFollowed:
 
     def test_values_printed_by_commands_are_carried_literally(self):
         text = SKILL.read_text()
-        assert "Shell variables do not survive between commands" in text
         assert "RUN_DIR=$(" not in text and "REVIEW_RUN=$(" not in text
 
     def test_a_url_must_belong_to_this_repository(self):
@@ -185,6 +211,16 @@ class TestProcedureCanBeFollowed:
         assert "gh pr diff" in text
         assert "git merge-base" not in text
 
+    def test_the_diff_is_of_the_tested_commit_when_the_pr_has_moved_on(self):
+        """`gh pr diff` follows the PR's head. With an older commit under
+        test it returned changes the running environment did not contain."""
+        text = SKILL.read_text()
+        assert "baseRefName" in _between(text, "gh pr view", "```")
+        diff = _between(text, "### 4. ", "### 5. ")
+        assert "compare/<baseRefName>...<tested commit>" in diff
+        assert "application/vnd.github.diff" in diff
+        assert "`battle_skipped`" in diff
+
     def test_untrusted_text_is_not_put_in_a_briefs_first_sentence(self):
         text = SKILL.read_text()
         assert "<title>" not in text
@@ -193,25 +229,28 @@ class TestProcedureCanBeFollowed:
         """"Down" must not stretch to "does not exist yet": provisioning one
         installs dependencies, creates containers and takes ports on a
         machine that may already run a dozen environments."""
-        text = SKILL.read_text()
-        assert "has never been set up" in text
-        assert "Do not provision one" in text
+        assert "**The clone has never been set up**" in SKILL.read_text()
 
     def test_the_brief_carries_the_clones_cautions_and_a_repeatable_build_check(self):
         """Participants see the brief and nothing else. In the first live
         run the clone's instructions warned that updating a plugin deletes
         the mounted clone; nothing told the orchestrator to pass that on."""
-        text = SKILL.read_text()
-        assert "every caution the clone's instructions give" in text
-        assert "the exact check that re-proves the build" in text
+        contents = _between(
+            SKILL.read_text(), "`<RUN_DIR>/environment-brief.md`",
+            "`<RUN_DIR>/tmp/run.json`",
+        )
+        assert "caution" in contents
+        assert "confirmer" in contents
 
-    def test_a_conditional_step_whose_condition_fails_is_not_a_defect(self):
+    def test_a_conditional_step_whose_condition_fails_is_skipped(self):
         """First live run: "If Payments > Reports is available, ..." on a
         store without that menu came back blocked with an instruction
         defect, charging the author for a step they had made optional."""
-        text = STAGE_T.read_text()
-        assert "made the step conditional" in text
-        assert "its condition did not hold" in text
+        (row,) = [
+            line for line in STAGE_T.read_text().splitlines()
+            if line.startswith("| `skipped` |")
+        ]
+        assert "condition" in row
 
     def test_going_back_also_rebuilds(self):
         # A build made for the PR outlives the checkout. Left alone, the
@@ -220,17 +259,34 @@ class TestProcedureCanBeFollowed:
         finish = text[text.index("### 11. Finish"):]
         assert "rebuild" in finish
 
+    def test_the_caller_that_moved_the_checkout_is_told_about_the_build(self):
+        # The chain restores the workspace itself. Unless the skill hands it
+        # the build command, it goes back with the PR's build still served.
+        text = SKILL.read_text()
+        finish = text[text.index("### 11. Finish"):]
+        assert "build command" in finish
+
     def test_a_failed_restore_stops_the_run(self):
-        assert "If a restore fails, STOP" in SKILL.read_text()
+        restoring = _between(SKILL.read_text(), "**Restoring a snapshot.**", "\n\n")
+        assert "STOP" in restoring
 
     def test_there_is_a_path_when_a_participant_cannot_do_its_work(self):
+        assert "## When a participant cannot do its work" in SKILL.read_text()
+
+    def test_nobody_who_saw_the_run_confirms_its_claims(self):
+        """The orchestrator could stand in for the confirmer, after it had
+        written the briefs and perhaps performed a stage itself. That let a
+        run confirm its own claims and request changes on them."""
         text = SKILL.read_text()
-        assert "## When a participant cannot do its work" in text
-        assert "perform its brief yourself" in text
+        section = _between(text, "## When a participant cannot do its work",
+                           "## Procedure")
+        assert "**The confirmer is never you.**" in section
+        assert "`null`" in section
+        assert "stand in for the confirmer" not in text
 
     def test_the_confirmer_is_told_where_evidence_goes(self):
         text = SKILL.read_text()
-        brief = text[text.index("You are confirming claims"):text.index("### 9. Save")]
+        brief = _between(text, "### 8. ", "### 9. ")
         assert "Save evidence under" in brief
         assert '"evidence"' in brief
 
@@ -238,14 +294,19 @@ class TestProcedureCanBeFollowed:
         text = STAGE_T.read_text()
         assert "(none stated)" in text
 
-    def test_lacking_the_means_is_not_an_instruction_defect(self):
-        assert "record no defect" in STAGE_T.read_text()
-        assert "do not record an instruction defect" in RULES.read_text()
+    def test_having_no_browser_is_recorded_with_the_not_judged_values(self):
+        # Not as a failure and not as an instruction defect: the values
+        # `save` counts as not judged, one for a step and one for an attack.
+        (paragraph,) = [
+            line for line in RULES.read_text().splitlines()
+            if "`not_runnable`" in line
+        ]
+        assert "`blocked`" in paragraph and "browser" in paragraph
+        assert "blocked" in result.STEP_RESULTS
+        assert "not_runnable" in result.ATTACK_RESULTS
 
-    def test_the_projects_own_tooling_may_run_and_write_its_output(self):
-        text = RULES.read_text()
-        assert "the project's own tooling" in text
-        assert "You author nothing in the clone" in text
+    def test_the_rule_against_authoring_in_the_clone_has_its_label(self):
+        assert "**You author nothing in the clone:**" in RULES.read_text()
 
 
 class TestProcedureCallsTheScripts:
@@ -255,5 +316,9 @@ class TestProcedureCallsTheScripts:
         assert "pr_test/result.py\" claims --run-dir" in text
         assert "pr_test/result.py\" save --run-dir" in text
 
-    def test_it_never_tells_the_orchestrator_to_compute_a_verdict(self):
-        assert "never compute one yourself" in SKILL.read_text()
+    def test_stage_b_is_tied_to_the_field_that_says_it_ran(self):
+        (heading,) = [
+            line for line in SKILL.read_text().splitlines()
+            if line.startswith("### 7. Stage B")
+        ]
+        assert "`battle`" in heading and "`battle_skipped`" in heading

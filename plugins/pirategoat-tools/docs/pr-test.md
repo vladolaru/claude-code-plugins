@@ -33,19 +33,27 @@ Agents judge facts; a second agent confirms every fact that can raise the verdic
 
 - **Stages claim.** Stage T says a step failed. Stage B says an attack reproduced, and how severe the defect is.
 - **The confirmer repeats.** One fresh subagent gets only what is needed to repeat each claim: the steps and the claimed observation, written by `result.py claims`. It never sees a hypothesis or a method. A claim that does not recur stays in the result with both observations and counts nowhere. This exists because the commonest cause of a false failure is the environment (a stale build, a cached response, leftover state), and one participant's word would otherwise reach the verdict unchecked.
-- **`result.py save` settles.** It refuses a failed step or reproduced attack with no confirmation, refuses a review that read a different commit from the one tested, counts only confirmed claims, and takes the strictest of three values: the review's published verdict (or `COMMENT` with no review), `REQUEST_CHANGES` for any confirmed failed step, and the confirmed defects' severities through `verdict_rules.verdict_for_counts()` and `publish_verdict()`. It holds no threshold of its own, so a ladder change moves both verdicts together.
+- **`result.py save` settles.** It refuses a failed step or reproduced attack with no confirmation, refuses a review that read a different commit from the one tested, counts only confirmed claims, and takes the strictest of three values: the review's published verdict (or `COMMENT` with no review), `REQUEST_CHANGES` for any confirmed failed step, and the confirmed defects' severities through `verdict_rules.verdict_for_counts()` and `publish_verdict()`. It holds no threshold of its own, so a ladder change moves both verdicts together. A battle stage that was asked for must leave its draft or a recorded reason it could not run; a missing draft is refused, since the draft's presence was once the only sign the stage had run.
 
 Nothing lowers the review's verdict, and a run with no review never approves.
 
+**A claim has three answers.** `confirmed` is true when the confirmer saw the claimed behavior, false when it repeated the claim and did not, and null when nobody independent could repeat it. A null claim cannot request changes, because nobody confirmed it, and it keeps the run from approving, because nobody ruled it out: the overall verdict is at least `COMMENT`. The report lists null claims apart from the ones that did not recur.
+
 The verdict line both reports open with says what ran as well as what went wrong ("5 of 6 steps passed, 1 failed; none of 4 attacks reproduced a defect"). An earlier form said only "nothing failed or reproduced", which read as a clean result over a run that had judged nothing.
 
-When a participant returns no draft twice, or reports it had no browser, the orchestrator performs that participant's brief itself. That is the only case in which it writes a participant's draft, and the report says so.
+When stage T or stage B returns no draft twice, or reports it had no browser, the orchestrator performs that stage's brief itself, and the report says so.
+
+**The orchestrator never stands in for the confirmer.** An earlier version let it, working "from the claims brief alone". But it wrote the briefs and may have performed a stage itself, so it would have confirmed claims it already believed, and a run could request changes on its own word. When no confirmer produces a draft, the orchestrator records every claim as null. The cost is real and accepted: on a host whose subagents cannot drive a browser, a failed browser step can never be confirmed, so it can never request changes there; it shows as an open question instead.
 
 ## The working tree is never set aside
 
 The run stops on local edits to tracked files and never stashes. The review pipeline's `workspace_setup.py` was the first choice for the checkout and was dropped: it stashes untracked files too, and a clone's own environment instructions are often untracked, so the stash would have removed them just before preflight read them. The skill checks the PR out with `gh pr checkout` and leaves untracked files where they are.
 
 In the chain the review has already checked the PR out, and the skill is told so. It then tests that commit even if the PR has gained commits since, so the review and the run describe the same code.
+
+**The battle stage's diff is the tested commit's.** With a review attached it is the review's own range. Without one, `gh pr diff` is right only while the tested commit is the PR's head, because it follows the head. When the PR has moved on, the skill asks the host to compare the base branch with the tested commit, and if that fails the battle stage is skipped with a recorded reason. It never attacks changes the running environment does not contain.
+
+**Whoever moved the checkout rebuilds after going back.** A build outlives the checkout. `/pr-test` rebuilds when it restores the workspace itself; in the chain it hands the build command and its check to the chain, which restores and then rebuilds.
 
 ## Consent comes first
 
@@ -79,7 +87,7 @@ Runtime runs live in a sibling tree of `reviews/`, so nothing that walks review 
 └── tmp/                     # the four drafts, claims.md, pr-body.md, scratch
 ```
 
-`run_paths.py` allocates it (`allocate-pr-test`, newest ten kept) and owns the four root filenames in `PR_TEST_ARTIFACTS`. `result.py` owns the draft filenames in `DRAFT_FILES`.
+`run_paths.py` allocates it (`allocate-pr-test`, newest ten kept) and owns the four root filenames in `PR_TEST_ARTIFACTS`. `result.py` owns the draft filenames in `DRAFT_FILES`. A run directory is created `0700`: it holds screenshots and request logs from signed-in sessions and, where the clone declares a snapshot, the environment's secrets. Review runs keep the umask's mode.
 
 ## What is deliberately absent
 

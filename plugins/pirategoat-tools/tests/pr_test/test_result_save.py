@@ -19,6 +19,8 @@ def _run(**overrides):
         "blocked_reason": None,
         "pr": {"number": 7, "head_sha": "a" * 40},
         "review_run": None,
+        "battle": False,
+        "battle_skipped": None,
         "environment": {
             "address": "http://localhost:8082",
             "sources": ["docker-compose.yml"],
@@ -66,7 +68,8 @@ def _claims(**answers):
     return {
         "claims": [
             {"id": claim_id.replace("_", "."), "confirmed": confirmed,
-             "observed": "Saw it again." if confirmed else "It passed this time.",
+             "observed": {True: "Saw it again.", False: "It passed this time.",
+                          None: "No browser was available."}[confirmed],
              "evidence": ["evidence/confirm.png"]}
             for claim_id, confirmed in answers.items()
         ],
@@ -145,7 +148,9 @@ class TestSave:
     def test_a_confirmed_defect_raises_an_approving_review_by_severity(
         self, run_dir, tmp_path, severity, expected
     ):
-        _write(run_dir, "run", _run(review_run=_review_run(tmp_path, "APPROVE")))
+        _write(run_dir, "run", _run(
+            battle=True, review_run=_review_run(tmp_path, "APPROVE"),
+        ))
         _write(run_dir, "stage_t", _stage_t("pass"))
         _write(run_dir, "stage_b", _stage_b(_attack("B1", "reproduced", severity)))
         _write(run_dir, "confirmation", _claims(B1=True))
@@ -156,7 +161,7 @@ class TestSave:
         assert saved["attacks"][0]["confirmed"] is True
 
     def test_pre_existing_and_held_attacks_need_no_confirmation(self, run_dir):
-        _write(run_dir, "run", _run())
+        _write(run_dir, "run", _run(battle=True))
         _write(run_dir, "stage_t", _stage_t("pass"))
         _write(run_dir, "stage_b", _stage_b(
             _attack("B1", "pre_existing"), _attack("B2", "held"),
@@ -190,6 +195,48 @@ class TestSave:
             for problem in problems
         ), problems
 
+    def test_a_claim_nobody_could_repeat_is_kept_apart_and_cannot_approve(
+        self, run_dir, tmp_path
+    ):
+        """`confirmed: null` is the confirmer saying it could not perform the
+        claim, or the orchestrator saying no confirmer could. Nobody
+        confirmed it, so it cannot request changes; nobody ruled it out, so
+        an approving review does not stand."""
+        _write(run_dir, "run", _run(review_run=_review_run(tmp_path, "APPROVE")))
+        _write(run_dir, "stage_t", _stage_t("pass", "fail"))
+        _write(run_dir, "confirmation", _claims(T1_2=None))
+        saved, problems = result.save(run_dir)
+        assert problems == []
+        step = saved["scenarios"][0]["steps"][1]
+        assert (step["result"], step["confirmed"]) == ("fail", None)
+        assert step["confirmer_observed"] == "No browser was available."
+        assert saved["summary"]["confirmed_failed_steps"] == 0
+        assert saved["summary"]["unrepeated_failed_steps"] == 1
+        assert saved["overall_verdict"] == "COMMENT"
+
+    def test_a_battle_stage_that_could_not_run_is_recorded_with_its_reason(
+        self, run_dir
+    ):
+        _write(run_dir, "run", _run(
+            battle=True, battle_skipped="no diff of the tested commit",
+        ))
+        _write(run_dir, "stage_t", _stage_t("pass"))
+        saved, problems = result.save(run_dir)
+        assert problems == []
+        assert (saved["battle"], saved["battle_skipped"]) == (
+            True, "no diff of the tested commit",
+        )
+        assert saved["attacks"] is None
+        assert "battle stage not run (no diff of the tested commit)" in (
+            saved["verdict_line"]
+        )
+
+    def test_the_result_says_whether_a_battle_stage_was_asked_for(self, run_dir):
+        _write(run_dir, "run", _run())
+        _write(run_dir, "stage_t", _stage_t("pass"))
+        saved, _ = result.save(run_dir)
+        assert (saved["battle"], saved["battle_skipped"]) == (False, None)
+
     def test_what_every_participant_left_changed_is_joined(self, run_dir):
         stage_t = _stage_t("fail")
         stage_t["left_changed"] = ["Order 41 could not be deleted."]
@@ -197,7 +244,7 @@ class TestSave:
         stage_b["left_changed"] = ["A test-mode customer remains."]
         claims = _claims(T1_1=True)
         claims["left_changed"] = ["Order 42 remains."]
-        _write(run_dir, "run", _run())
+        _write(run_dir, "run", _run(battle=True))
         _write(run_dir, "stage_t", stage_t)
         _write(run_dir, "stage_b", stage_b)
         _write(run_dir, "confirmation", claims)
@@ -226,6 +273,9 @@ REJECTIONS = [
     ("run", _run(), ["environment", "sources"], [], "run.json.environment.sources must not be empty"),
     ("run", _run(), ["pr", "head_sha"], "abc123", "run.json.pr.head_sha must be the full commit id"),
     ("run", _run(), ["blocked_reason"], "why", "run.json.blocked_reason is only for a blocked run"),
+    ("run", _run(), ["battle"], "yes", "run.json.battle must be true or false"),
+    ("run", _run(), ["battle_skipped"], "no diff", "run.json.battle_skipped is only for a run asked for a battle stage"),
+    ("run", _run(battle=True), ["battle_skipped"], "", "run.json.battle_skipped must be a non-empty string"),
     ("stage_t", _stage_t("pass"), ["scenarios", 0, "steps", 0, "result"], "failed",
      "stage-t.json.scenarios[0].steps[0].result is 'failed' (allowed: pass, fail, blocked, skipped)"),
     ("stage_t", _stage_t("pass"), ["scenarios", 0, "id"], "S1", "stage-t.json.scenarios[0].id is 'S1'; it must look like T1"),
@@ -258,7 +308,9 @@ class TestSaveRejects:
     def test_a_bad_draft_is_named_and_nothing_is_written(
         self, run_dir, key, base, path, bad, expected
     ):
-        drafts = {"run": _run(), "stage_t": _stage_t("pass"), "stage_b": _stage_b()}
+        drafts = {"run": _run(), "stage_t": _stage_t("pass")}
+        if key == "stage_b":
+            drafts["run"] = _run(battle=True)
         drafts[key] = _mutated(base, path, bad)
         for name, payload in drafts.items():
             _write(run_dir, name, payload)
@@ -268,7 +320,7 @@ class TestSaveRejects:
         assert not _published(run_dir).exists()
 
     def test_an_unconfirmed_claim_blocks_the_save_and_names_the_claims(self, run_dir):
-        _write(run_dir, "run", _run())
+        _write(run_dir, "run", _run(battle=True))
         _write(run_dir, "stage_t", _stage_t("pass", "fail"))
         _write(run_dir, "stage_b", _stage_b(_attack("B1", "reproduced", "high")))
         saved, problems = result.save(run_dir)
@@ -277,6 +329,42 @@ class TestSaveRejects:
         assert "confirmation.json is missing" in problems[0]
         assert "T1.2, B1" in problems[0]
         assert not _published(run_dir).exists()
+
+    def test_a_battle_stage_that_was_asked_for_must_leave_its_draft(self, run_dir):
+        """The draft's presence was the only sign that stage B ran. A run
+        asked for one, whose stage B never wrote it, saved as a clean run
+        that had never been asked."""
+        _write(run_dir, "run", _run(battle=True))
+        _write(run_dir, "stage_t", _stage_t("pass"))
+        saved, problems = result.save(run_dir)
+        assert saved is None
+        assert len(problems) == 1
+        assert "stage-b.json is missing" in problems[0]
+        assert "battle_skipped" in problems[0]
+        assert not _published(run_dir).exists()
+
+    @pytest.mark.parametrize("run", [
+        _run(), _run(battle=True, battle_skipped="no diff of the tested commit"),
+    ], ids=["not asked", "skipped"])
+    def test_a_stage_b_draft_from_a_stage_that_did_not_run_is_refused(
+        self, run_dir, run
+    ):
+        _write(run_dir, "run", run)
+        _write(run_dir, "stage_t", _stage_t("pass"))
+        _write(run_dir, "stage_b", _stage_b(_attack()))
+        saved, problems = result.save(run_dir)
+        assert saved is None
+        assert any("stage-b.json exists" in problem for problem in problems), problems
+
+    def test_a_claim_answer_is_true_false_or_null(self, run_dir):
+        _write(run_dir, "run", _run())
+        _write(run_dir, "stage_t", _stage_t("fail"))
+        claims = _claims(T1_1=True)
+        claims["claims"][0]["confirmed"] = "yes"
+        _write(run_dir, "confirmation", claims)
+        saved, problems = result.save(run_dir)
+        assert saved is None
+        assert any("confirmed must be true, false or null" in p for p in problems)
 
     def test_every_claim_needs_exactly_one_answer_about_a_real_claim(self, run_dir):
         _write(run_dir, "run", _run())
@@ -374,11 +462,11 @@ class TestCli:
         _write(run_dir, "stage_t", _stage_t("pass"))
         proc = _cli("save", run_dir)
         assert proc.returncode == 0
+        saved = json.loads(_published(run_dir).read_text())
         assert proc.stdout.splitlines() == [
             "SAVED runtime-result.json",
             "OVERALL_VERDICT: COMMENT",
-            "VERDICT_LINE: Review: none attached. Runtime: 1 of 1 step passed. "
-            "Overall: COMMENT.",
+            f"VERDICT_LINE: {saved['verdict_line']}",
         ]
 
     def test_save_reports_every_problem_and_says_nothing_was_written(self, run_dir):

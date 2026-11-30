@@ -277,15 +277,23 @@ class TestRuntimeVerificationCommands:
         assert "verifying-prs-at-runtime" in marketplace_skills
         assert "`verifying-prs-at-runtime` skill" in read_command("pr-test.md")
 
+    CHAIN_STEPS = ["## 1. Consent", "## 2. Review", "## 3. Verify", "## 4. Restore"]
+
+    def _chain_step(self, heading):
+        """One numbered section of the chain command, heading included."""
+        content = read_command("pr-review-and-test.md")
+        start = content.index(heading)
+        later = self.CHAIN_STEPS[self.CHAIN_STEPS.index(heading) + 1:]
+        return content[start:content.index(later[0])] if later else content[start:]
+
     def test_the_chain_settles_consent_then_reviews_then_verifies(self):
         """The command ends by running the PR's code, so the consent question
         comes before a long review and a denial stops before anything runs."""
         content = read_command("pr-review-and-test.md")
-        consent = content.index("establish execution consent")
-        review = content.index("Run `/pr-review`")
-        verify = content.index("Run `/pr-test`")
-        assert consent < review < verify
-        assert "Denied or unanswered: stop" in content
+        positions = [content.index(heading) for heading in self.CHAIN_STEPS]
+        assert positions == sorted(positions)
+        assert "`/pr-review`" in self._chain_step("## 2. Review")
+        assert "`/pr-test`" in self._chain_step("## 3. Verify")
 
     def test_the_consent_rule_the_skill_points_at_still_exists(self):
         # verifying-prs-at-runtime applies this paragraph by reference, as
@@ -295,18 +303,17 @@ class TestRuntimeVerificationCommands:
     def test_the_chain_runs_step_12_on_time(self):
         """Step 12's call is where an interactive review closes its telemetry.
         Postponing it would add the runtime work to the review's duration."""
-        content = read_command("pr-review-and-test.md")
-        assert "step 12 included" in content
-        assert "do not postpone the call" in content
+        review = self._chain_step("## 2. Review")
+        assert "step 12" in review
+        assert "step 12" not in self._chain_step("## 3. Verify")
 
     def test_the_chain_only_answers_the_restore_question(self):
-        content = read_command("pr-review-and-test.md")
-        assert "**not yet**" in content
-        assert "Everything else in step 12 happens as written" in content
+        assert "**not yet**" in self._chain_step("## 2. Review")
 
-    def test_the_chain_does_not_verify_after_an_incomplete_review(self):
-        content = read_command("pr-review-and-test.md")
-        assert "Do not start `/pr-test` after an incomplete review." in content
+    def test_the_review_step_waits_for_the_pipelines_completion_signal(self):
+        # The runtime work starts only after a complete review; the signal
+        # is the one the pipeline script prints.
+        assert "PIPELINE COMPLETE" in self._chain_step("## 2. Review")
 
     def test_pr_test_hands_the_pr_to_the_skill_as_given(self):
         # Reducing a URL to its number would test this repository's PR of
@@ -320,8 +327,15 @@ class TestRuntimeVerificationCommands:
         assert "already checked out" in content
 
     def test_the_chain_restores_even_when_verification_stops(self):
-        content = read_command("pr-review-and-test.md")
-        assert "including a stop" in content
+        assert "step 4" in self._chain_step("## 3. Verify")
+
+    def test_the_chain_rebuilds_after_it_restores_the_workspace(self):
+        """`/pr-test` leaves the workspace to whoever moved the checkout. The
+        chain went back to the original branch with the PR's build still
+        being served."""
+        restore = self._chain_step("## 4. Restore")
+        assert "git checkout <original branch>" in restore
+        assert "build" in restore
 
     def test_pr_review_is_not_changed_by_any_of_this(self):
         content = read_command("pr-review.md")

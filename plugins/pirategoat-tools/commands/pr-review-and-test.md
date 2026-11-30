@@ -40,4 +40,6 @@ Whatever happens in this step, including a stop, finish with step 4. The review 
 
 When step 12 printed an original branch, ask the user once whether to restore the workspace, and on a yes run what step 12 listed: `git checkout <original branch>`, then `git stash pop` if it named a stash. When step 12 reported no workspace changes, there is nothing to ask.
 
+A build outlives the checkout. When `/pr-test` built the PR, its last message names the build command and the check that proves the result. After restoring, run that build again and repeat the check; left alone, the environment would serve the PR's assets on the branch the user returned to. On a no, or when `/pr-test` built nothing, build nothing.
+
 End by giving the user the review's verdict, the runtime verdict line, and the paths of the review report, the runtime report and the merged comment draft.
