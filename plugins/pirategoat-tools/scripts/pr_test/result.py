@@ -420,7 +420,14 @@ def _positive_int(value):
 
 
 def _fields(value, allowed, where, problems):
-    """True when `value` is an object; keys outside `allowed` are problems."""
+    """True when `value` is an object holding exactly the `allowed` keys.
+
+    Every field of a draft is required, the ones that may be null included.
+    A key left out reads as null through `.get()`, passes a check that
+    accepts null, and then fails as a KeyError where the result is built,
+    with nothing naming the draft. So a missing key is a problem here, and
+    the entry is not looked at further.
+    """
     if not isinstance(value, dict):
         problems.append(f"{where} must be an object")
         return False
@@ -428,6 +435,13 @@ def _fields(value, allowed, where, problems):
         problems.append(
             f"{where}.{key} is not a draft field (allowed: {', '.join(allowed)})"
         )
+    missing = [key for key in allowed if key not in value]
+    if missing:
+        problems.append(
+            f"{where} is missing: {', '.join(missing)}. Every field is required; "
+            "write null or an empty list where there is nothing to say"
+        )
+        return False
     return True
 
 

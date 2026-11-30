@@ -118,7 +118,7 @@ class TestEveryOwedFindingIsAccountedFor:
          "findings_not_attempted[0].id is 'f9', which is not a finding in the attached review"),
         ({"id": "f2", "reason": ""},
          "findings_not_attempted[0].reason must be a non-empty string"),
-        ({"id": "f2"}, "findings_not_attempted[0].reason must be a non-empty string"),
+        ({"id": "f2"}, "findings_not_attempted[0] is missing: reason"),
     ])
     def test_a_not_attempted_entry_is_checked(self, run_dir, tmp_path, entry, expected):
         saved, problems = _save(

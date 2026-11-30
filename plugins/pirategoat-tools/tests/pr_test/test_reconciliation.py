@@ -241,6 +241,18 @@ class TestSaveRejects:
             in problem for problem in problems
         ), problems
 
+    def test_a_field_left_out_is_named_and_never_crashes_the_save(
+        self, run_dir, tmp_path
+    ):
+        drafts, recon = _base(tmp_path)
+        del recon["claims"][0]["same_as"]
+        del recon["findings"][1]["by"]
+        _write(run_dir, reconciliation=recon, **drafts)
+        saved, problems = result.save(run_dir)
+        assert saved is None
+        assert any("claims[0] is missing: same_as" in p for p in problems), problems
+        assert any("findings[1] is missing: by" in p for p in problems), problems
+
     def test_every_expected_id_needs_exactly_one_entry(self, run_dir, tmp_path):
         drafts, recon = _base(tmp_path)
         recon["findings"].pop()

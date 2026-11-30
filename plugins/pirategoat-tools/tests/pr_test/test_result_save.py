@@ -322,6 +322,36 @@ class TestSaveRejects:
         assert saved is None
         assert any("review_run verdict is" in problem for problem in problems)
 
+    @pytest.mark.parametrize(("key", "payload", "path", "expected"), [
+        ("confirmation", _claims(T1_1=True), ["claims", 0, "confirmed"],
+         "confirmation.json.claims[0] is missing: confirmed"),
+        ("stage_t", _stage_t("fail"), ["scenarios", 0, "steps", 0, "evidence"],
+         "stage-t.json.scenarios[0].steps[0] is missing: evidence"),
+        ("stage_t", _stage_t("fail"), ["left_changed"],
+         "stage-t.json is missing: left_changed"),
+        ("run", _run(), ["blocked_reason"], "run.json is missing: blocked_reason"),
+        ("run", _run(), ["stood_in_for"], "run.json is missing: stood_in_for"),
+    ], ids=lambda value: value if isinstance(value, str) and " " in value else None)
+    def test_a_field_left_out_is_named_and_never_crashes_the_save(
+        self, run_dir, key, payload, path, expected
+    ):
+        """A value that may be null still has to be written. Left out, it
+        read as null, passed validation, and crashed the save where the
+        result was built, with nothing telling the participant what to fix."""
+        drafts = {"run": _run(), "stage_t": _stage_t("fail"),
+                  "confirmation": _claims(T1_1=True)}
+        target = copy.deepcopy(payload)
+        holder = target
+        for part in path[:-1]:
+            holder = holder[part]
+        del holder[path[-1]]
+        drafts[key] = target
+        for name, draft in drafts.items():
+            _write(run_dir, name, draft)
+        saved, problems = result.save(run_dir)
+        assert saved is None
+        assert any(expected in problem for problem in problems), problems
+
     def test_a_missing_run_draft_is_a_named_problem(self, run_dir):
         saved, problems = result.save(run_dir)
         assert saved is None
