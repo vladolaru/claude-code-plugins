@@ -130,6 +130,7 @@ RECONCILE_BRIEF = "reconcile.md"
 # The part of the report a PR comment may carry, written beside the drafts
 # for the orchestrator to copy whole into the merged comment.
 COMMENT_SECTIONS = "runtime-sections.md"
+MAX_ATTENTION_LINES = 40
 
 _RUN_FIELDS = (
     "status", "blocked_reason", "pr", "review_run", "battle", "battle_skipped",
@@ -1446,6 +1447,17 @@ def run_save(args):
         return 0
     print(f"SECTIONS: {sections_path}")
     print(f"REPORT: {report_path}")
+    # What the comment part still holds that only a person can judge. No
+    # line here means the script recognised nothing, not that there is
+    # nothing: the part is what participants wrote.
+    to_check = report.to_check(result)
+    for kind, value in to_check[:MAX_ATTENTION_LINES]:
+        print(f"ATTENTION: {kind}: {value}")
+    if len(to_check) > MAX_ATTENTION_LINES:
+        print(
+            f"ATTENTION: and {len(to_check) - MAX_ATTENTION_LINES} more; read "
+            "the whole of the SECTIONS file"
+        )
     return 0
 
 

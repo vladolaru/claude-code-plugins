@@ -27,6 +27,7 @@ the verdict line and the claims brief as well.
 
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 EVIDENCE_HEADING = "## Evidence"
 ATTACKS_HEADING = "## Attacks"
@@ -394,29 +395,118 @@ def _evidence(result):
     return lines + (items or ["None."]) + [""]
 
 
-def render_sections(result, home=None):
-    """The part of the report a PR comment may carry, as Markdown.
-
-    Everything a reader needs to judge the run, and nothing that belongs to
-    this machine. The sections leave out the address and the evidence files
-    by construction. What a participant wrote is free text and may still
-    name a local file, so every path under the home directory is replaced:
-    that is where a person's name and their clones' names appear. A path
-    elsewhere on the machine is not recognised, and a product path such as
-    `/wp-admin/...` is never touched; the skill tells the orchestrator to
-    look for the first kind.
-    """
-    text = _shared_sections(result)
+def _home(home):
+    """The home directory as a path prefix, or "" when there is none to know."""
     if home is None:
         try:
             home = Path.home()
-        except (RuntimeError, OSError):  # no home directory to recognise
-            return text
-    home = str(home).rstrip("/")
-    return _local_path_re(home).sub(LOCAL_PATH, text) if home else text
+        except (RuntimeError, OSError):
+            return ""
+    return str(home).rstrip("/")
+
+
+def _store_origins(result):
+    """How the test store's own address may be written: its origin, and its
+    host with its port. A bare host name is left alone: `localhost` alone
+    says nothing a reader could use."""
+    environment = result.get("environment") or {}
+    address = str(environment.get("address") or "").strip().rstrip("/")
+    parsed = urlsplit(address)
+    if not parsed.netloc:
+        # Written without a scheme, `localhost:8181` parses as a scheme.
+        return [address] if re.fullmatch(r"[\w.-]+:\d+", address) else []
+    origins = [f"{parsed.scheme}://{parsed.netloc}"]
+    if parsed.port:
+        origins.append(parsed.netloc)
+    return origins
+
+
+def _redacted(result, home):
+    """The shared sections with everything the script can recognise for
+    certain replaced: paths under the home directory, the test store's own
+    address, and keys of a known shape."""
+    text = _shared_sections(result)
+    home = _home(home)
+    if home:
+        text = _local_path_re(home).sub(LOCAL_PATH, text)
+    for origin in _store_origins(result):
+        text = text.replace(origin, TEST_STORE)
+    return _SECRET_RE.sub(REDACTED_SECRET, text)
+
+
+def render_sections(result, home=None):
+    """The part of the report a PR comment may carry, as Markdown.
+
+    It leaves out the environment's address and the evidence files by
+    construction. The rest is largely what participants wrote, and free text
+    can name anything. Three things are replaced because the script can
+    recognise them for certain: a path under the home directory, where a
+    person's name and their clones' names appear; the test store's own
+    address, known from the run; and a key of a known shape.
+
+    That does not make this text safe to post. An internal host, a path
+    elsewhere on the machine, a password in a sentence or a real person's
+    data cannot be told from what a step is legitimately about, so
+    `to_check()` only names them. The skill has the orchestrator settle each
+    and then read the draft, and the user reads it before it is posted.
+    """
+    return _redacted(result, home)
+
+
+def to_check(result, home=None):
+    """What a person must judge before the comment part is posted.
+
+    (kind, value) pairs, in order of first appearance, each once. A secret's
+    value is never returned: its presence is the finding, and it has already
+    been replaced in the comment part. It is still in the local report and
+    in the result, which is why it is named at all.
+    """
+    found = []
+
+    def add(kind, value):
+        if (kind, value) not in found:
+            found.append((kind, value))
+
+    if _SECRET_RE.search(_shared_sections(result)):
+        add("a secret was written into a draft",
+            "replaced in the comment part; still in runtime-report.md and "
+            "runtime-result.json")
+    text = _redacted(result, home)
+    for match in _CREDENTIAL_RE.finditer(text):
+        add("what looks like a credential", f"{match.group(1)}: (value not shown)")
+    for match in _MACHINE_PATH_RE.finditer(text):
+        add("a path on this machine", match.group(0))
+    for match in _URL_HOST_RE.finditer(text):
+        add("a web address", match.group(1))
+    for match in _EMAIL_RE.finditer(text):
+        add("an email address", match.group(0))
+    return found
 
 
 LOCAL_PATH = "[local path]"
+TEST_STORE = "[test store]"
+REDACTED_SECRET = "[redacted secret]"
+
+# Keys whose shape is their issuer's: a prefix nobody else uses, then the key.
+_SECRET_RE = re.compile(
+    r"\b(?:(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{10,}"
+    r"|whsec_[A-Za-z0-9]{10,}"
+    r"|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}"
+    r"|xox[abprs]-[A-Za-z0-9-]{10,}"
+    r"|AKIA[0-9A-Z]{16})\b"
+)
+# A word that names a credential, then a value: suspected, never certain.
+_CREDENTIAL_RE = re.compile(
+    r"(?i)\b(password|passwd|secret|token|api[ _-]?key)\b\s*(?:is|was|[:=])\s*\S+"
+)
+# A path under a directory only an operating system has. A product path
+# such as `/wp-admin/...` starts with none of these.
+_MACHINE_PATH_RE = re.compile(
+    r"(?<![\w/.])(?:/(?:tmp|var|private|Volumes|home|Users|opt|etc|mnt|srv|root)"
+    r"(?:/[^\s`'\")\]>|]+)+|[A-Za-z]:\\\\?[^\s`'\")\]>|]+)(?<![.,;:])"
+)
+_URL_HOST_RE = re.compile(r"https?://([A-Za-z0-9.-]+(?::\d+)?)")
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 
 
 def _local_path_re(home):

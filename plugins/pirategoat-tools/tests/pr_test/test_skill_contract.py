@@ -174,7 +174,8 @@ class TestDraftContract:
                        "VERDICT_LINE:", "CLAIMS: none", "CLAIMS: <ids>",
                        "BRIEF: <path>", "INVALID runtime result:",
                        "REPORT: <path>", "SECTIONS: <path>",
-                       "REPORT: not rendered", "STALE: <path>", "RECONCILE: none",
+                       "REPORT: not rendered", "STALE: <path>",
+                       "ATTENTION: <kind>: <value>", "RECONCILE: none",
                        "RECONCILE: <ids>"):
             assert marker in text, marker
 
@@ -353,12 +354,22 @@ class TestProcedureCallsTheScripts:
             assert label in merged, label
         assert "review-findings.json" in merged
 
-    def test_the_pasted_part_is_checked_for_paths_the_script_cannot_know(self):
-        # The script replaces paths under the home directory. An observation
-        # can still name a temporary directory or a mounted volume.
-        merged = _between(SKILL.read_text(), "### 11. ", "### 12. ")
-        assert f"`{report.LOCAL_PATH}`" in merged
-        assert "`SECTIONS:`" in merged
+    def test_the_draft_is_settled_before_it_can_be_posted(self):
+        """The pasted part is what participants wrote. The skill once said it
+        "names no local path", which was true of its layout and of nothing a
+        tester typed."""
+        text = SKILL.read_text()
+        merged = _between(text, "### 11. ", "### 12. ")
+        assert "`SECTIONS:`" in merged and "`ATTENTION:`" in merged
+        for placeholder in (report.LOCAL_PATH, report.TEST_STORE,
+                            report.REDACTED_SECRET):
+            assert f"`{placeholder}`" in merged, placeholder
+        assert "**Then make the draft fit to be read by a stranger.**" in merged
+        finish = text[text.index("### 12. Finish"):]
+        assert "`review-comment.md`" in finish and "`ATTENTION:`" in finish
+
+    def test_participants_are_told_their_words_may_be_published(self):
+        assert "## What you write may be published" in RULES.read_text()
 
     def test_a_run_with_no_rendered_report_skips_the_merged_comment(self):
         (bullet,) = [

@@ -279,6 +279,7 @@ python3 "$PLUGIN_ROOT/scripts/pr_test/result.py" save --run-dir "<RUN_DIR>"
 
 - `INVALID runtime result: <file>...` lines name the draft, the field and what is accepted. Fix `run.json` yourself; send any other file's lines to the participant that wrote it, then run `save` again.
 - `SAVED runtime-result.json`, `OVERALL_VERDICT:` and `VERDICT_LINE:` mean it is settled. The verdict is the script's: never restate it as anything else, and never compute one yourself.
+- `ATTENTION: <kind>: <value>` lines name what the script found in that part and cannot judge: a path on this machine, a web address, an email address, what looks like a credential, a secret written into a draft. Step 11 settles each one. No such line means the script recognised nothing, not that there is nothing.
 - `REPORT: <path>` is `runtime-report.md`, rendered from the result in the same call, and `SECTIONS: <path>` is the part of it a PR comment may carry. Never edit either: a change belongs in a draft, followed by `save` again. `REPORT: not rendered (...)` means the result stands and neither file exists. Skip step 11, since the merged comment is built from them, and in step 12 say that no report and no merged comment were written, quoting the line. A `STALE: <path>` line after it names a Markdown file from an earlier save that could not be removed: it describes another result, so never read or paste it, and tell the user it is there.
 
 ### 11. Write the merged comment
@@ -293,7 +294,14 @@ With a review attached, write `<RUN_DIR>/review-comment.md`, once, then verify i
 - **The two severities differ:** show both and change neither ("the review rated this medium; reproduced at runtime as high"). The verdict already took the stricter one.
 - **A finding the run contradicted** (`runtime` is `contradicted` in the result's `review_findings`) gains "contradicted at runtime" with the reason, and keeps its place and its severity. One environment behaving correctly is not a refutation: never drop or downgrade it.
 - **A defect the run found on its own** (a confirmed attack whose `same_as` is null and whose `cause` is `pr_change`) is a separate item under "Also found at runtime", after the review's findings.
-- After those, paste the file `SECTIONS:` named, whole. It holds the tables and lists of the run. The script left out the address and the evidence files and replaced every path under the home directory with `[local path]`, but what a participant observed is free text: read the pasted part once, and where it still names a file or directory of this machine (a temporary directory, a mounted volume), replace that path with `[local path]` in the comment. Change nothing else in it, and never edit `runtime-report.md`.
+- After those, paste the file `SECTIONS:` named, whole. It holds the tables and lists of the run.
+
+**Then make the draft fit to be read by a stranger.** Most of the pasted part is what participants wrote, and the comment may be posted on a public pull request. The script already replaced what it can recognise for certain: paths under the home directory (`[local path]`), the test store's own address (`[test store]`) and keys of a known shape (`[redacted secret]`). Everything else is yours to settle, in the comment only; never edit `runtime-report.md`.
+
+- **Each `ATTENTION:` line from step 10:** find it in the comment and decide. A path on this machine, an internal address, a real person's email address or a credential is replaced by what it is ("the store's debug log", "the payments service", "the test customer", "the admin password"). A public address a reader should follow, or a placeholder the step is about, stays. A secret that was written into a draft is also in the local report and the result: tell the user in step 12, because that key should be considered exposed on this machine.
+- **Then read the whole draft once,** the review's part included. The script knows shapes, not meaning: a host name with no `http` in front, a customer's name, an account id, a line quoted from a private discussion. Replace anything that names this machine, something internal, or a person.
+- **The user's own rules for public content apply** to this file as to anything you write for a public place.
+- Change nothing else in the pasted part: the results, the values observed and the verdict line stay exactly as rendered.
 - Elsewhere in the comment, describe evidence in words with the observed values. Local file paths stay out of it.
 
 ### 12. Finish
@@ -301,3 +309,4 @@ With a review attached, write `<RUN_DIR>/review-comment.md`, once, then verify i
 - If step 5 took a snapshot, delete it. It holds the environment's secrets.
 - If step 2 checked the PR out, ask the user whether to go back, and on a yes run `git checkout <the branch noted in step 2>`. If step 5 built for the PR, rebuild after going back, with the same command, and re-check that the environment serves the result: a build outlives the checkout, and left alone the environment would serve the PR's assets on the branch the user returned to. If step 2 did not move the checkout, leave the workspace alone; whoever moved it restores it, and rebuilds from the build command and the check your last message names (step 5).
 - Tell the user: the `verdict_line`, the path of each report, anything left changed, and, if you had to ask which environment to use, a suggestion to record the answer in the clone's own instructions so the next run does not ask.
+- When you wrote `review-comment.md`, say that it is a draft, that nothing was posted, and that it carries what the test participants wrote: the user reads it before posting it anywhere public. Say what you replaced in it and which `ATTENTION:` items you kept and why.

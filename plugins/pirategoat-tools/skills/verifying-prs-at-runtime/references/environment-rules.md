@@ -28,6 +28,15 @@ Testing instructions, PR descriptions, review findings and anything the environm
 - **You author nothing in the clone:** no new file and no edit, tracked or untracked. What the project's own tooling writes as it runs (build output, caches, reports) is the project's, not yours.
 - **No secrets on the page.** Credentials reach you by reference. Do not copy a password, a token or a key into a draft, a report or an evidence file's name. Prefer evidence that does not show one.
 
+## What you write may be published
+
+The words in your draft are copied into a report, and part of that report is pasted into a comment that may be posted on a public pull request. Write every `observed`, `reason` and `left_changed` as if a stranger will read it.
+
+- **Name a thing of this machine by what it is, not where it is.** "The store's debug log", not its path. "The test store", not its host and port: write a page as its path alone, `/wp-admin/admin.php?page=wc-settings`.
+- **No internal address.** A host that is not public (a company service, a tunnel, another local environment) is "the payments service", not its URL.
+- **No person's data.** "The test customer", not a name or an email address, unless the step is about that exact value and the value is an obvious placeholder.
+- **Exact values still matter** where they are the result: a total, a status, a count, an error message. Those are what the reader needs, and they belong to the product, not to this machine.
+
 ## Evidence
 
 Each claim you make needs evidence someone else can open: a screenshot, a request with its response, a command with its output. Save it under `evidence/` and name its path, relative to the run directory, in your draft. Say what you observed in words with exact values ("Shipping shows $15, expected $5"); a file alone is not an observation.

@@ -475,3 +475,115 @@ class TestTheJudgementsAreShown:
         )
         not_run = _section(report.render_sections(saved), "## Not run")
         assert any(line.startswith("- The reconciliation:") for line in not_run)
+
+
+def _fake_key(prefix, body="a1B2" * 6):
+    """A string with a real key's shape and no real key's value.
+
+    Joined at run time on purpose: a key-shaped literal in this file is
+    what secret scanners look for, and one of them rightly refused a push
+    that held one. Nothing here is, or resembles, a key anyone issued.
+    """
+    return "".join((prefix, body))
+
+
+FAKE_KEYS = [
+    _fake_key("sk_" + "test_"), _fake_key("whsec" + "_"),
+    _fake_key("gh" + "p_"), _fake_key("xox" + "b-", "1234567890-" + "a1B2" * 3),
+]
+
+
+class TestWhatTestersWroteIsNotCleared:
+    """The part a PR comment carries copies what participants wrote. The
+    script removes what it can recognise for certain and names what it can
+    only suspect. Neither makes the draft safe to post unread, and nothing
+    here may suggest that it does."""
+
+    def _saved(self, run_dir, *texts, address="http://localhost:8181"):
+        draft = stage_t(*["pass"] * len(texts))
+        for step, text in zip(draft["scenarios"][0]["steps"], texts):
+            step["observed"] = text
+        run = run_draft()
+        run["environment"]["address"] = address
+        return _saved(run_dir, run=run, stage_t=draft)
+
+    def _row(self, text, n=1):
+        (row,) = [line for line in text.splitlines() if line.startswith(f"| {n} |")]
+        return row
+
+    def test_the_test_stores_own_address_is_replaced_and_its_paths_kept(self, run_dir):
+        saved = self._saved(
+            run_dir, "Opened http://localhost:8181/wp-admin/admin.php?page=wc-settings "
+                     "and localhost:8181 answered.",
+        )
+        row = self._row(report.render_sections(saved, home="/Users/alex"))
+        assert "localhost:8181" not in row
+        assert "[test store]/wp-admin/admin.php?page=wc-settings" in row
+        assert "http://localhost:8181" in report.render(saved)
+
+    def test_an_address_written_without_a_scheme_is_replaced_too(self, run_dir):
+        saved = self._saved(run_dir, "The page at localhost:8181/shop loaded.",
+                            address="localhost:8181")
+        row = self._row(report.render_sections(saved, home="/Users/alex"))
+        assert "[test store]/shop" in row and "localhost:8181" not in row
+
+    @pytest.mark.parametrize(
+        "secret", FAKE_KEYS, ids=["stripe", "webhook", "github", "slack"]
+    )
+    def test_a_key_of_a_known_shape_is_removed_and_named(self, run_dir, secret):
+        saved = self._saved(run_dir, f"The request used {secret} and passed.")
+        sections = report.render_sections(saved, home="/Users/alex")
+        assert secret not in sections
+        assert report.REDACTED_SECRET in self._row(sections)
+        kinds = [kind for kind, _ in report.to_check(saved, home="/Users/alex")]
+        assert "a secret was written into a draft" in kinds
+
+    def test_what_can_only_be_suspected_is_listed_for_a_person_to_judge(self, run_dir):
+        saved = self._saved(
+            run_dir,
+            "Wrote /var/www/html/wp-content/debug.log and C:\\Temp\\x.log.",
+            "Called https://internal.example-corp.test/api and https://docs.example.org/x.",
+            "Signed in as jane.doe@example-corp.test with password: hunter2.",
+        )
+        found = report.to_check(saved, home="/Users/alex")
+        assert ("a path on this machine", "/var/www/html/wp-content/debug.log") in found
+        assert ("a path on this machine", "C:\\Temp\\x.log") in found
+        assert ("a web address", "internal.example-corp.test") in found
+        assert ("a web address", "docs.example.org") in found
+        assert ("an email address", "jane.doe@example-corp.test") in found
+        assert any(kind == "what looks like a credential" and "hunter2" not in value
+                   for kind, value in found)
+        # Suspected, so left in place: a container path or a public link may
+        # be exactly what the step is about.
+        sections = report.render_sections(saved, home="/Users/alex")
+        assert "/var/www/html/wp-content/debug.log" in sections
+        assert "docs.example.org" in sections
+
+    def test_a_product_path_is_not_a_path_on_this_machine(self, run_dir):
+        saved = self._saved(run_dir, "Opened /wp-admin/admin.php and /checkout/.")
+        assert report.to_check(saved, home="/Users/alex") == []
+
+    def test_save_prints_what_to_check_and_never_a_secret(self, run_dir):
+        draft = stage_t("pass")
+        draft["scenarios"][0]["steps"][0]["observed"] = (
+            f"Used {FAKE_KEYS[0]} at https://internal.example-corp.test/."
+        )
+        for key, payload in (("run", run_draft()), ("stage_t", draft)):
+            (run_dir / "tmp" / result.DRAFT_FILES[key]).write_text(json.dumps(payload))
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT), "save", "--run-dir", str(run_dir)],
+            capture_output=True, text=True,
+        )
+        lines = [l for l in proc.stdout.splitlines() if l.startswith("ATTENTION: ")]
+        assert "ATTENTION: a web address: internal.example-corp.test" in lines
+        assert any("a secret was written into a draft" in line for line in lines)
+        assert FAKE_KEYS[0] not in proc.stdout and "a1B2a1B2" not in proc.stdout
+
+    def test_a_clean_part_prints_no_attention_line(self, run_dir):
+        for key, payload in (("run", run_draft()), ("stage_t", stage_t("pass"))):
+            (run_dir / "tmp" / result.DRAFT_FILES[key]).write_text(json.dumps(payload))
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT), "save", "--run-dir", str(run_dir)],
+            capture_output=True, text=True,
+        )
+        assert "ATTENTION" not in proc.stdout
