@@ -325,8 +325,43 @@ class TestProcedureCanBeFollowed:
         assert "blocked" in result.STEP_RESULTS
         assert "not_runnable" in result.ATTACK_RESULTS
 
-    def test_the_rule_against_authoring_in_the_clone_has_its_label(self):
-        assert "**You author nothing in the clone:**" in RULES.read_text()
+    def test_the_rules_say_what_may_be_changed_and_what_never_may(self):
+        """The rules once forbade any edit to the clone and were silent on
+        code or settings in the store. One run refused to add a file and
+        fell back to calling internal code; one added throwaway plugins;
+        one cut an attack because it needed a setting changed."""
+        text = RULES.read_text()
+        allowed = _between(text, "## What you may change", "## What every change costs")
+        for label in ("**Store settings and data.**", "**Extensions and themes.**",
+                      "**Throwaway code in the environment.**",
+                      "**The clone itself.**"):
+            assert label in allowed, label
+        cost = _between(text, "## What every change costs", "## What you may never do")
+        assert "git status --porcelain" in cost
+        assert "`changes`" in cost and "`left_changed`" in cost
+        never = _between(text, "## What you may never do", "## Where you write")
+        for word in ("remote", "cautions", "commit", "stash"):
+            assert word in never, word
+
+    def test_stage_b_is_shown_every_route(self):
+        text = STAGE_B.read_text()
+        assert f"<{' | '.join(result.ROUTES)}>" in text
+        for route in result.ROUTES:
+            assert f"| `{route}` |" in text, route
+
+    def test_the_clone_is_checked_after_every_participant(self):
+        """Participants may change the clone while they work. The check
+        that they put it back is the orchestrator's, before anyone else
+        runs on it."""
+        text = SKILL.read_text()
+        assert "git status --porcelain" in _between(text, "### 2. ", "### 3. ")
+        (paragraph,) = [
+            line for line in text.splitlines()
+            if line.startswith("**After every participant.**")
+        ]
+        assert "git status --porcelain" in paragraph
+        assert "git rev-parse HEAD" in paragraph
+        assert "STOP" in paragraph
 
 
 class TestProcedureCallsTheScripts:

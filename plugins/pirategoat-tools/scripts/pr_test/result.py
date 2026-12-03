@@ -101,6 +101,10 @@ STEP_RESULTS = ("pass", "fail", "blocked", "skipped")
 # anyone repeated the attack. Every defect is confirmed first and then given a
 # cause by the reconciler.
 ATTACK_RESULTS = ("reproduced", "held", "not_runnable")
+# How an attack was driven, strongest evidence first. A probe calls the
+# product's code directly: it shows what the code does, not that a user can
+# reach it, and a reader has to be able to tell the two apart.
+ROUTES = ("ui", "api", "cli", "probe")
 # What caused a confirmed claim. Only the first raises the verdict.
 CAUSES = ("pr_change", "pre_existing", "instructions", "environment")
 PR_CAUSED = CAUSES[0]
@@ -149,8 +153,8 @@ _DEFECT_FIELDS = ("id", "scenario", "step", "problem")
 _STAGE_B_FIELDS = ("attacks", "cut", "findings_not_attempted", "left_changed")
 _NOT_ATTEMPTED_FIELDS = ("id", "reason")
 _ATTACK_FIELDS = (
-    "id", "target", "hypothesis", "method", "source", "result", "observed",
-    "severity", "repro_steps", "evidence",
+    "id", "target", "hypothesis", "method", "source", "route", "changes",
+    "result", "observed", "severity", "repro_steps", "evidence",
 )
 _CONFIRMATION_FIELDS = ("claims", "left_changed")
 _CLAIM_FIELDS = ("id", "confirmed", "observed", "evidence")
@@ -601,6 +605,8 @@ def _validate_stage_b(stage, problems):
                 f"{here}.source is {source!r}; use a review finding id (f3), a "
                 "Verify item (V2), a scenario (T1) or diff"
             )
+        _one_of(attack.get("route"), ROUTES, f"{here}.route", problems)
+        _text_list(attack.get("changes"), f"{here}.changes", problems)
         _one_of(attack.get("result"), ATTACK_RESULTS, f"{here}.result", problems)
         _text_list(attack.get("evidence"), f"{here}.evidence", problems)
         result = attack.get("result")
@@ -1314,6 +1320,13 @@ def claims_brief(stage_t, stage_b):
             continue
         lines.append(f"## {attack['id']}: {_one_line(attack['target'])}")
         lines.append("")
+        lines.append(f"Driven through: {report.ROUTE_LABELS[attack['route']]}")
+        lines.append("")
+        if attack["changes"]:
+            lines.append("Make these changes first, and put them back afterwards:")
+            lines.append("")
+            lines += [f"- {_one_line(change)}" for change in attack["changes"]]
+            lines.append("")
         lines.append("Perform these steps in order:")
         lines.append("")
         for number, repro_step in enumerate(attack["repro_steps"], start=1):
@@ -1363,6 +1376,11 @@ def reconcile_brief(facts):
                 f"- Target: {_one_line(attack['target'])}",
                 f"- Hypothesis: {_one_line(attack['hypothesis'])}",
                 f"- Method: {_one_line(attack['method'])}",
+                f"- Driven through: {report.ROUTE_LABELS[attack['route']]}",
+                "- Changed for it: " + (
+                    " ".join(_one_line(change) for change in attack["changes"])
+                    or "nothing"
+                ),
                 f"- The first tester observed: {_one_line(attack['observed'])}",
                 "- The confirmer observed: "
                 f"{_one_line(claims[attack['id']]['observed'])}", "",

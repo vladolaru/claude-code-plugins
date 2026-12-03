@@ -108,6 +108,14 @@ The skill requires no file name and no layout from the reviewed clone. Preflight
 
 A clone's instructions about its own environment win over anything inferred, which is how a maintainer's own convention keeps working without the plugin naming it. `tests/pr_test/test_skill_contract.py` fails if a skill file starts naming an environment document.
 
+## What a participant may change
+
+Anything local that it can put back: store settings and data, extensions and themes, throwaway code in the environment, and the clone itself. The first rules forbade any edit to the clone and said nothing about code or settings in the store. Three live runs read that three ways. One refused to add a file to the store and fell back to calling internal methods, which shows what the code does and not that a user can get there. One added throwaway plugins inside the container and got its evidence from real screens. One cut an attack because it "needs a store setting change", which the rules had always allowed. The reading decided how strong the evidence was, so the rules now say it, and the maintainer's ruling was to allow more, not less: it is local code, and the battle test should not be limited without need.
+
+The price is stated in the same place. A participant notes what it found, puts it back, checks that it did (for the clone, `git status --porcelain` and `HEAD`), and records what it changed. Each attack carries a `route` (the UI, the API, the command line, or a code-level probe) and a `changes` list; the second tester gets both and sets up the same; the report shows both. The orchestrator checks the clone after every participant and stops if it is not as it was.
+
+What stays out of bounds: remote hosts and other environments, recreating or resetting the environment itself, anything the clone's own cautions forbid, and the checkout's history (no commit, stash, branch switch or reset).
+
 ## State: cleanup by default, snapshot by declaration
 
 Every participant removes what it created through the product's own means and lists what it could not undo. The plugin holds no export or restore logic, for two reasons found when this was designed: setups differ (a CLI inside a Compose container in one clone, wp-env in another), and a database restore is not a full baseline for a connected environment, because the services the environment talks to keep whatever the run created.

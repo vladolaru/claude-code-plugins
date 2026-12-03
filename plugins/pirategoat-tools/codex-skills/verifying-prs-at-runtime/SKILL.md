@@ -66,7 +66,7 @@ First, the tree must hold no local edits. A run over edited files tests somethin
 git status --porcelain --untracked-files=no
 ```
 
-Any output: STOP, list the files, and ask the user to commit them or set them aside. Do not set them aside yourself: untracked files stay where they are throughout, and they may include the clone's own environment instructions, which step 5 reads.
+Any output: STOP, list the files, and ask the user to commit them or set them aside. Then note what `git status --porcelain` prints with untracked files included: that is the state every participant returns the clone to. Do not set them aside yourself: untracked files stay where they are throughout, and they may include the clone's own environment instructions, which step 5 reads.
 
 Then compare `git rev-parse HEAD` with `headRefOid`:
 
@@ -132,6 +132,8 @@ Instructions the clone carries about its own environment win over anything you i
 - **A build is needed:** run the build the clone's instructions or scripts give. Step 1 settled whether this PR's code may run here. A build outlives the checkout, so from here on, however the run ends, a STOP included, your last message names the build command and the check that proves its result: whoever goes back to another branch owes the same rebuild, and after a STOP that is the user or the caller, not you.
 - **A command from a file this PR changes** (to start, build, or take a snapshot) is read before it runs, like any command in the testing instructions: the PR's author wrote it.
 - **The clone declares a snapshot procedure** (commands to take a snapshot, restore it, and flush afterwards): take the snapshot into `<RUN_DIR>/`, and tell the user the environment will be reset to it after each participant and must not be used during the run. With no declared procedure, take none; participants clean up after themselves.
+
+**After every participant.** Participants may change the store and the clone while they work, and must put both back. Before the next one starts, check the clone: `git status --porcelain` prints what step 2 noted, `git rev-parse HEAD` is the tested commit, and the build check in the brief still passes. If it does not, send that participant back once to restore what it changed. If the clone is still changed, STOP as for a failed restore below, and tell the user what differs; do not clean up with a reset yourself.
 
 **Restoring a snapshot.** Where you took one, restore it each time a participant returns, before the next one starts. If a restore fails, STOP the run: start no further participant, do not save, do not delete the snapshot, and tell the user where it is and which drafts exist. The environment is in an unknown state and nothing run in it can be trusted.
 
@@ -237,7 +239,7 @@ The environment: <RUN_DIR>/environment-brief.md
 The claims: <BRIEF path>
 Save evidence under: <RUN_DIR>/evidence/
 
-First re-check the build proof the environment brief records. Then perform each claim once, exactly as its steps say, and record what you observe. A step marked as not performed by the first tester is not yours to perform either.
+First re-check the build proof the environment brief records. Then perform each claim once, exactly as its steps say, through the route it names, and record what you observe. Where a claim lists changes, make the same ones first and put them back afterwards. A step marked as not performed by the first tester is not yours to perform either.
 
 Write <RUN_DIR>/tmp/confirmation.json:
 {"claims": [{"id": "<claim id>", "confirmed": <true | false | null>, "observed": "<what you observed>", "evidence": ["evidence/<file>"]}], "left_changed": ["<what you could not undo>"]}

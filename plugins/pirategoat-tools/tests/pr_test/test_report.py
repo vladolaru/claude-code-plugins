@@ -109,8 +109,8 @@ class TestWhatTheReportSays:
             confirmation=claims(B1=True),
         )
         battle = _section(report.render(saved), report.ATTACKS_HEADING)
-        assert "| B1 | Refund amount | diff | reproduced (confirmed) | high |" in battle
-        assert "| B2 | Refund amount | diff | held |  |" in battle
+        assert "| B1 | Refund amount | diff | the UI | reproduced (confirmed) | high |" in battle
+        assert "| B2 | Refund amount | diff | the UI | held |  |" in battle
         assert "1. Open the order." in battle and "2. Refund 0.001." in battle
 
     def test_a_defect_the_pr_did_not_cause_is_reported_apart_with_its_steps(
@@ -151,11 +151,28 @@ class TestWhatTheReportSays:
                        stage_t=stage_t("pass"), stage_b=draft)
         text = report.render_sections(saved)
         attacks = _section(text, report.ATTACKS_HEADING)
-        assert "| B1 | Refund amount | f1 | held |  |" in attacks
+        assert "| B1 | Refund amount | f1 | the UI | held |  |" in attacks
         assert "- f2: A naming issue." in attacks
         assert "- Finding f2 was not attempted: A naming issue." in _section(
             text, "## Not run"
         )
+
+    def test_the_report_says_how_each_attack_was_driven_and_what_it_changed(
+        self, run_dir
+    ):
+        saved = _saved(
+            run_dir, run=run_draft(battle=True), stage_t=stage_t("pass"),
+            stage_b=stage_b(
+                attack("B1", "reproduced", "low", route="probe",
+                       changes=["Store decimals set to 3.", "A throwaway plugin."]),
+                attack("B2", "held", route="api"),
+            ),
+            confirmation=claims(B1=True),
+        )
+        attacks = _section(report.render_sections(saved), report.ATTACKS_HEADING)
+        assert "| B1 | Refund amount | diff | a code-level probe | reproduced (confirmed) | low |" in attacks
+        assert "| B2 | Refund amount | diff | the API | held |  |" in attacks
+        assert "Changed for this attack: Store decimals set to 3. A throwaway plugin." in attacks
 
     def test_what_did_not_run_is_listed_with_its_reason(self, run_dir):
         blocked = stage_t("pass", "blocked")

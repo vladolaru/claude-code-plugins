@@ -46,6 +46,10 @@ CAUSE_LABELS = {
     "instructions": "the testing instructions",
     "environment": "the environment",
 }
+ROUTE_LABELS = {
+    "ui": "the UI", "api": "the API", "cli": "the command line",
+    "probe": "a code-level probe",
+}
 STATUS_LABELS = {
     "supported": "supported", "contradicted": "contradicted",
     "not_exercised": "not exercised", "not_observable": "not observable by running",
@@ -159,6 +163,12 @@ def _defect(attack, note=None):
     lines = [title, "", f"Observed: {one_line(attack['observed'])}", ""]
     if note:
         lines += [note, ""]
+    if attack["changes"]:
+        lines += [
+            "Changed for this attack: "
+            + " ".join(one_line(change) for change in attack["changes"]),
+            "",
+        ]
     return lines + _numbered(attack["repro_steps"]) + [""]
 
 
@@ -184,9 +194,10 @@ def _attacks(result):
         lines += ["No attacks were run.", ""]
     else:
         lines += _table(
-            ("Id", "Target", "Source", "Result", "Severity"),
+            ("Id", "Target", "Source", "Driven through", "Result", "Severity"),
             [
                 (attack["id"], attack["target"], attack["source"],
+                 ROUTE_LABELS[attack["route"]],
                  _settled(attack, "reproduced"), attack["severity"] or "")
                 for attack in attacks
             ],

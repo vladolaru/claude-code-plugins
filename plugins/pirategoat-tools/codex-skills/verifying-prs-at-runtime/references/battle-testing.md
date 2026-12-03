@@ -13,7 +13,17 @@ Read stage T's draft and, when your brief names them, the review findings, the c
 - its **target**: the changed behavior it goes after;
 - its **hypothesis**: what you expect to go wrong, and why;
 - its **method**: what you will do;
-- its **source**, exactly one of: a review finding's id (`f3`), a Verify item's id (`V2`), a stage T scenario (`T1`), or `diff`.
+- its **source**, exactly one of: a review finding's id (`f3`), a Verify item's id (`V2`), a stage T scenario (`T1`), or `diff`;
+- its **route**: how you drive it.
+
+| Route | What it is |
+|---|---|
+| `ui` | The screens a merchant or a shopper uses, in a browser. The strongest evidence. |
+| `api` | Requests to the product's public HTTP interfaces. |
+| `cli` | The product's own command line, used as an administrator would. |
+| `probe` | The product's code called directly, with input you built. The last resort: it shows what the code does, not that a user can get there. Say in `method` why nothing else reached it. |
+
+Do not settle for a weaker route because a stronger one needs setup. The environment rules let you change a setting, install an extension, add throwaway code to the store or edit the clone, as long as you put it back. Whatever you changed for an attack goes in its **changes**, one line each: the second tester sets up the same.
 
 ### The findings pass
 
@@ -69,6 +79,8 @@ Clean up as the environment rules say, then write the draft to the path in your 
       "hypothesis": "<what you expected to go wrong, and why>",
       "method": "<what you did>",
       "source": "<f3 | V2 | T1 | diff>",
+      "route": "<ui | api | cli | probe>",
+      "changes": ["<what you changed to make this attack possible, one line each; put back afterwards>"],
       "result": "<reproduced | held | not_runnable>",
       "observed": "<what you observed, with exact values>",
       "severity": "<critical | high | medium | low | info, only when reproduced; otherwise null>",
@@ -84,4 +96,4 @@ Clean up as the environment rules say, then write the draft to the path in your 
 }
 ```
 
-Every field is required. `evidence`, `cut`, `findings_not_attempted` and `left_changed` may be empty lists.
+Every field is required. `changes`, `evidence`, `cut`, `findings_not_attempted` and `left_changed` may be empty lists.

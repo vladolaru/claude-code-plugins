@@ -45,10 +45,12 @@ def stage_t(*outcomes):
     }
 
 
-def attack(attack_id="B1", outcome="held", severity=None, source="diff"):
+def attack(attack_id="B1", outcome="held", severity=None, source="diff",
+           route="ui", changes=()):
     return {
         "id": attack_id, "target": "Refund amount", "hypothesis": "h",
-        "method": "m", "source": source, "result": outcome,
+        "method": "m", "source": source, "route": route,
+        "changes": list(changes), "result": outcome,
         "observed": "The total went negative.", "severity": severity,
         "repro_steps": ["Open the order.", "Refund 0.001."] if outcome == "reproduced" else None,
         "evidence": [],

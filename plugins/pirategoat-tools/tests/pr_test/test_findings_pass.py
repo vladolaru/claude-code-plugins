@@ -132,6 +132,44 @@ class TestEveryOwedFindingIsAccountedFor:
         assert any(expected in problem for problem in problems), problems
 
 
+class TestHowAnAttackWasDriven:
+    """Three live runs read "what may I change" three ways, and the reading
+    decided whether a defect was shown on a real screen or by calling code
+    directly. The record now says which, and what was changed to get there."""
+
+    def _stage_b(self, **fields):
+        draft = stage_b(attack("B1", "reproduced", "low"))
+        draft["attacks"][0].update(fields)
+        return draft
+
+    @pytest.mark.parametrize(("fields", "expected"), [
+        ({"route": "reflection"},
+         "attacks[0].route is 'reflection' (allowed: ui, api, cli, probe)"),
+        ({"changes": "none"}, "attacks[0].changes must be a list of non-empty strings"),
+        ({"changes": [""]}, "attacks[0].changes must be a list of non-empty strings"),
+    ])
+    def test_the_route_and_the_changes_are_checked(self, run_dir, fields, expected):
+        saved, problems = _save(
+            run_dir, run=run_draft(battle=True), stage_t=stage_t("pass"),
+            stage_b=self._stage_b(**fields),
+        )
+        assert saved is None
+        assert any(expected in problem for problem in problems), problems
+
+    def test_the_second_tester_is_told_how_and_what_to_set_up(self):
+        draft = self._stage_b(
+            route="probe",
+            changes=["A must-use plugin that registers the bank gateway twice."],
+        )
+        brief = result.claims_brief(stage_t("pass"), draft)
+        assert "Driven through: a code-level probe" in brief
+        assert "- A must-use plugin that registers the bank gateway twice." in brief
+
+    def test_every_route_has_a_name_a_reader_can_use(self):
+        from pr_test import report
+        assert set(report.ROUTE_LABELS) == set(result.ROUTES)
+
+
 class TestTheBattleTestStaysAWord:
     def test_without_battle_an_attack_must_come_from_a_finding(
         self, run_dir, tmp_path

@@ -16,7 +16,7 @@ Read the PR's description. Find its testing instructions by judgment: PR templat
 - Number the steps from 1 within each scenario. Each step carries the **action** and the **expected result** as the author wrote them. Keep the author's words; do not tidy them.
 - Many steps state no result ("Go to WooCommerce > Settings"). For those, write `(none stated)` as the expected result and do not invent one.
 - Automated checks the instructions list (a command to run, often in a collapsed block) are their own scenario. They are the project's own tooling, run from the clone.
-- Setup the instructions state (a plugin to activate, a product to create, a setting to change) is steps too. Perform it in the environment as it stands.
+- Setup the instructions state (a plugin to activate, a product to create, a setting to change) is steps too. Perform it in the environment as it stands. The environment rules let you change settings, install extensions, add throwaway code or edit the clone when a stated prerequisite needs it; the steps themselves you perform as written.
 
 ## 3. Perform every step
 
