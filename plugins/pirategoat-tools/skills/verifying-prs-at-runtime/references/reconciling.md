@@ -13,13 +13,13 @@ A confirmed claim is a failure two testers saw: a failed testing step, or a repr
 | Cause | When |
 |---|---|
 | `pr_change` | The diff changes the code that produces the failure. Your reason names the hunk. |
-| `pre_existing` | The failure is real and the diff does not touch its cause: the same steps would fail on the base branch. Your reason says how the diff shows that. |
+| `pre_existing` | The failure is real and the diff does not touch its cause: the same steps would fail on the base branch. Your reason says how the diff shows that. It then counts for nothing against the PR and is listed for the project to follow up, so be sure of it. |
 | `instructions` | The product did what the PR intends, and the instruction is wrong: a stale value, a missing prerequisite, a step out of order. A failed step only, never an attack. |
 | `environment` | The cause is this store's state or configuration, and neither the code nor the instruction: a currency, a missing plugin, data an earlier step left. |
 
 You are the only one who judges cause. The stage that found the defect was told not to, and may have said in its observation what it saw; that is evidence for you to check against the diff, not a verdict.
 
-When you cannot tell, the cause is `pr_change`. The other three excuse the PR from a change request, so each needs evidence you can point at. A doubt is not evidence.
+When you cannot tell, the cause is `pr_change`. The other three excuse the PR from a change request, and `pre_existing` excuses it altogether: an older defect does not move the verdict at all. So each needs evidence you can point at. A doubt is not evidence.
 
 Then say whether the claim is the same issue as a review finding. `same_as` is that finding's id, or `null`.
 

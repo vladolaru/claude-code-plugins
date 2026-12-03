@@ -124,16 +124,34 @@ class TestWhatTheReportSays:
             reconciliation=reconciliation(
                 claims=[judged("B1", "pre_existing"), judged("B2")]),
         )
-        battle = _section(report.render_sections(saved), report.ATTACKS_HEADING)
-        caused, not_caused = (
-            battle.index("### Confirmed defects"),
-            battle.index("### Defects this PR did not cause"),
-        )
-        assert caused < battle.index("#### B2: Refund amount (low)") < not_caused
-        assert battle.index("#### B1: Refund amount (high)") > not_caused
-        assert battle.count("1. Open the order.") == 2
+        text = report.render_sections(saved)
+        battle = _section(text, report.ATTACKS_HEADING)
+        assert "#### B2: Refund amount (low)" in battle
+        assert "#### B1: Refund amount (high)" not in battle
         assert any("cause: a defect this PR did not cause" in row
                    for row in battle if row.startswith("| B1 |"))
+        older = _section(text, report.FOLLOW_UP_HEADING)
+        assert "### B1: Refund amount (high)" in older
+        assert "1. Open the order." in older
+        assert not older[0].startswith("#"), "the section opens by saying what it is"
+
+    def test_a_step_that_failed_on_an_older_defect_is_listed_to_follow_up(
+        self, run_dir
+    ):
+        saved = _saved(
+            run_dir, run=run_draft(), stage_t=stage_t("pass", "fail"),
+            confirmation=claims(T1_2=True),
+            reconciliation=reconciliation(claims=[judged("T1.2", "pre_existing")]),
+        )
+        older = _section(report.render_sections(saved), report.FOLLOW_UP_HEADING)
+        assert "### T1.2: Refund an order, step 2" in older
+        assert "Do thing 2." in " ".join(older)
+        assert report.follow_ups(saved) == [("T1.2", "Refund an order, step 2")]
+
+    def test_a_run_with_no_older_defect_has_no_follow_up_section(self, run_dir):
+        saved = _saved(run_dir, run=run_draft(), stage_t=stage_t("pass"))
+        assert report.FOLLOW_UP_HEADING not in report.render_sections(saved)
+        assert report.follow_ups(saved) == []
 
     def test_a_run_not_asked_for_a_battle_stage_has_no_battle_section(self, run_dir):
         saved = _saved(run_dir, run=run_draft(), stage_t=stage_t("pass"))
@@ -482,7 +500,7 @@ class TestTheJudgementsAreShown:
 
     def test_what_the_pr_did_not_cause_is_listed_apart(self, run_dir, tmp_path):
         saved, text = self._sections(run_dir, tmp_path)
-        apart = _section(text, "## Confirmed, and not caused by this PR's change")
+        apart = _section(text, "## Confirmed, and caused by the environment")
         assert apart == [
             "- T1.4: the environment. Why T1.4 has this cause.",
         ]

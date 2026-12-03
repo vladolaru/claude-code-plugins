@@ -211,7 +211,8 @@ def summarize(scenarios, attacks, findings=None, verify=None):
                 unrepeated_failed_steps += step.get("confirmed") is None
     attack_counts = {result: 0 for result in ATTACK_RESULTS}
     by_severity = {severity: 0 for severity in VALID_SEVERITIES}
-    unrepeated_defects = defects_not_caused = 0
+    unrepeated_defects = 0
+    by_other_cause = {cause: 0 for cause in ("pre_existing", "environment")}
     shown = {}  # finding id -> the strictest severity the run showed it at
     union = []
     for attack in attacks or []:
@@ -222,7 +223,7 @@ def summarize(scenarios, attacks, findings=None, verify=None):
         if attack.get("confirmed") is not True:
             continue
         if (attack.get("cause") or PR_CAUSED) != PR_CAUSED:
-            defects_not_caused += 1
+            by_other_cause[attack["cause"]] += 1
             continue
         by_severity[attack["severity"]] += 1
         same_as = attack.get("same_as")
@@ -245,7 +246,7 @@ def summarize(scenarios, attacks, findings=None, verify=None):
         "confirmed_failed_steps": failed_by_cause[PR_CAUSED],
         "failed_steps_by_cause": failed_by_cause,
         "confirmed_defects_by_severity": by_severity,
-        "defects_not_caused": defects_not_caused,
+        "defects_by_other_cause": by_other_cause,
         "union_verdict": derive_review_state(union)["verdict"],
         "unrepeated_failed_steps": unrepeated_failed_steps,
         "unrepeated_defects": unrepeated_defects,
@@ -286,8 +287,9 @@ def overall_verdict(review_verdict, summary):
     if by_cause[PR_CAUSED]:
         candidates.append("REQUEST_CHANGES")
     if (
-        sum(by_cause.values()) - by_cause[PR_CAUSED]
-        or summary["defects_not_caused"]
+        by_cause["instructions"]
+        or by_cause["environment"]
+        or summary["defects_by_other_cause"]["environment"]
         or summary["unrepeated_failed_steps"]
         or summary["unrepeated_defects"]
     ):
@@ -357,9 +359,14 @@ def _attacks_clause(summary, attacks_ran):
         clause = f"{defects} of {_plural(total, 'attack')} reproduced a defect ({detail})"
     else:
         clause = f"none of {_plural(total, 'attack')} reproduced a defect"
-    not_caused = summary["defects_not_caused"]
-    if not_caused:
-        clause += f", {not_caused} reproduced a defect this PR did not cause"
+    other = summary["defects_by_other_cause"]
+    if other["pre_existing"]:
+        clause += (
+            f", {other['pre_existing']} reproduced a defect this PR did not cause"
+        )
+    if other["environment"]:
+        clause += f", {other['environment']} reproduced a defect of the environment"
+    not_caused = sum(other.values())
     unrepeated = summary["unrepeated_defects"]
     if unrepeated:
         clause += f", {unrepeated} could not be independently repeated"
@@ -1486,6 +1493,11 @@ def run_save(args):
     print(f"SAVED {PR_TEST_ARTIFACTS['runtime_result']}")
     print(f"OVERALL_VERDICT: {result['overall_verdict']}")
     print(f"VERDICT_LINE: {result['verdict_line']}")
+    # Defects that predate the PR move no verdict, so nothing above mentions
+    # them by name. They are named here, where the run is closed, so they
+    # are recorded and followed up instead of being lost in a table.
+    for claim_id, label in report.follow_ups(result):
+        print(f"FOLLOW_UP: {claim_id}: {label}")
     # The report is derived from the result just saved. If rendering fails,
     # the result stands and no report is left behind to disagree with it.
     report_path = pr_test_artifact_path(args.run_dir, "runtime_report")

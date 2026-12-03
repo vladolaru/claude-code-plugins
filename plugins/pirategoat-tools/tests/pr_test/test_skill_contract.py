@@ -175,7 +175,8 @@ class TestDraftContract:
                        "BRIEF: <path>", "INVALID runtime result:",
                        "REPORT: <path>", "SECTIONS: <path>",
                        "REPORT: not rendered", "STALE: <path>",
-                       "ATTENTION: <kind>: <value>", "RECONCILE: none",
+                       "ATTENTION: <kind>: <value>", "FOLLOW_UP: <id>: <what>",
+                       "RECONCILE: none",
                        "RECONCILE: <ids>"):
             assert marker in text, marker
 
@@ -433,6 +434,18 @@ class TestProcedureCallsTheScripts:
             if "`REPORT: not rendered" in line
         ]
         assert "step 11" in bullet and "step 12" in bullet
+
+    def test_an_older_defect_is_handed_to_the_user_and_never_asked_of_the_author(
+        self
+    ):
+        """It does not move the verdict, so nothing in the verdict names it.
+        Unless the closing message does, it is lost in a table."""
+        text = SKILL.read_text()
+        merged = _between(text, "### 11. ", "### 12. ")
+        assert "**A defect that predates the PR**" in merged
+        assert "`pre_existing`" in merged
+        finish = text[text.index("### 12. Finish"):]
+        assert "`FOLLOW_UP:`" in finish
 
     def test_the_merge_reads_the_reconcilers_fields(self):
         # The comment follows the judgements in the result. Matching by what

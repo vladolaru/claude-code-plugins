@@ -14,7 +14,7 @@ REVIEWS = [None, *result.PUBLISHED_VERDICTS]
 
 
 def _summary(failed=0, steps=None, attacks=None, unrepeated_steps=0,
-             unrepeated_defects=0, other_causes=None, not_caused=0,
+             unrepeated_defects=0, other_causes=None, older=0, environment=0,
              findings=None, **severities):
     by_severity = {severity: 0 for severity in VALID_SEVERITIES}
     by_severity.update(severities)
@@ -26,7 +26,7 @@ def _summary(failed=0, steps=None, attacks=None, unrepeated_steps=0,
         "confirmed_failed_steps": failed,
         "failed_steps_by_cause": by_cause,
         "confirmed_defects_by_severity": by_severity,
-        "defects_not_caused": not_caused,
+        "defects_by_other_cause": {"pre_existing": older, "environment": environment},
         "union_verdict": verdict_for_counts(by_severity),
         "unrepeated_failed_steps": unrepeated_steps,
         "unrepeated_defects": unrepeated_defects,
@@ -147,7 +147,8 @@ class TestTheUnion:
         attacks = [_reproduced("B1", "critical", cause=cause)]
         summary = result.summarize([], attacks, [])
         assert summary["union_verdict"] == "approve"
-        assert summary["defects_not_caused"] == 1
+        assert summary["defects_by_other_cause"][cause] == 1
+        assert sum(summary["defects_by_other_cause"].values()) == 1
         assert set(summary["confirmed_defects_by_severity"].values()) == {0}
 
     def test_a_failed_step_is_counted_under_its_cause(self):
@@ -164,19 +165,35 @@ class TestTheUnion:
 
 
 class TestOverallVerdict:
-    @pytest.mark.parametrize("cause", ["instructions", "environment", "pre_existing"])
-    def test_a_failure_attributed_elsewhere_asks_no_change_and_cannot_approve(
+    @pytest.mark.parametrize("cause", ["instructions", "environment"])
+    def test_a_failure_of_the_instructions_or_the_environment_cannot_approve(
         self, cause
     ):
-        """Two testers saw it fail. The cause is one participant's judgement
-        that nothing re-checks, so it excuses the PR from a change request
-        and no further: an approving review does not stand over it."""
+        """Two testers saw the step fail, and it did not test the PR: the
+        instructions were wrong, or the store was. That asks the PR for no
+        change, and the run does not approve over a step that judged
+        nothing."""
         summary = _summary(other_causes={cause: 1})
         assert result.overall_verdict("APPROVE", summary) == "COMMENT"
         assert result.overall_verdict(None, summary) == "COMMENT"
 
-    def test_a_defect_attributed_elsewhere_cannot_approve_either(self):
-        assert result.overall_verdict("APPROVE", _summary(not_caused=1)) == "COMMENT"
+    def test_a_defect_of_the_environment_cannot_approve_either(self):
+        assert result.overall_verdict("APPROVE", _summary(environment=1)) == "COMMENT"
+
+    @pytest.mark.parametrize("summary", [
+        _summary(other_causes={"pre_existing": 1}), _summary(older=1),
+        _summary(other_causes={"pre_existing": 2}, older=3),
+    ], ids=["a failed step", "an attack", "several"])
+    @pytest.mark.parametrize("review", ["APPROVE", "COMMENT", "REQUEST_CHANGES"])
+    def test_a_defect_that_predates_the_pr_never_moves_the_verdict(
+        self, summary, review
+    ):
+        """The maintainer's rule from the start: a defect that was there
+        before the PR does not count against it. It is reported, to be
+        recorded and followed up. For one day it kept a run from approving:
+        every defect had become a confirmed claim, and every confirmed
+        claim attributed elsewhere was floored at COMMENT."""
+        assert result.overall_verdict(review, summary) == review
 
     @pytest.mark.parametrize("review", REVIEWS)
     def test_a_clean_run_returns_the_floor(self, review):
@@ -306,8 +323,8 @@ class TestVerdictLine:
 
     def test_failures_and_defects_are_named_by_their_cause(self):
         summary = _summary(
-            failed=1, steps={"pass": 1, "fail": 4}, not_caused=1, high=1,
-            attacks={"reproduced": 2},
+            failed=1, steps={"pass": 1, "fail": 4}, older=1, environment=1, high=1,
+            attacks={"reproduced": 3},
             other_causes={"instructions": 1, "environment": 1, "pre_existing": 1},
         )
         line = result.verdict_line(
@@ -316,8 +333,9 @@ class TestVerdictLine:
         assert (
             "Runtime: 1 of 5 steps passed, 1 failed, 1 failed because of the "
             "instructions, 1 failed because of the environment, 1 failed on a "
-            "defect this PR did not cause; 1 of 2 attacks reproduced a defect "
-            "(1 high), 1 reproduced a defect this PR did not cause." in line
+            "defect this PR did not cause; 1 of 3 attacks reproduced a defect "
+            "(1 high), 1 reproduced a defect this PR did not cause, 1 reproduced "
+            "a defect of the environment." in line
         )
 
     def test_what_the_run_showed_about_the_reviews_findings_is_counted(self):

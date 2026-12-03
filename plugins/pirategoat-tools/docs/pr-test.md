@@ -60,7 +60,12 @@ The reconciler closes them. It is a fourth participant that drives nothing: it r
 
 **One verdict over the union.** The review's own ladder (`derive_review_state()`, so the advisory channel is honored) runs once over every ledger finding, at the stricter of its severity and that of a confirmed defect that is the same issue, plus every confirmed defect that is no finding. A finding the run showed stops being advisory.
 
-**Cause gates the verdict.** Only a failure the PR's change caused requests changes. A confirmed claim attributed to the instructions, the environment or an older bug asks for no change, and the run does not approve over it either: two testers saw it fail, and the cause is one participant's judgement that nothing re-checks. This floor was added after a side review of the first design, which had let an approval stand over such a failure.
+**Cause gates the verdict.** Only a failure the PR's change caused requests changes. What happens to the others depends on the cause:
+
+- **A defect that predates the PR moves nothing.** That was the maintainer's rule from the first design, and it holds whatever the defect's severity. It is not ignored either: the report lists it under its own heading with its repro steps, `save` prints a `FOLLOW_UP:` line for it, and the run's closing message hands it to the user to record where the project tracks its defects. It is never among what is asked of the PR's author.
+- **A step that failed because of the instructions or the environment keeps the run from approving.** Two testers saw it fail and it judged nothing about the PR, so the verdict is at least `COMMENT`.
+
+For one day an older defect also kept a run from approving. A side review of the first design had pointed out that an approval could stand over a failure two testers saw, on one agent's unchecked label, and every confirmed claim attributed elsewhere was floored at `COMMENT`. When stage B then stopped filing defects as pre-existing, every older defect became such a claim, and the earlier rule was reversed without anyone deciding it; a second side review caught that. The floor now covers the instructions and the environment only. The cost is known: a reconciler that wrongly calls a defect older excuses the PR altogether, so its rules require it to show from the diff that the cause is untouched, and to say `pr_change` when it cannot.
 
 **Nothing the run shows lowers a finding.** A contradicted finding keeps its place and its severity and is flagged with the evidence. One environment behaving correctly is weak proof of absence.
 

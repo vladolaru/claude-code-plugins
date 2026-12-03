@@ -178,9 +178,26 @@ class TestTheJudgementsReachTheResult:
         assert problems == [], problems
         assert saved["review_findings"][0]["runtime"] == "supported"
         assert saved["attacks"][0]["cause"] == "pre_existing"
-        assert saved["summary"]["defects_not_caused"] == 1
+        assert saved["summary"]["defects_by_other_cause"]["pre_existing"] == 1
         assert saved["summary"]["union_verdict"] == "comment"
         assert saved["overall_verdict"] == "COMMENT"
+
+    def test_an_older_defect_leaves_an_approval_standing_and_is_listed_to_follow_up(
+        self, run_dir, tmp_path
+    ):
+        """A live run approved a PR and found one defect that predated it.
+        It must still approve, and the defect must not be lost."""
+        run = _reviewed(tmp_path, verdict="APPROVE", findings=[finding("f1", "low")])
+        _write(run_dir, run=run, stage_t=stage_t("pass"),
+               stage_b=stage_b(attack("B1", "reproduced", "high")),
+               confirmation=claims(B1=True),
+               reconciliation=reconciliation(
+                   claims=[judged("B1", "pre_existing")], findings=[status("f1")]))
+        saved, problems = result.save(run_dir)
+        assert problems == [], problems
+        assert saved["overall_verdict"] == "APPROVE"
+        proc = _cli("save", run_dir)
+        assert "FOLLOW_UP: B1: Refund amount" in proc.stdout.splitlines()
 
     def test_a_contradicted_finding_still_counts(self, run_dir, tmp_path):
         """One environment holding is weak proof of absence. The finding

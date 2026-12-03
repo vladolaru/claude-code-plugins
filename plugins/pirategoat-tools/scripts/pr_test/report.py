@@ -160,8 +160,8 @@ def _instruction_defects(result):
     return lines + [""]
 
 
-def _defect(attack, note=None):
-    title = f"#### {attack['id']}: {one_line(attack['target'])}"
+def _defect(attack, note=None, level="####"):
+    title = f"{level} {attack['id']}: {one_line(attack['target'])}"
     if attack.get("severity"):
         title += f" ({attack['severity']})"
     lines = [title, "", f"Observed: {one_line(attack['observed'])}", ""]
@@ -223,19 +223,6 @@ def _attacks(result):
     if confirmed:
         lines += ["### Confirmed defects", ""]
         for attack in confirmed:
-            lines += _defect(
-                attack,
-                f"The confirmer observed: {one_line(attack['confirmer_observed'])}"
-                f"{_judgement(attack)}",
-            )
-    not_caused = [
-        attack for attack in attacks
-        if attack["result"] == "reproduced" and attack.get("confirmed") is True
-        and not _pr_caused(attack)
-    ]
-    if not_caused:
-        lines += ["### Defects this PR did not cause", ""]
-        for attack in not_caused:
             lines += _defect(
                 attack,
                 f"The confirmer observed: {one_line(attack['confirmer_observed'])}"
@@ -311,21 +298,82 @@ def _verify_items(result):
     )
 
 
-def _not_caused(result):
-    """Confirmed failed steps the reconciler attributed to something outside
-    the PR. They ask for no change and keep the run from approving, so they
-    get a section of their own. A defect an attack showed has its place,
-    with its repro steps, under the attacks.
+def _older(result):
+    """Confirmed claims the reconciler found to predate the PR, as
+    (id, label, entry, scenario or None), in order."""
+    found = []
+    for scenario in result["scenarios"]:
+        for step in scenario["steps"]:
+            if (step["result"] == "fail" and step.get("confirmed") is True
+                    and step.get("cause") == "pre_existing"):
+                found.append((
+                    f"{scenario['id']}.{step['n']}",
+                    f"{one_line(scenario['title'])}, step {step['n']}",
+                    step, scenario,
+                ))
+    for attack in result["attacks"] or []:
+        if (attack["result"] == "reproduced" and attack.get("confirmed") is True
+                and attack.get("cause") == "pre_existing"):
+            found.append((attack["id"], one_line(attack["target"]), attack, None))
+    return found
+
+
+def follow_ups(result):
+    """(id, label) for every confirmed defect that predates the PR.
+
+    These never move the verdict, by the maintainer's rule, so nothing in
+    the verdict names them. `save` prints one line for each from this list,
+    and the run's closing message repeats them: they are to be recorded and
+    followed up, not left in a table.
+    """
+    return [(claim_id, label) for claim_id, label, _, _ in _older(result)]
+
+
+FOLLOW_UP_HEADING = "## To follow up: defects that predate this PR"
+
+
+def _follow_up(result):
+    older = _older(result)
+    if not older:
+        return []
+    lines = [
+        FOLLOW_UP_HEADING, "",
+        "The run confirmed these, and they were there before this PR. They do "
+        "not count against it and did not move the verdict. Each is worth "
+        "recording where the project tracks its defects.", "",
+    ]
+    for claim_id, label, entry, scenario in older:
+        note = (
+            f"The confirmer observed: {one_line(entry['confirmer_observed'])}"
+            f"{_judgement(entry)}"
+        )
+        if scenario is None:
+            lines += _defect(entry, note, level="###")
+            continue
+        lines += [
+            f"### {claim_id}: {label}", "",
+            f"- Action: {one_line(entry['action'])}",
+            f"- Expected: {one_line(entry['expected'])}",
+            f"- Observed: {one_line(entry['observed'])}",
+            f"- {note}", "",
+        ]
+    return lines
+
+
+def _environment_caused(result):
+    """Confirmed claims the reconciler attributed to the environment. They
+    ask the PR for no change, and the run does not approve over them: a
+    step that failed because of the store judged nothing about the PR.
     """
     items = [
         f"- {claim_id}: {CAUSE_LABELS[entry['cause']]}. "
         f"{one_line(entry['cause_reason'])}"
         for claim_id, entry in _confirmed(result)
-        if "." in claim_id and entry.get("cause") in ("pre_existing", "environment")
+        if entry.get("cause") == "environment"
     ]
     if not items:
         return []
-    return ["## Confirmed, and not caused by this PR's change", ""] + items + [""]
+    return ["## Confirmed, and caused by the environment", ""] + items + [""]
 
 
 def _unconfirmed(result):
@@ -561,7 +609,8 @@ def _shared_sections(result):
     return "\n".join(
         _testing_instructions(result) + _instruction_defects(result)
         + _attacks(result) + _review_findings(result) + _verify_items(result)
-        + _not_caused(result) + _unconfirmed(result) + _left_changed(result)
+        + _follow_up(result) + _environment_caused(result) + _unconfirmed(result)
+        + _left_changed(result)
         + _not_run(result)
     )
 
