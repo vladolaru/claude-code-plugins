@@ -15,8 +15,8 @@ import pytest
 
 from pr_test import result
 from helpers.pr_test_drafts import (
-    attack, claims, finding, judged, reconciliation, review_run, run_draft,
-    stage_b, stage_t, status,
+    attack, claims, cut, finding, judged, reconciliation, review_run,
+    run_draft, stage_b, stage_t, status,
 )
 
 WRONG = ([], {}, 1, None, "x", [1, "x"], [[]], [{}], True)
@@ -37,7 +37,7 @@ def _drafts(tmp_path):
     t["left_changed"] = ["Order 41 remains."]
     b = stage_b(attack("B1", "reproduced", "high", source="f1"),
                 attack("B2", "held", source="diff"))
-    b["cut"] = ["Concurrent refunds."]
+    b["cut"] = [cut(), cut("Refund twice.", "shown_by", "B2", "Same code and input.")]
     b["findings_not_attempted"] = [{"id": "f2", "reason": "A naming issue."}]
     b["left_changed"] = ["A customer remains."]
     c = claims(T1_2=True, B1=True)

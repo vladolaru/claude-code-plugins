@@ -13,7 +13,7 @@ import pytest
 
 from pr_test import result
 from helpers.pr_test_drafts import (
-    attack, finding, review_run, run_draft, stage_b, stage_t,
+    attack, cut, finding, review_run, run_draft, stage_b, stage_t,
     write_default_reconciliation,
 )
 
@@ -168,6 +168,51 @@ class TestHowAnAttackWasDriven:
     def test_every_route_has_a_name_a_reader_can_use(self):
         from pr_test import report
         assert set(report.ROUTE_LABELS) == set(result.ROUTES)
+
+
+class TestACutNeedsAReason:
+    """The battle test had a ceiling of twelve attacks. In three live runs
+    it stopped at nine twice, cutting one attack "for time" and one as the
+    "same branch" as another that the orchestrator later judged the more
+    important, and reached twelve once, dropping two cheap attacks. A fixed
+    number fits neither. There is none now; a cut has to say why."""
+
+    def _save(self, run_dir, *cuts):
+        draft = stage_b(attack("B1", "held"), attack("B2", "held"))
+        draft["cut"] = list(cuts)
+        return _save(run_dir, run=run_draft(battle=True),
+                     stage_t=stage_t("pass", "pass"), stage_b=draft)
+
+    @pytest.mark.parametrize("by", ["B2", "T1", "T1.2"])
+    def test_a_cut_shown_by_another_names_a_step_or_attack_that_exists(
+        self, run_dir, by
+    ):
+        saved, problems = self._save(
+            run_dir, cut("Refund twice.", "shown_by", by, "Same code and input."),
+            cut(),
+        )
+        assert problems == [], problems
+        assert [entry["reason"] for entry in saved["attacks_cut"]] == [
+            "shown_by", "cannot_run",
+        ]
+
+    @pytest.mark.parametrize(("entry", "expected"), [
+        (cut(reason="for_time"),
+         "cut[0].reason is 'for_time' (allowed: cannot_run, out_of_scope, shown_by)"),
+        (cut(reason="shown_by", by=None),
+         "cut[0].by must name the step or attack that shows it"),
+        (cut(reason="shown_by", by="B9"),
+         "cut[0].by is 'B9', which is not a step or an attack in this run"),
+        (cut(reason="cannot_run", by="B1"), "cut[0].by is only for shown_by; use null"),
+        (cut(detail=""), "cut[0].detail must be a non-empty string"),
+        ("Skipped for time.", "cut[0] must be an object"),
+    ])
+    def test_a_cut_without_a_reason_from_the_three_is_refused(
+        self, run_dir, entry, expected
+    ):
+        saved, problems = self._save(run_dir, entry)
+        assert saved is None
+        assert any(expected in problem for problem in problems), problems
 
 
 class TestTheBattleTestStaysAWord:

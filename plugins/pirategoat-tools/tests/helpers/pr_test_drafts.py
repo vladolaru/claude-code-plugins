@@ -115,6 +115,11 @@ def review_run(tmp_path, verdict, head_sha="a" * 40, findings=(), verify=()):
     return str(review)
 
 
+def cut(what="Concurrent refunds.", reason="cannot_run", by=None,
+        detail="The store has no second session to race against."):
+    return {"attack": what, "reason": reason, "by": by, "detail": detail}
+
+
 def judged(claim_id, cause="pr_change", same_as=None):
     return {"id": claim_id, "cause": cause, "same_as": same_as,
             "reason": f"Why {claim_id} has this cause."}

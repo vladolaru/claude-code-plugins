@@ -38,12 +38,24 @@ For **every finding rated `critical`, `high` or `medium`** in the review finding
 
 ### The battle test (only when your brief says it was asked)
 
-Write down at most **12 further attacks**, ranked by how much damage each would do if it worked. List what you cut, one line each, so the reader knows what was not tried. Mine these in order:
+Plan every attack worth making, ranked by how much damage each would do if it worked, and run them in that order. There is no fixed number: a small change may deserve five, a change to how money moves may deserve thirty. Mine these in order:
 
 1. **Findings rated lower** whose failure can be seen at runtime.
 2. **Verify items** from the change purpose: the claims the PR makes about itself.
 3. **The edges of what stage T exercised:** empty, huge, malformed, duplicate, concurrent, out of order, the wrong role, a different configuration, interrupted halfway, done twice.
 4. **Code paths the diff changed that stage T never reached.**
+
+**An attack you planned may be cut for one of three reasons only,** and the draft records each cut with its reason:
+
+| Reason | When |
+|---|---|
+| `cannot_run` | The rules, the brief's cautions or the environment make it impossible, and nothing you are allowed to change gets you there. Say what stands in the way. |
+| `out_of_scope` | It is not about anything this PR changes. Say what it is about. |
+| `shown_by` | A step or another attack already shows the same thing. Name it in `by`, and say in `detail` what makes it the same: the code that runs and the input it gets, not a resemblance. |
+
+"It would take long", "it is probably fine" and "it is a variant" are not reasons. A setup you would have to build is not `cannot_run`: the environment rules let you change settings, install extensions, add throwaway code and edit the clone.
+
+If you have to stop before the plan is done, the attacks you did not reach stay in the draft as attacks, with the result `not_runnable` and an `observed` that says they were not reached. The reader must be able to see them.
 
 When the battle test was not asked, plan nothing beyond the findings pass: every attack's `source` is a finding's id.
 
@@ -88,7 +100,14 @@ Clean up as the environment rules say, then write the draft to the path in your 
       "evidence": ["evidence/<file>"]
     }
   ],
-  "cut": ["<a battle-test attack you planned and dropped, one line each>"],
+  "cut": [
+    {
+      "attack": "<the attack you planned, in one line>",
+      "reason": "<cannot_run | out_of_scope | shown_by>",
+      "by": "<for shown_by, the step or attack that shows it: T1, T1.2 or B3; otherwise null>",
+      "detail": "<what stands in the way, what it is about, or what makes the other one the same>"
+    }
+  ],
   "findings_not_attempted": [
     {"id": "<a finding's id: f3>", "reason": "<why running the product cannot show it>"}
   ],

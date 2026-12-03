@@ -50,6 +50,10 @@ ROUTE_LABELS = {
     "ui": "the UI", "api": "the API", "cli": "the command line",
     "probe": "a code-level probe",
 }
+CUT_LABELS = {
+    "cannot_run": "Cannot be run", "out_of_scope": "Outside this PR",
+    "shown_by": "Shown by",
+}
 STATUS_LABELS = {
     "supported": "supported", "contradicted": "contradicted",
     "not_exercised": "not exercised", "not_observable": "not observable by running",
@@ -172,6 +176,14 @@ def _defect(attack, note=None):
     return lines + _numbered(attack["repro_steps"]) + [""]
 
 
+def _cut(entry):
+    """One planned attack that was not run, with the reason it was cut."""
+    why = CUT_LABELS[entry["reason"]]
+    if entry["by"]:
+        why += f" {one_line(entry['by'])}"
+    return f"- {one_line(entry['attack'])} {why}: {one_line(entry['detail'])}"
+
+
 def _attacks(result):
     """Stage B: the findings pass, and the battle test when one was asked.
 
@@ -237,7 +249,7 @@ def _attacks(result):
         ] + [""]
     if result["attacks_cut"]:
         lines += ["### Attacks planned and cut", ""]
-        lines += [f"- {one_line(cut)}" for cut in result["attacks_cut"]] + [""]
+        lines += [_cut(entry) for entry in result["attacks_cut"]] + [""]
     return lines
 
 

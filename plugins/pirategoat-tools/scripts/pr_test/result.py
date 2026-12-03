@@ -105,6 +105,9 @@ ATTACK_RESULTS = ("reproduced", "held", "not_runnable")
 # product's code directly: it shows what the code does, not that a user can
 # reach it, and a reader has to be able to tell the two apart.
 ROUTES = ("ui", "api", "cli", "probe")
+# The only reasons an attack may be planned and not run. There is no fixed
+# number of attacks, and "it would take long" is not among these.
+CUT_REASONS = ("cannot_run", "out_of_scope", "shown_by")
 # What caused a confirmed claim. Only the first raises the verdict.
 CAUSES = ("pr_change", "pre_existing", "instructions", "environment")
 PR_CAUSED = CAUSES[0]
@@ -152,6 +155,7 @@ _STEP_FIELDS = ("n", "action", "expected", "observed", "result", "evidence")
 _DEFECT_FIELDS = ("id", "scenario", "step", "problem")
 _STAGE_B_FIELDS = ("attacks", "cut", "findings_not_attempted", "left_changed")
 _NOT_ATTEMPTED_FIELDS = ("id", "reason")
+_CUT_FIELDS = ("attack", "reason", "by", "detail")
 _ATTACK_FIELDS = (
     "id", "target", "hypothesis", "method", "source", "route", "changes",
     "result", "observed", "severity", "repro_steps", "evidence",
@@ -625,7 +629,22 @@ def _validate_stage_b(stage, problems):
             )
         elif attack.get("repro_steps") is not None:
             _text_list(attack.get("repro_steps"), f"{here}.repro_steps", problems)
-    _text_list(stage.get("cut"), f"{where}.cut", problems)
+    for index, entry in _entries(stage.get("cut"), f"{where}.cut", problems):
+        here = f"{where}.cut[{index}]"
+        if not _fields(entry, _CUT_FIELDS, here, problems):
+            continue
+        _text(entry.get("attack"), f"{here}.attack", problems)
+        _text(entry.get("detail"), f"{here}.detail", problems)
+        _one_of(entry.get("reason"), CUT_REASONS, f"{here}.reason", problems)
+        by = entry.get("by")
+        if entry.get("reason") == "shown_by":
+            if not isinstance(by, str) or not by.strip():
+                problems.append(
+                    f"{here}.by must name the step or attack that shows it "
+                    "(T1, T1.2 or B3)"
+                )
+        elif by is not None:
+            problems.append(f"{here}.by is only for shown_by; use null")
     _text_list(stage.get("left_changed"), f"{where}.left_changed", problems)
     for index, entry in _entries(
         stage.get("findings_not_attempted"), f"{where}.findings_not_attempted",
@@ -683,6 +702,21 @@ def _validate_findings_pass(stage, ledger, battle_ran, problems):
                 f"{where} has no attack sourced from {finding_id}, a finding "
                 f"rated {known[finding_id]['severity']}. Attempt it, or list it "
                 "in findings_not_attempted with the reason running cannot show it"
+            )
+
+
+def _validate_cuts(stage_b, stage_t, problems):
+    """A cut that says another step or attack shows the same thing names one
+    that exists. Called only on drafts with no problem of their own."""
+    known = {attack["id"] for attack in stage_b["attacks"]}
+    for scenario in stage_t["scenarios"]:
+        known.add(scenario["id"])
+        known.update(f"{scenario['id']}.{step['n']}" for step in scenario["steps"])
+    for index, entry in enumerate(stage_b["cut"]):
+        if entry["reason"] == "shown_by" and entry["by"] not in known:
+            problems.append(
+                f"{DRAFT_FILES['stage_b']}.cut[{index}].by is {entry['by']!r}, "
+                "which is not a step or an attack in this run"
             )
 
 
@@ -1074,8 +1108,11 @@ def _load_drafts(run_dir, problems):
     stage_t = collect_json_object(
         drafts / DRAFT_FILES["stage_t"], DRAFT_FILES["stage_t"], problems
     )
+    stage_t_sound = False
     if stage_t is not None:
+        before = len(problems)
         _validate_stage_t(stage_t, problems)
+        stage_t_sound = len(problems) == before
     ledger = _review_ledger(run.get("review_run"), problems)
     owed = _owed_findings(ledger)
     battle_ran = run["battle"] and run.get("battle_skipped") is None
@@ -1111,6 +1148,8 @@ def _load_drafts(run_dir, problems):
             _validate_stage_b(stage_b, problems)
             if len(problems) == well_formed:
                 _validate_findings_pass(stage_b, ledger, battle_ran, problems)
+                if stage_t_sound:
+                    _validate_cuts(stage_b, stage_t, problems)
     return run, stage_t, stage_b, ledger
 
 
@@ -1199,7 +1238,7 @@ def build_result(facts, judgements):
                 _with_claim(attack, claims.get(attack["id"]), judged.get(attack["id"]))
                 for attack in stage_b["attacks"]
             ]
-            cut = list(stage_b["cut"])
+            cut = [dict(entry) for entry in stage_b["cut"]]
             not_attempted = [
                 {"id": entry["id"], "reason": entry["reason"]}
                 for entry in stage_b["findings_not_attempted"]

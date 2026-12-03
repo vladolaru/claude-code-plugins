@@ -17,7 +17,7 @@ import pytest
 
 from pr_test import report, result
 from helpers.pr_test_drafts import (
-    attack, claims, finding, judged, reconciliation, review_run, run_draft,
+    attack, claims, cut, finding, judged, reconciliation, review_run, run_draft,
     stage_b, stage_t, status, write_default_reconciliation,
 )
 
@@ -173,6 +173,20 @@ class TestWhatTheReportSays:
         assert "| B1 | Refund amount | diff | a code-level probe | reproduced (confirmed) | low |" in attacks
         assert "| B2 | Refund amount | diff | the API | held |  |" in attacks
         assert "Changed for this attack: Store decimals set to 3. A throwaway plugin." in attacks
+
+    def test_each_cut_is_shown_with_its_reason(self, run_dir):
+        draft = stage_b(attack("B1", "held"))
+        draft["cut"] = [
+            cut(), cut("Multisite.", "out_of_scope", None, "The PR changes no network code."),
+            cut("Refund twice.", "shown_by", "B1", "Same code and input."),
+        ]
+        saved = _saved(run_dir, run=run_draft(battle=True),
+                       stage_t=stage_t("pass"), stage_b=draft)
+        attacks = _section(report.render_sections(saved), report.ATTACKS_HEADING)
+        assert ("- Concurrent refunds. Cannot be run: The store has no second "
+                "session to race against.") in attacks
+        assert "- Multisite. Outside this PR: The PR changes no network code." in attacks
+        assert "- Refund twice. Shown by B1: Same code and input." in attacks
 
     def test_what_did_not_run_is_listed_with_its_reason(self, run_dir):
         blocked = stage_t("pass", "blocked")

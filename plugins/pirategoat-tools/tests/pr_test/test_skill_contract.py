@@ -139,7 +139,7 @@ class TestDraftContract:
         (STAGE_T, result._STAGE_T_FIELDS + result._SCENARIO_FIELDS
          + result._STEP_FIELDS + result._DEFECT_FIELDS),
         (STAGE_B, result._STAGE_B_FIELDS + result._ATTACK_FIELDS
-         + result._NOT_ATTEMPTED_FIELDS),
+         + result._NOT_ATTEMPTED_FIELDS + result._CUT_FIELDS),
     ], ids=["stage-t", "stage-b"])
     def test_a_stage_example_uses_exactly_the_fields_save_accepts(
         self, path, allowed
@@ -342,6 +342,14 @@ class TestProcedureCanBeFollowed:
         never = _between(text, "## What you may never do", "## Where you write")
         for word in ("remote", "cautions", "commit", "stash"):
             assert word in never, word
+
+    def test_the_battle_test_has_no_fixed_number_and_three_reasons_to_cut(self):
+        battle = _between(STAGE_B.read_text(), "### The battle test", "## 2. ")
+        assert not re.search(r"\b\d+\b[^|\n]*attacks", battle)
+        assert f"<{' | '.join(result.CUT_REASONS)}>" in STAGE_B.read_text()
+        for reason in result.CUT_REASONS:
+            assert f"| `{reason}` |" in battle, reason
+        assert "`not_runnable`" in battle
 
     def test_stage_b_is_shown_every_route(self):
         text = STAGE_B.read_text()
