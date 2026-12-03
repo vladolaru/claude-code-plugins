@@ -565,25 +565,11 @@ class TestPrTestTree:
         with pytest.raises(KeyError):
             run_paths.pr_test_artifact_path(run, "review_report")
 
-    def test_cli_allocates_and_then_finds_the_latest(self, home):
-        args = ["--repo-root", "/r", "--target", "7"]
+    def test_cli_allocates_a_run(self, home):
         allocated = subprocess.run(
-            [sys.executable, str(SCRIPT), "allocate-pr-test", *args],
+            [sys.executable, str(SCRIPT), "allocate-pr-test",
+             "--repo-root", "/r", "--target", "7"],
             capture_output=True, text=True, check=True,
         ).stdout.strip()
         assert Path(allocated).is_dir()
         assert "pr-tests" in Path(allocated).parts
-        latest = subprocess.run(
-            [sys.executable, str(SCRIPT), "latest-pr-test", *args],
-            capture_output=True, text=True, check=True,
-        ).stdout.strip()
-        assert latest == allocated
-
-    def test_cli_latest_says_when_there_are_no_runs(self, home):
-        proc = subprocess.run(
-            [sys.executable, str(SCRIPT), "latest-pr-test",
-             "--repo-root", "/r", "--target", "7"],
-            capture_output=True, text=True,
-        )
-        assert proc.returncode == 1
-        assert proc.stderr.strip() == "NO_RUNS"

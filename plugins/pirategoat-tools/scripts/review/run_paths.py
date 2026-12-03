@@ -73,8 +73,9 @@ EVIDENCE_SUBDIR = "evidence"
 _PR_TEST_RUN_SUBDIRS = (EVIDENCE_SUBDIR, SCRATCH_SUBDIR)
 PR_TEST_RUN_MODE = 0o700
 PR_TEST_ARTIFACTS = {
-    # key -> filename at the runtime run's root. The ONLY place these
-    # filenames exist; every consumer resolves through pr_test_artifact_path.
+    # key -> filename at the runtime run's root. Scripts resolve the two
+    # they write through pr_test_artifact_path; the other two are written
+    # by the orchestrator, and the verifying-prs-at-runtime skill spells them.
     "environment_brief": "environment-brief.md",
     "runtime_result": "runtime-result.json",
     "runtime_report": "runtime-report.md",
@@ -419,26 +420,13 @@ def _cmd_allocate_pr_test(args) -> int:
     return 0
 
 
-def _cmd_latest_pr_test(args) -> int:
-    run_dir = latest_run_dir(pr_test_target_dir(args.repo_root, args.target))
-    if run_dir is None:
-        print("NO_RUNS", file=sys.stderr)
-        return 1
-    print(run_dir)
-    return 0
-
-
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name, handler in (
-        ("allocate-pr-test", _cmd_allocate_pr_test),
-        ("latest-pr-test", _cmd_latest_pr_test),
-    ):
-        p = sub.add_parser(name)
-        p.add_argument("--repo-root", required=True)
-        p.add_argument("--target", required=True)
-        p.set_defaults(handler=handler)
+    p = sub.add_parser("allocate-pr-test")
+    p.add_argument("--repo-root", required=True)
+    p.add_argument("--target", required=True)
+    p.set_defaults(handler=_cmd_allocate_pr_test)
     for name, handler in (("allocate", _cmd_allocate), ("latest", _cmd_latest)):
         p = sub.add_parser(name)
         p.add_argument("--kind", required=True, choices=KINDS)
