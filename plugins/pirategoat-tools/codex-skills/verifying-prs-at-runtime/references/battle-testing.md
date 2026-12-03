@@ -55,11 +55,11 @@ Plan every attack worth making, ranked by how much damage each would do if it wo
 
 "It would take long", "it is probably fine" and "it is a variant" are not reasons. A setup you would have to build is not `cannot_run`: build it, as the environment rules allow.
 
-If you have to stop before the plan is done, leave the attacks you did not reach as they are in the draft, at "not reached yet", and say in your reply that you stopped. A draft with an attack still at "not reached yet" is not finished: you will be asked to continue from it. An attack leaves the plan only with a result or as a cut with its reason.
+If you have to stop before the plan is done, leave the attacks you did not reach as they are in the draft, `pending`, and say in your reply that you stopped. A draft with an attack still `pending` is not finished: you will be asked to continue from it. An attack leaves the plan only with a result or as a cut with its reason.
 
 When the battle test was not asked, plan nothing beyond the findings pass: every attack's `source` is a finding's id.
 
-**The plan is the first version of your draft.** Before the first attack, write the draft (section 3) with every planned attack, each with the result `not_runnable` and an `observed` of "not reached yet", and with every cut. Rewrite it after each attack. What you did not reach is then already recorded, and nothing is lost if you have to stop.
+**The plan is the first version of your draft.** Before the first attack, write the draft (section 3) with every planned attack, each with the result `pending` and an `observed` of "not reached yet", and with every cut. Rewrite it after each attack, so nothing is lost if you have to stop. `pending` is no answer, and no attack keeps it.
 
 ## 2. Run the attacks one at a time
 

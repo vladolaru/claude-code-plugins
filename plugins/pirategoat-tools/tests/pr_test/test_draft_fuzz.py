@@ -16,8 +16,9 @@ import pytest
 from pr_test import result
 from helpers.pr_test_drafts import (
     attack, claims, cut, finding, judged, reconciliation, review_run,
-    run_draft, stage_b, stage_t, status,
+    run_draft, stage_b, stage_t, status, write_drafts,
 )
+from review.run_paths import SCRATCH_SUBDIR
 
 WRONG = ([], {}, 1, None, "x", [1, "x"], [[]], [{}], True)
 DELETE = object()
@@ -84,10 +85,33 @@ def _label(case):
     return f"{key}:{'.'.join(map(str, path))}={shown}"
 
 
-def _save_with(tmp_path, key, path, wrong):
-    run_dir = tmp_path / "run"
-    (run_dir / "tmp").mkdir(parents=True)
-    drafts = _drafts(tmp_path)
+@pytest.fixture(scope="module")
+def start(tmp_path_factory):
+    """(run directory, the valid drafts), built once for the module.
+
+    A case writes all five drafts again, so nothing an earlier case wrote
+    is left, and the attached review is only read. Building both afresh for
+    each of some 1,400 cases took most of this file's time.
+    """
+    root = tmp_path_factory.mktemp("fuzz")
+    run_dir = root / "run"
+    (run_dir / SCRATCH_SUBDIR).mkdir(parents=True)
+    return run_dir, _drafts(root)
+
+
+def test_the_drafts_the_fuzz_starts_from_are_valid(start):
+    run_dir, drafts = start
+    write_drafts(run_dir, **drafts)
+    saved, problems = result.save(run_dir)
+    assert problems == [], problems
+    assert saved["overall_verdict"] == "REQUEST_CHANGES"
+
+
+@pytest.mark.parametrize("case", list(_cases()), ids=_label)
+def test_a_wrong_value_anywhere_is_a_named_problem_or_a_valid_draft(start, case):
+    run_dir, valid = start
+    key, path, wrong = case
+    drafts = copy.deepcopy(valid)
     target = drafts[key]
     for part in path[:-1]:
         target = target[part]
@@ -95,25 +119,8 @@ def _save_with(tmp_path, key, path, wrong):
         del target[path[-1]]
     else:
         target[path[-1]] = copy.deepcopy(wrong)
-    for name, draft in drafts.items():
-        (run_dir / "tmp" / result.DRAFT_FILES[name]).write_text(json.dumps(draft))
-    return result.save(run_dir)
-
-
-def test_the_drafts_the_fuzz_starts_from_are_valid(tmp_path):
-    run_dir = tmp_path / "run"
-    (run_dir / "tmp").mkdir(parents=True)
-    for name, draft in _drafts(tmp_path).items():
-        (run_dir / "tmp" / result.DRAFT_FILES[name]).write_text(json.dumps(draft))
+    write_drafts(run_dir, **drafts)
     saved, problems = result.save(run_dir)
-    assert problems == [], problems
-    assert saved["overall_verdict"] == "REQUEST_CHANGES"
-
-
-@pytest.mark.parametrize("case", list(_cases()), ids=_label)
-def test_a_wrong_value_anywhere_is_a_named_problem_or_a_valid_draft(tmp_path, case):
-    key, path, wrong = case
-    saved, problems = _save_with(tmp_path, key, path, wrong)
     if saved is None:
         assert problems and all(isinstance(p, str) and p for p in problems)
     else:

@@ -89,9 +89,14 @@ def _settled(entry, claimed):
     return f"{claimed} ({how})"
 
 
+def cause_of(entry):
+    """The cause of a confirmed claim. One with no `cause` comes from a run
+    that had nothing to reconcile, and counts as the PR's everywhere."""
+    return entry.get("cause") or PR_CAUSED
+
+
 def _pr_caused(entry):
-    """True for a claim the PR's change caused, and for one nobody judged."""
-    return entry.get("cause") in (None, PR_CAUSED)
+    return cause_of(entry) == PR_CAUSED
 
 
 ATTACK_ID_RE = re.compile(r"B[1-9][0-9]*")
@@ -124,6 +129,38 @@ def _judgement(entry):
 
 def _numbered(items):
     return [f"{number}. {one_line(item)}" for number, item in enumerate(items, 1)]
+
+
+def step_id(scenario_id, number):
+    """`T1.3` is step 3 of scenario T1. An attack's id (`B2`) has no dot."""
+    return f"{scenario_id}.{number}"
+
+
+def is_step(claim_id):
+    return "." in claim_id
+
+
+# The results that make a step or an attack a claim, and the ones that say
+# the product behaved. The two vocabularies share no word.
+CLAIMED = ("fail", "reproduced")
+BEHAVED = ("pass", "held")
+
+
+def entries(scenarios, attacks, results=None):
+    """Every step, then every attack, as (id, entry, scenario), in order.
+
+    `scenario` is None for an attack. `results` keeps only the entries with
+    one of those results. Drafts and the saved result hold the same two
+    lists, so this is the one walk over them for both.
+    """
+    found = [
+        (step_id(scenario["id"], step["n"]), step, scenario)
+        for scenario in scenarios
+        for step in scenario["steps"]
+    ] + [(attack["id"], attack, None) for attack in attacks or []]
+    return [
+        item for item in found if results is None or item[1]["result"] in results
+    ]
 
 
 def _steps(result):
@@ -269,15 +306,11 @@ def _attacks(result):
 
 def _all_claims(result):
     """Every failed step and reproduced attack, as (id, entry)."""
-    claims = [
-        (f"{scenario_id}.{step['n']}", step)
-        for scenario_id, step in _steps(result)
-        if step["result"] == "fail"
-    ]
-    return claims + [
-        (attack["id"], attack)
-        for attack in result["attacks"] or []
-        if attack["result"] == "reproduced"
+    return [
+        (claim_id, entry)
+        for claim_id, entry, _ in entries(
+            result["scenarios"], result["attacks"], CLAIMED
+        )
     ]
 
 
@@ -328,21 +361,18 @@ def _verify_items(result):
 def _older(result):
     """Confirmed claims the reconciler found to predate the PR, as
     (id, label, entry, scenario or None), in order."""
-    found = []
-    for scenario in result["scenarios"]:
-        for step in scenario["steps"]:
-            if (step["result"] == "fail" and step.get("confirmed") is True
-                    and step.get("cause") == "pre_existing"):
-                found.append((
-                    f"{scenario['id']}.{step['n']}",
-                    f"{one_line(scenario['title'])}, step {step['n']}",
-                    step, scenario,
-                ))
-    for attack in result["attacks"] or []:
-        if (attack["result"] == "reproduced" and attack.get("confirmed") is True
-                and attack.get("cause") == "pre_existing"):
-            found.append((attack["id"], one_line(attack["defect"]), attack, None))
-    return found
+    return [
+        (
+            claim_id,
+            f"{one_line(scenario['title'])}, step {entry['n']}" if scenario
+            else one_line(entry["defect"]),
+            entry, scenario,
+        )
+        for claim_id, entry, scenario in entries(
+            result["scenarios"], result["attacks"], CLAIMED
+        )
+        if entry.get("confirmed") is True and entry.get("cause") == "pre_existing"
+    ]
 
 
 BASIS_LABELS = {
@@ -522,7 +552,8 @@ def _evidence(result):
 
     for scenario_id, step in _steps(result):
         add(f"{scenario_id} step {step['n']}", step["evidence"])
-        add(f"{scenario_id}.{step['n']} (confirmer)", step.get("confirmer_evidence"))
+        add(f"{step_id(scenario_id, step['n'])} (confirmer)",
+            step.get("confirmer_evidence"))
     for attack in result["attacks"] or []:
         add(attack["id"], attack["evidence"])
         add(f"{attack['id']} (confirmer)", attack.get("confirmer_evidence"))
@@ -555,11 +586,10 @@ def _store_origins(result):
     return origins
 
 
-def _redacted(result, home):
-    """The shared sections with everything the script can recognise for
-    certain replaced: paths under the home directory, the test store's own
-    address, and keys of a known shape."""
-    text = _shared_sections(result)
+def _redacted(text, result, home):
+    """`text` with everything the script can recognise for certain replaced:
+    paths under the home directory, the test store's own address, and keys
+    of a known shape."""
     home = _home(home)
     if home:
         text = _local_path_re(home).sub(LOCAL_PATH, text)
@@ -584,7 +614,7 @@ def render_sections(result, home=None):
     `to_check()` only names them. The skill has the orchestrator settle each
     and then read the draft, and the user reads it before it is posted.
     """
-    return _redacted(result, home)
+    return _redacted(_shared_sections(result), result, home)
 
 
 def to_check(result, home=None):
@@ -601,11 +631,12 @@ def to_check(result, home=None):
         if (kind, value) not in found:
             found.append((kind, value))
 
-    if _SECRET_RE.search(_shared_sections(result)):
+    shared = _shared_sections(result)
+    if _SECRET_RE.search(shared):
         add("a secret was written into a draft",
             "replaced in the comment part; still in runtime-report.md and "
             "runtime-result.json")
-    text = _redacted(result, home)
+    text = _redacted(shared, result, home)
     for match in _CREDENTIAL_RE.finditer(text):
         add("what looks like a credential", f"{match.group(1)}: (value not shown)")
     for match in _MACHINE_PATH_RE.finditer(text):

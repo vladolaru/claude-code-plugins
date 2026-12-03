@@ -2,19 +2,16 @@
 
 import copy
 import json
-import subprocess
-import sys
-from pathlib import Path
 
 import pytest
 
 from pr_test import result
 from helpers.pr_test_drafts import (
     DEFECT,
+    cli,
+    write_drafts,
     attack as _attack,
     claims as _claims,
-    judged as _judged,
-    reconciliation as _reconciliation,
     review_run as _review_run,
     write_default_reconciliation as _reconcile,
     run_draft as _run,
@@ -22,18 +19,10 @@ from helpers.pr_test_drafts import (
     stage_t as _stage_t,
 )
 
-SCRIPT = Path(result.__file__).resolve()
-
-
-@pytest.fixture
-def run_dir(tmp_path):
-    directory = tmp_path / "run"
-    (directory / "tmp").mkdir(parents=True)
-    return directory
 
 
 def _write(run_dir, key, payload):
-    (run_dir / "tmp" / result.DRAFT_FILES[key]).write_text(json.dumps(payload))
+    write_drafts(run_dir, **{key: payload})
 
 
 def _published(run_dir):
@@ -77,7 +66,7 @@ class TestSave:
         saved, _ = result.save(run_dir)
         step = saved["scenarios"][0]["steps"][0]
         assert (step["result"], step["confirmed"]) == ("fail", False)
-        assert saved["summary"]["confirmed_failed_steps"] == 0
+        assert saved["summary"]["failed_steps_by_cause"]["pr_change"] == 0
         assert saved["overall_verdict"] == "COMMENT"
 
     @pytest.mark.parametrize(("severity", "expected"), [
@@ -167,7 +156,7 @@ class TestSave:
         step = saved["scenarios"][0]["steps"][1]
         assert (step["result"], step["confirmed"]) == ("fail", None)
         assert step["confirmer_observed"] == "No browser was available."
-        assert saved["summary"]["confirmed_failed_steps"] == 0
+        assert saved["summary"]["failed_steps_by_cause"]["pr_change"] == 0
         assert saved["summary"]["unrepeated_failed_steps"] == 1
         assert saved["overall_verdict"] == "COMMENT"
 
@@ -384,25 +373,23 @@ class TestSaveRejects:
 
 
 class TestAnUnfinishedDraftIsNotAResult:
-    """Every tester writes its draft first, with everything marked "not
-    reached yet", so a tester that stops halfway leaves a file. Left alone,
-    the placeholder is a valid answer: a claim reads as one nobody could
-    repeat, which holds the verdict at COMMENT where a confirmed claim
-    would request changes, and a step reads as not judged, over which a run
-    can approve. The rule that dispatches a tester again fired only when
-    there was no draft."""
+    """Every tester writes its draft first, so a tester that stops halfway
+    leaves a file. Had an unreached entry carried an ordinary result, it
+    would have been an answer: a step nobody judged, over which a run can
+    approve; a claim nobody could repeat, which holds the verdict at COMMENT
+    where a confirmed claim requests changes."""
 
-    def _draft(self, key):
-        stage_t = _stage_t("pass", "fail", "blocked")
+    def _drafts(self, key):
+        stage_t = _stage_t("pass", "fail", "pass")
         stage_b = _stage_b(_attack("B1", "reproduced", "high"),
-                           _attack("B2", "not_runnable"))
-        confirmation = _claims(T1_2=True, B1=None)
+                           _attack("B2", "held"))
+        confirmation = _claims(T1_2=True, B1=True)
         if key == "stage_t":
-            stage_t["scenarios"][0]["steps"][2]["observed"] = "Not reached yet."
+            stage_t["scenarios"][0]["steps"][2]["result"] = result.PENDING
         elif key == "stage_b":
-            stage_b["attacks"][1]["observed"] = result.NOT_REACHED
+            stage_b["attacks"][1]["result"] = result.PENDING
         else:
-            confirmation["claims"][1]["observed"] = f" {result.NOT_REACHED} "
+            del confirmation["claims"][1]
         return {"run": _run(battle=True), "stage_t": stage_t,
                 "stage_b": stage_b, "confirmation": confirmation}
 
@@ -413,29 +400,15 @@ class TestAnUnfinishedDraftIsNotAResult:
     def test_the_command_that_reads_it_refuses_it_and_names_the_entries(
         self, run_dir, key, action, ids
     ):
-        for name, draft in self._draft(key).items():
+        for name, draft in self._drafts(key).items():
             _write(run_dir, name, draft)
-        proc = _cli(action, run_dir)
+        proc = cli(action, run_dir)
         assert proc.returncode != 0
         (line,) = [text for text in proc.stderr.splitlines()
                    if text.startswith("INVALID runtime result:")]
-        assert f"{result.DRAFT_FILES[key]}: {ids} " in line
-        assert "was not finished" in line and "once more" in line
+        assert result.DRAFT_FILES[key] in line and ids in line
+        assert "once more" in line
         assert not _published(run_dir).exists()
-
-    def test_a_reason_in_place_of_the_placeholder_is_accepted(self, run_dir):
-        """After a second dispatch somebody has to say why an entry was not
-        reached. That sentence is an answer; the placeholder is not."""
-        drafts = self._draft("confirmation")
-        drafts["confirmation"]["claims"][1]["observed"] = (
-            "Not reached: the second tester stopped twice before this claim."
-        )
-        for name, draft in drafts.items():
-            _write(run_dir, name, draft)
-        _write(run_dir, "reconciliation", _reconciliation(claims=[_judged("T1.2")]))
-        saved, problems = result.save(run_dir)
-        assert problems == [], problems
-        assert saved["summary"]["unrepeated_defects"] == 1
 
 
 class TestClaimsBrief:
@@ -497,18 +470,11 @@ class TestClaimsBrief:
         assert claim < lines.index("Perform these steps in order:") < account
 
 
-def _cli(action, run_dir):
-    return subprocess.run(
-        [sys.executable, str(SCRIPT), action, "--run-dir", str(run_dir)],
-        capture_output=True, text=True,
-    )
-
-
 class TestCli:
     def test_claims_lists_the_ids_and_writes_the_brief(self, run_dir):
         _write(run_dir, "run", _run())
         _write(run_dir, "stage_t", _stage_t("pass", "fail"))
-        proc = _cli("claims", run_dir)
+        proc = cli("claims", run_dir)
         brief = run_dir / "tmp" / result.CLAIMS_BRIEF
         assert proc.returncode == 0
         assert proc.stdout.splitlines() == ["CLAIMS: T1.2", f"BRIEF: {brief}"]
@@ -517,14 +483,14 @@ class TestCli:
     def test_claims_says_none_and_writes_no_brief_when_nothing_failed(self, run_dir):
         _write(run_dir, "run", _run())
         _write(run_dir, "stage_t", _stage_t("pass"))
-        proc = _cli("claims", run_dir)
+        proc = cli("claims", run_dir)
         assert proc.stdout.strip() == "CLAIMS: none"
         assert not (run_dir / "tmp" / result.CLAIMS_BRIEF).exists()
 
     def test_save_prints_the_verdict_and_its_line(self, run_dir):
         _write(run_dir, "run", _run())
         _write(run_dir, "stage_t", _stage_t("pass"))
-        proc = _cli("save", run_dir)
+        proc = cli("save", run_dir)
         assert proc.returncode == 0
         saved = json.loads(_published(run_dir).read_text())
         assert proc.stdout.splitlines()[:3] == [
@@ -535,7 +501,7 @@ class TestCli:
 
     def test_save_reports_every_problem_and_says_nothing_was_written(self, run_dir):
         _write(run_dir, "run", _run(status="done"))
-        proc = _cli("save", run_dir)
+        proc = cli("save", run_dir)
         assert proc.returncode == 1
         assert proc.stdout == ""
         assert "INVALID runtime result: run.json.status is 'done'" in proc.stderr

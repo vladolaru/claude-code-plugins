@@ -375,7 +375,6 @@ class TestProcedureCanBeFollowed:
         assert f"<{' | '.join(result.CUT_REASONS)}>" in STAGE_B.read_text()
         for reason in result.CUT_REASONS:
             assert f"| `{reason}` |" in battle, reason
-        assert "`not_runnable`" in battle
 
     def test_stage_b_is_shown_every_route(self):
         text = STAGE_B.read_text()
@@ -402,7 +401,7 @@ class TestProcedureCanBeFollowed:
         """Every live stage wrote its draft in its last calls, so a plan
         that was to be written first was written nowhere."""
         plan = _between(STAGE_B.read_text(), "## 1. ", "## 2. ")
-        assert "first version of your draft" in plan and "`not_runnable`" in plan
+        assert "first version of your draft" in plan
 
     def test_every_tester_writes_its_draft_before_it_starts(self):
         """Stage B was told to and did, three runs of three. Stage T and the
@@ -410,25 +409,23 @@ class TestProcedureCanBeFollowed:
         their one draft in their last calls."""
         scenarios = _between(STAGE_T.read_text(), "## 2. ", "## 3. ")
         assert "first version of your draft" in scenarios
-        assert "`blocked`" in scenarios and "not reached yet" in scenarios
         confirmer = _between(SKILL.read_text(), "### 8. ", "### 9. ")
-        assert '"confirmed": null' in confirmer and "not reached yet" in confirmer
+        assert "after each claim" in confirmer
 
-    def test_the_placeholder_every_tester_writes_is_the_one_save_refuses(self):
-        """The scripts refuse a draft that still holds `NOT_REACHED`. The
-        three first-draft instructions have to write those exact words, and
-        the rule on dispatching again has to say such a draft is unfinished."""
-        placeholder = f'"{result.NOT_REACHED}"'
+    def test_the_result_a_first_draft_carries_is_the_one_the_scripts_refuse(self):
+        """Both stages start from a draft whose entries have the result the
+        scripts refuse, and the rule on dispatching again says what an
+        unfinished draft is, for the stages and for the confirmer."""
+        pending = f"`{result.PENDING}`"
         text = SKILL.read_text()
+        again = _between(text, "## When a participant cannot do its work", "### ")
         for where in (
             _between(STAGE_T.read_text(), "## 2. ", "## 3. "),
             _between(STAGE_B.read_text(), "## 1. ", "## 2. "),
-            _between(text, "### 8. ", "### 9. "),
-            _between(text, "## When a participant cannot do its work", "### "),
+            again,
         ):
-            assert placeholder in where
-        again = _between(text, "## When a participant cannot do its work", "### ")
-        assert "did not finish" in again and "once more" in again
+            assert pending in where
+        assert "did not finish" in again and "has no entry" in again
 
     def test_a_screenshot_the_browser_will_not_save_in_place_is_moved(self):
         """Seven of seven participants that saved a screenshot were first
@@ -545,8 +542,6 @@ class TestProcedureCallsTheScripts:
         # Stage B is the only one who can run the product without the change.
         whose = _between(STAGE_B.read_text(), "**Whose defect it is", "\n\n")
         assert "revert" in whose
-        fallback = _between(SKILL.read_text(), "**The reconciler's judgements", "\n")
-        assert "`basis`" in fallback
 
     def test_the_merge_reads_the_reconcilers_fields(self):
         # The comment follows the judgements in the result. Matching by what
@@ -583,10 +578,9 @@ class TestProcedureCallsTheScripts:
                            "## When a participant cannot do its work", "## Procedure")
         assert "**The reconciler's judgements are not yours either.**" in section
         assert f"`{report.RECONCILER}`" in section
-        assert "`pr_change`" in section and "`not_exercised`" in section
-        # Exactly the ids `reconcile` listed: a claim nobody could repeat is
-        # not among them, and `save` refuses an entry for it.
-        assert "reconciliation brief" in section
+        # The orchestrator writes no draft: `save` records the plain reading
+        # and refuses one written beside that entry.
+        assert "write no draft" in section
 
     def test_the_reconciler_is_shown_the_fields_and_words_save_accepts(self):
         text = RECONCILING.read_text()

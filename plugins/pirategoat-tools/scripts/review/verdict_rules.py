@@ -53,6 +53,8 @@ _PUBLISHED_BY_LEDGER_VERDICT = {
     "request_changes": "REQUEST_CHANGES",
     "block": "REQUEST_CHANGES",
 }
+# What publish_verdict() can return, in ascending strictness.
+PUBLISHED_VERDICTS = tuple(dict.fromkeys(_PUBLISHED_BY_LEDGER_VERDICT.values()))
 
 
 def publish_verdict(ledger_verdict) -> str:

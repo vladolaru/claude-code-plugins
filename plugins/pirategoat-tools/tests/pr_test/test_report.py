@@ -18,22 +18,14 @@ import pytest
 from pr_test import report, result
 from helpers.pr_test_drafts import (
     DEFECT, attack, claims, cut, finding, judged, reconciliation, review_run, run_draft,
-    stage_b, stage_t, status, write_default_reconciliation,
+    stage_b, stage_t, status, cli, write_default_reconciliation, write_drafts,
 )
 
 SCRIPT = Path(result.__file__).resolve()
 
 
-@pytest.fixture
-def run_dir(tmp_path):
-    directory = tmp_path / "run"
-    (directory / "tmp").mkdir(parents=True)
-    return directory
-
-
 def _saved(run_dir, **drafts):
-    for key, payload in drafts.items():
-        (run_dir / "tmp" / result.DRAFT_FILES[key]).write_text(json.dumps(payload))
+    write_drafts(run_dir, **drafts)
     if "reconciliation" not in drafts:
         write_default_reconciliation(run_dir)
     saved, problems = result.save(run_dir)
@@ -352,8 +344,7 @@ class TestThePartAPrCommentCarries:
 
 class TestSaveWritesTheReport:
     def test_save_renders_the_report_beside_the_result(self, run_dir):
-        for key, payload in (("run", run_draft()), ("stage_t", stage_t("pass"))):
-            (run_dir / "tmp" / result.DRAFT_FILES[key]).write_text(json.dumps(payload))
+        write_drafts(run_dir, run=run_draft(), stage_t=stage_t("pass"))
         proc = subprocess.run(
             [sys.executable, str(SCRIPT), "save", "--run-dir", str(run_dir)],
             capture_output=True, text=True,
@@ -373,15 +364,11 @@ class TestSaveWritesTheReport:
     ):
         """The result is saved first. If a report then fails to write, the
         Markdown left from an earlier save would describe another result."""
-        for key, payload in (("run", run_draft()), ("stage_t", stage_t("pass"))):
-            (run_dir / "tmp" / result.DRAFT_FILES[key]).write_text(json.dumps(payload))
+        write_drafts(run_dir, run=run_draft(), stage_t=stage_t("pass"))
         sections = run_dir / "tmp" / result.COMMENT_SECTIONS
         sections.write_text("from an earlier save")
         (run_dir / "runtime-report.md").mkdir()  # the report cannot replace it
-        proc = subprocess.run(
-            [sys.executable, str(SCRIPT), "save", "--run-dir", str(run_dir)],
-            capture_output=True, text=True,
-        )
+        proc = cli("save", run_dir)
         assert proc.returncode == 0, proc.stderr
         lines = proc.stdout.splitlines()
         assert any(line.startswith("REPORT: not rendered (") for line in lines)
@@ -397,16 +384,12 @@ class TestSaveWritesTheReport:
         """With the drafts' directory read-only the sections can be neither
         written nor removed. Left unsaid, the older file would sit beside
         the new result and be read as its report."""
-        for key, payload in (("run", run_draft()), ("stage_t", stage_t("pass"))):
-            (run_dir / "tmp" / result.DRAFT_FILES[key]).write_text(json.dumps(payload))
+        write_drafts(run_dir, run=run_draft(), stage_t=stage_t("pass"))
         sections = run_dir / "tmp" / result.COMMENT_SECTIONS
         sections.write_text("from an earlier save")
         (run_dir / "tmp").chmod(0o500)
         try:
-            proc = subprocess.run(
-                [sys.executable, str(SCRIPT), "save", "--run-dir", str(run_dir)],
-                capture_output=True, text=True,
-            )
+            proc = cli("save", run_dir)
         finally:
             (run_dir / "tmp").chmod(0o700)
         lines = proc.stdout.splitlines()
@@ -416,11 +399,8 @@ class TestSaveWritesTheReport:
         assert not (run_dir / "runtime-report.md").exists()
 
     def test_a_rejected_save_writes_no_report(self, run_dir):
-        (run_dir / "tmp" / "run.json").write_text(json.dumps(run_draft(status="done")))
-        proc = subprocess.run(
-            [sys.executable, str(SCRIPT), "save", "--run-dir", str(run_dir)],
-            capture_output=True, text=True,
-        )
+        write_drafts(run_dir, run=run_draft(status="done"))
+        proc = cli("save", run_dir)
         assert proc.returncode == 1
         assert not (run_dir / "runtime-report.md").exists()
 
@@ -644,22 +624,14 @@ class TestWhatTestersWroteIsNotCleared:
         draft["scenarios"][0]["steps"][0]["observed"] = (
             f"Used {FAKE_KEYS[0]} at https://internal.example-corp.test/."
         )
-        for key, payload in (("run", run_draft()), ("stage_t", draft)):
-            (run_dir / "tmp" / result.DRAFT_FILES[key]).write_text(json.dumps(payload))
-        proc = subprocess.run(
-            [sys.executable, str(SCRIPT), "save", "--run-dir", str(run_dir)],
-            capture_output=True, text=True,
-        )
+        write_drafts(run_dir, run=run_draft(), stage_t=draft)
+        proc = cli("save", run_dir)
         lines = [l for l in proc.stdout.splitlines() if l.startswith("ATTENTION: ")]
         assert "ATTENTION: a web address: internal.example-corp.test" in lines
         assert any("a secret was written into a draft" in line for line in lines)
         assert FAKE_KEYS[0] not in proc.stdout and "a1B2a1B2" not in proc.stdout
 
     def test_a_clean_part_prints_no_attention_line(self, run_dir):
-        for key, payload in (("run", run_draft()), ("stage_t", stage_t("pass"))):
-            (run_dir / "tmp" / result.DRAFT_FILES[key]).write_text(json.dumps(payload))
-        proc = subprocess.run(
-            [sys.executable, str(SCRIPT), "save", "--run-dir", str(run_dir)],
-            capture_output=True, text=True,
-        )
+        write_drafts(run_dir, run=run_draft(), stage_t=stage_t("pass"))
+        proc = cli("save", run_dir)
         assert "ATTENTION" not in proc.stdout

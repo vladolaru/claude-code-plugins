@@ -68,6 +68,7 @@ _SCRIPTS_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 
+from git_paths import FULL_SHA_RE  # noqa: E402
 from pr_test import report  # noqa: E402
 from pr_test.report import one_line as _one_line  # noqa: E402
 from review.atomic_io import (  # noqa: E402
@@ -87,6 +88,7 @@ from review.run_paths import (  # noqa: E402
     pr_test_artifact_path,
 )
 from review.verdict_rules import (  # noqa: E402
+    PUBLISHED_VERDICTS,
     SEVERITY_RANK,
     VALID_SEVERITIES,
     derive_review_state,
@@ -101,24 +103,27 @@ STEP_RESULTS = ("pass", "fail", "blocked", "skipped")
 # anyone repeated the attack. Every defect is confirmed first and then given a
 # cause by the reconciler.
 ATTACK_RESULTS = ("reproduced", "held", "not_runnable")
+# These vocabularies are the keys of the names `report.py` shows for them, so
+# a value cannot be accepted here that the report has no name for.
+#
 # How an attack was driven, strongest evidence first. A probe calls the
 # product's code directly: it shows what the code does, not that a user can
 # reach it, and a reader has to be able to tell the two apart.
-ROUTES = ("ui", "api", "cli", "probe")
+ROUTES = tuple(report.ROUTE_LABELS)
 # The only reasons an attack may be planned and not run. There is no fixed
 # number of attacks, and "it would take long" is not among these.
-CUT_REASONS = ("cannot_run", "out_of_scope", "shown_by")
+CUT_REASONS = tuple(report.CUT_LABELS)
 # What caused a confirmed claim. Only the first raises the verdict.
-CAUSES = ("pr_change", "pre_existing", "instructions", "environment")
+CAUSES = tuple(report.CAUSE_LABELS)
 # How a cause of `pre_existing` is known. It excuses the PR entirely, and the
 # reconciler drives nothing, so the result records whether a tester saw the
 # failure with the PR's change out of the way or the reconciler read the code.
-BASES = ("run", "read")
-PR_CAUSED = CAUSES[0]
+BASES = tuple(report.BASIS_LABELS)
+PR_CAUSED = report.PR_CAUSED
 # What the run showed about a review finding or a claim the PR makes about
 # itself. One vocabulary for both: for a finding, `supported` means the run
 # showed the defect; for a claim, that it showed the claimed behavior.
-RUNTIME_STATUSES = ("supported", "contradicted", "not_exercised", "not_observable")
+RUNTIME_STATUSES = tuple(report.STATUS_LABELS)
 # A finding rated one of these gets an attempt to reproduce it by running,
 # with or without a battle test. Lows are left to the battle test: they
 # cannot move the verdict unless the run shows them worse than rated.
@@ -126,8 +131,6 @@ FINDINGS_PASS_SEVERITIES = tuple(
     severity for severity in VALID_SEVERITIES
     if SEVERITY_RANK[severity] >= SEVERITY_RANK["medium"]
 )
-# Ascending strictness: the three verdicts publish_verdict() can return.
-PUBLISHED_VERDICTS = ("APPROVE", "COMMENT", "REQUEST_CHANGES")
 # With no review attached a runtime run can comment or request changes,
 # never approve: nobody read the code.
 NO_REVIEW_FLOOR = "COMMENT"
@@ -176,7 +179,6 @@ _ID_RES = {
     "attack": (report.ATTACK_ID_RE, "B1"),
 }
 _ATTACK_SOURCE_RE = re.compile(r"(?:f|V|T)[1-9][0-9]*|diff")
-_HEAD_SHA_RE = re.compile(r"[0-9a-f]{40,64}")
 
 
 # ---------------------------------------------------------------------------
@@ -187,12 +189,11 @@ def _stricter(first, second):
     return first if SEVERITY_RANK[first] >= SEVERITY_RANK[second] else second
 
 
-def summarize(scenarios, attacks, findings=None, verify=None):
+def summarize(scenarios, attacks, findings=None):
     """Count what happened, and settle the union the verdict is read from.
 
-    Only confirmed claims the PR's change caused reach the verdict counts. A
-    claim with no `cause` comes from a run that had nothing to reconcile and
-    counts as the PR's, which is what the cause defaults to everywhere.
+    Only confirmed claims the PR's change caused reach the verdict counts
+    (`report.cause_of()` says whose a claim is).
 
     A claim nobody could repeat (`confirmed` is null) is counted apart from
     one that was repeated and did not recur (`confirmed` is false).
@@ -218,7 +219,7 @@ def summarize(scenarios, attacks, findings=None, verify=None):
             steps[step["result"]] += 1
             if step["result"] == "fail":
                 if step.get("confirmed") is True:
-                    failed_by_cause[step.get("cause") or PR_CAUSED] += 1
+                    failed_by_cause[report.cause_of(step)] += 1
                 unrepeated_failed_steps += step.get("confirmed") is None
     attack_counts = {result: 0 for result in ATTACK_RESULTS}
     by_other_cause = {cause: 0 for cause in ("pre_existing", "environment")}
@@ -232,7 +233,7 @@ def summarize(scenarios, attacks, findings=None, verify=None):
         unrepeated_defects += attack.get("confirmed") is None
         if attack.get("confirmed") is not True:
             continue
-        cause = attack.get("cause") or PR_CAUSED
+        cause = report.cause_of(attack)
         confirmed_attacks[cause] += 1
         defect = (cause, report.defect_key(attack["id"], attack))
         defects[defect] = _stricter(
@@ -261,7 +262,6 @@ def summarize(scenarios, attacks, findings=None, verify=None):
     return {
         "steps": steps,
         "attacks": attack_counts,
-        "confirmed_failed_steps": failed_by_cause[PR_CAUSED],
         "failed_steps_by_cause": failed_by_cause,
         "confirmed_defects_by_severity": by_severity,
         "defects_by_other_cause": by_other_cause,
@@ -270,7 +270,6 @@ def summarize(scenarios, attacks, findings=None, verify=None):
         "unrepeated_failed_steps": unrepeated_failed_steps,
         "unrepeated_defects": unrepeated_defects,
         "findings_at_runtime": _status_counts(findings),
-        "verify_at_runtime": _status_counts(verify),
     }
 
 
@@ -337,10 +336,9 @@ def _steps_clause(summary):
     if not total:
         return "no steps were run"
     parts = [f"{steps['pass']} of {_plural(total, 'step')} passed"]
-    confirmed = summary["confirmed_failed_steps"]
-    if confirmed:
-        parts.append(f"{confirmed} failed")
     by_cause = summary["failed_steps_by_cause"]
+    if by_cause[PR_CAUSED]:
+        parts.append(f"{by_cause[PR_CAUSED]} failed")
     for cause, wording in _OTHER_CAUSE_WORDING:
         if by_cause[cause]:
             parts.append(f"{by_cause[cause]} failed {wording}")
@@ -451,45 +449,27 @@ def _text(value, where, problems):
         problems.append(f"{where} must be a non-empty string")
 
 
-# What every tester writes for an entry before it starts. A draft that
-# still holds it was not finished, and is refused: see `_unfinished()`.
-NOT_REACHED = "not reached yet"
+# The result every step and attack has in a tester's first draft, written
+# before it starts. It is no answer: a draft that still holds it was not
+# finished, and no command accepts one. A result of its own, because the
+# values an unreached entry could otherwise carry (`blocked`,
+# `not_runnable`) are answers, and would count as one.
+PENDING = "pending"
 
 
-def _unfinished(entries, where, rest, problems):
-    """Refuse a draft whose tester stopped before the end.
-
-    `entries` is (id, entry) for everything the tester had to get to. Each
-    starts with an `observed` of `NOT_REACHED` and loses it when the tester
-    gets there, so one that still reads so was never reached. Accepted, it
-    would be an answer: a claim nobody could repeat, a step nobody could
-    judge. `rest` says what to do when a second dispatch did not finish it.
-    """
-    left = [
-        entry_id for entry_id, entry in entries
-        if isinstance(entry.get("observed"), str)
-        and entry["observed"].strip().rstrip(".").casefold() == NOT_REACHED
-    ]
-    if left:
+def _refuse_pending(pending, where, final, problems):
+    """Refuse a stage draft whose tester stopped before the end."""
+    if pending:
         problems.append(
-            f"{where}: {', '.join(left)} still read{'s' if len(left) == 1 else ''} "
-            f"\"{NOT_REACHED}\", so this draft was not finished. Dispatch its "
-            "participant once more with the same brief; it continues from "
-            f"this file. If it has already been dispatched twice, {rest}"
+            f"{where}: {', '.join(pending)} still "
+            f"{'has' if len(pending) == 1 else 'have'} the result `{PENDING}`, "
+            "so this draft was not finished. Dispatch its participant once "
+            "more with the same brief; it continues from this file. If it has "
+            "already been dispatched twice, perform what is left yourself and "
+            f"add the stage to {DRAFT_FILES['run']}.stood_in_for, or give each "
+            f"one the result `{final}` and say in its observed why it was not "
+            "reached"
         )
-
-
-def _dicts(value):
-    """The objects in a list a draft holds, whatever the draft holds there."""
-    return [item for item in value if isinstance(item, dict)] if isinstance(
-        value, list
-    ) else []
-
-
-_STAGE_REST = (
-    "perform what is left yourself and add the stage to run.json.stood_in_for, "
-    "or say in each entry's observed why it could not be reached"
-)
 
 
 def _text_list(value, where, problems, *, non_empty=False):
@@ -568,7 +548,7 @@ def _validate_run(run, problems):
         if not _positive_int(pr.get("number")):
             problems.append(f"{where}.pr.number must be the PR number")
         head = pr.get("head_sha")
-        if not isinstance(head, str) or not _HEAD_SHA_RE.fullmatch(head):
+        if not isinstance(head, str) or not FULL_SHA_RE.fullmatch(head):
             problems.append(
                 f"{where}.pr.head_sha must be the full commit id of the tested "
                 "head (git rev-parse HEAD)"
@@ -596,7 +576,7 @@ def _validate_run(run, problems):
     ):
         problems.append(
             f"{where}.stood_in_for must list, once each, the stages you "
-            f"performed yourself and `{report.RECONCILER}` when no reconciler "
+            f"performed yourself, and `{report.RECONCILER}` when no reconciler "
             f"produced a draft (allowed: {', '.join(report.STOOD_IN)}; [] for "
             "none). Nobody stands in for the confirmer: record its claims as null"
         )
@@ -616,7 +596,7 @@ def _validate_stage_t(stage, problems):
     where = DRAFT_FILES["stage_t"]
     if not _fields(stage, _STAGE_T_FIELDS, where, problems):
         return
-    scenario_ids = set()
+    scenario_ids, pending = set(), []
     for index, scenario in _entries(
         stage.get("scenarios"), f"{where}.scenarios", problems
     ):
@@ -641,7 +621,10 @@ def _validate_stage_t(stage, problems):
                 numbers.add(number)
             for key in ("action", "expected", "observed"):
                 _text(step.get(key), f"{at}.{key}", problems)
-            _one_of(step.get("result"), STEP_RESULTS, f"{at}.result", problems)
+            if step.get("result") == PENDING:
+                pending.append(f"{scenario.get('id')}.{number}")
+            else:
+                _one_of(step.get("result"), STEP_RESULTS, f"{at}.result", problems)
             _text_list(step.get("evidence"), f"{at}.evidence", problems)
     defect_ids = set()
     for index, defect in _entries(
@@ -663,21 +646,14 @@ def _validate_stage_t(stage, problems):
         if defect.get("step") is not None and not _positive_int(defect.get("step")):
             problems.append(f"{here}.step must be null or a step number")
     _text_list(stage.get("left_changed"), f"{where}.left_changed", problems)
-    _unfinished(
-        [
-            (f"{scenario.get('id')}.{step.get('n')}", step)
-            for scenario in _dicts(stage.get("scenarios"))
-            for step in _dicts(scenario.get("steps"))
-        ],
-        where, _STAGE_REST, problems,
-    )
+    _refuse_pending(pending, where, "blocked", problems)
 
 
 def _validate_stage_b(stage, problems):
     where = DRAFT_FILES["stage_b"]
     if not _fields(stage, _STAGE_B_FIELDS, where, problems):
         return
-    attack_ids = set()
+    attack_ids, pending = set(), []
     for index, attack in _entries(stage.get("attacks"), f"{where}.attacks", problems):
         here = f"{where}.attacks[{index}]"
         if not _fields(attack, _ATTACK_FIELDS, here, problems):
@@ -693,29 +669,30 @@ def _validate_stage_b(stage, problems):
             )
         _one_of(attack.get("route"), ROUTES, f"{here}.route", problems)
         _text_list(attack.get("changes"), f"{here}.changes", problems)
-        _one_of(attack.get("result"), ATTACK_RESULTS, f"{here}.result", problems)
-        _text_list(attack.get("evidence"), f"{here}.evidence", problems)
         result = attack.get("result")
+        if result == PENDING:
+            pending.append(str(attack.get("id")))
+        else:
+            _one_of(result, ATTACK_RESULTS, f"{here}.result", problems)
+        _text_list(attack.get("evidence"), f"{here}.evidence", problems)
+        # What a defect carries. Steps to repeat an attack that held are
+        # welcome too, so only the other two are refused without a defect.
         if result == "reproduced":
             _one_of(
                 attack.get("severity"), VALID_SEVERITIES, f"{here}.severity", problems
             )
-        elif attack.get("severity") is not None:
-            problems.append(
-                f"{here}.severity is only for a reproduced attack; use null"
-            )
-        if result == "reproduced":
             _text(attack.get("defect"), f"{here}.defect", problems)
-        elif attack.get("defect") is not None:
-            problems.append(
-                f"{here}.defect is only for a reproduced attack; use null"
-            )
-        if result == "reproduced":
             _text_list(
                 attack.get("repro_steps"), f"{here}.repro_steps", problems,
                 non_empty=True,
             )
-        elif attack.get("repro_steps") is not None:
+            continue
+        for key in ("severity", "defect"):
+            if attack.get(key) is not None:
+                problems.append(
+                    f"{here}.{key} is only for a reproduced attack; use null"
+                )
+        if attack.get("repro_steps") is not None:
             _text_list(attack.get("repro_steps"), f"{here}.repro_steps", problems)
     for index, entry in _entries(stage.get("cut"), f"{where}.cut", problems):
         here = f"{where}.cut[{index}]"
@@ -742,13 +719,7 @@ def _validate_stage_b(stage, problems):
         if _fields(entry, _NOT_ATTEMPTED_FIELDS, here, problems):
             _text(entry.get("id"), f"{here}.id", problems)
             _text(entry.get("reason"), f"{here}.reason", problems)
-    _unfinished(
-        [
-            (str(attack.get("id")), attack)
-            for attack in _dicts(stage.get("attacks"))
-        ],
-        where, _STAGE_REST, problems,
-    )
+    _refuse_pending(pending, where, "not_runnable", problems)
 
 
 def _validate_findings_pass(stage, ledger, battle_ran, problems):
@@ -806,7 +777,9 @@ def _validate_cuts(stage_b, stage_t, problems):
     known = {attack["id"] for attack in stage_b["attacks"]}
     for scenario in stage_t["scenarios"]:
         known.add(scenario["id"])
-        known.update(f"{scenario['id']}.{step['n']}" for step in scenario["steps"])
+        known.update(
+            report.step_id(scenario["id"], step["n"]) for step in scenario["steps"]
+        )
     for index, entry in enumerate(stage_b["cut"]):
         if entry["reason"] == "shown_by" and entry["by"] not in known:
             problems.append(
@@ -824,20 +797,14 @@ def _owed_findings(ledger):
 
 
 def claims_to_confirm(stage_t, stage_b):
-    """Ids of every claim that can raise the verdict, in draft order.
-
-    `T1.3` is step 3 of scenario T1; `B2` is an attack. Both drafts must
-    already have passed validation.
-    """
-    ids = []
-    for scenario in stage_t["scenarios"]:
-        for step in scenario["steps"]:
-            if step["result"] == "fail":
-                ids.append(f"{scenario['id']}.{step['n']}")
-    for attack in (stage_b or {}).get("attacks", []):
-        if attack["result"] == "reproduced":
-            ids.append(attack["id"])
-    return ids
+    """Ids of every claim that can raise the verdict, in draft order: failed
+    steps, then reproduced attacks. Both drafts must already have passed
+    validation."""
+    return [
+        claim_id for claim_id, _, _ in report.entries(
+            stage_t["scenarios"], (stage_b or {}).get("attacks"), report.CLAIMED
+        )
+    ]
 
 
 def _validate_confirmation(confirmation, expected, problems):
@@ -879,18 +846,18 @@ def _validate_confirmation(confirmation, expected, problems):
             )
         _text(claim.get("observed"), f"{here}.observed", problems)
         _text_list(claim.get("evidence"), f"{here}.evidence", problems)
-    for missing in (claim_id for claim_id in expected if claim_id not in answered):
+    missing = [claim_id for claim_id in expected if claim_id not in answered]
+    if missing:
         problems.append(
-            f"{where}.claims has no entry for {missing}; every failed step and "
-            "every reproduced attack needs one"
+            f"{where}.claims has no entry for {', '.join(missing)}; every failed "
+            "step and every reproduced attack needs one. If the second tester "
+            "stopped before the end, dispatch it once more with the same brief; "
+            "it continues from this file. If it has already been dispatched "
+            "twice, add each entry yourself with confirmed null and an observed "
+            "that says why no second tester repeated it"
         )
     left_changed = confirmation.get("left_changed")
     _text_list(left_changed, f"{where}.left_changed", problems)
-    _unfinished(
-        answered.items(), where,
-        "say in each one's observed why no second tester reached it; its "
-        "confirmed stays null", problems,
-    )
     return answered, left_changed if isinstance(left_changed, list) else []
 
 
@@ -997,16 +964,11 @@ def to_reconcile(stage_t, stage_b, claims, ledger, verify):
 
 def _passing_evidence(stage_t, stage_b):
     """Ids of what behaved correctly: passed steps and held attacks."""
-    ids = [
-        f"{scenario['id']}.{step['n']}"
-        for scenario in stage_t["scenarios"]
-        for step in scenario["steps"] if step["result"] == "pass"
+    return [
+        entry_id for entry_id, _, _ in report.entries(
+            stage_t["scenarios"], (stage_b or {}).get("attacks"), report.BEHAVED
+        )
     ]
-    ids += [
-        attack["id"] for attack in (stage_b or {}).get("attacks", [])
-        if attack["result"] == "held"
-    ]
-    return ids
 
 
 def _judged_entries(draft, key, fields, expected, what, problems):
@@ -1127,18 +1089,45 @@ def _check_first_attack(here, claim_id, entry, earlier, claims, problems):
         )
 
 
+NOBODY_JUDGED = "No reconciler produced a draft, so nobody judged this."
+
+
 def _validate_reconciliation(draft, expected, stage_t, stage_b, unjudged, problems):
     """The reconciler's judgements, checked against the facts.
 
-    `unjudged` is true when no reconciler produced a draft. The orchestrator
-    then records the plain reading and judges nothing: every confirmed claim
-    is the PR's, and the run exercised no finding and no claim. A cause that
-    excuses the PR is a judgement only an independent reconciler makes.
+    `unjudged` is true when the run draft says no reconciler produced a
+    draft. Then there is none to check, and the plain reading is recorded
+    here: every confirmed claim is the PR's and is no finding, and the run
+    exercised no finding and no claim. Nobody writes that draft by hand, so
+    nobody but a reconciler can put a cause that excuses the PR in it.
 
     Returns ({claim id: entry}, {finding id: entry}, {Verify id: entry}).
     """
     where = DRAFT_FILES["reconciliation"]
     asked = [entry_id for ids in expected.values() for entry_id in ids]
+    if unjudged:
+        if draft is not None:
+            problems.append(
+                f"{where} exists, and {DRAFT_FILES['run']}.stood_in_for says no "
+                "reconciler judged this run. Remove the draft, or remove "
+                f"`{report.RECONCILER}` from stood_in_for if a reconciler wrote it"
+            )
+            return {}, {}, {}
+        return (
+            {
+                claim_id: {"id": claim_id, "cause": PR_CAUSED, "same_as": None,
+                           "basis": None, "reason": NOBODY_JUDGED}
+                for claim_id in expected["claims"]
+            },
+            *(
+                {
+                    entry_id: {"id": entry_id, "runtime": "not_exercised",
+                               "by": [], "reason": NOBODY_JUDGED}
+                    for entry_id in expected[key]
+                }
+                for key in ("findings", "verify")
+            ),
+        )
     if draft is None:
         if asked:
             problems.append(
@@ -1159,14 +1148,16 @@ def _validate_reconciliation(draft, expected, stage_t, stage_b, unjudged, proble
         "a confirmed claim", problems,
     )
     named_by = {}
-    attacks = [claim_id for claim_id in expected["claims"] if "." not in claim_id]
+    attacks = [
+        claim_id for claim_id in expected["claims"] if not report.is_step(claim_id)
+    ]
     earlier_attacks = {
         claim_id: attacks[:index] for index, claim_id in enumerate(attacks)
     }
     for claim_id, (here, entry) in claims.items():
         cause = entry.get("cause")
         _one_of(cause, CAUSES, f"{here}.cause", problems)
-        if cause == "instructions" and "." not in claim_id:
+        if cause == "instructions" and not report.is_step(claim_id):
             problems.append(
                 f"{here}.cause is 'instructions', which is a cause for a step "
                 "only; an attack follows no instructions"
@@ -1184,7 +1175,7 @@ def _validate_reconciliation(draft, expected, stage_t, stage_b, unjudged, proble
             continue
         if same_as in expected["findings"]:
             named_by.setdefault(same_as, []).append(claim_id)
-        elif "." in claim_id:
+        elif report.is_step(claim_id):
             problems.append(
                 f"{here}.same_as is {same_as!r}, which is not a finding in the "
                 "attached review (a failed step names a finding or null)"
@@ -1193,14 +1184,6 @@ def _validate_reconciliation(draft, expected, stage_t, stage_b, unjudged, proble
             _check_first_attack(
                 here, claim_id, entry, earlier_attacks[claim_id], claims, problems
             )
-    if unjudged:
-        for claim_id, (here, entry) in claims.items():
-            if entry.get("cause") != PR_CAUSED or entry.get("same_as") is not None:
-                problems.append(
-                    f"{here} must have cause {PR_CAUSED} and same_as null: "
-                    f"{DRAFT_FILES['run']}.stood_in_for says no reconciler "
-                    "judged this run, and nobody else picks a cause"
-                )
     passing = _passing_evidence(stage_t, stage_b)
     findings = _judged_entries(
         draft, "findings", _STATUS_FIELDS, expected["findings"],
@@ -1221,15 +1204,6 @@ def _validate_reconciliation(draft, expected, stage_t, stage_b, unjudged, proble
         verify, passing, passing + expected["claims"],
         {"supporting": _PASSED, "contradicting": _CITABLE}, None, problems,
     )
-    if unjudged:
-        for judged in (findings, verify):
-            for _, (here, entry) in judged.items():
-                if entry.get("runtime") != "not_exercised":
-                    problems.append(
-                        f"{here}.runtime must be not_exercised: "
-                        f"{DRAFT_FILES['run']}.stood_in_for says no reconciler "
-                        "judged this run"
-                    )
     return tuple(
         {entry_id: entry for entry_id, (_, entry) in judged.items()}
         for judged in (claims, findings, verify)
@@ -1239,6 +1213,14 @@ def _validate_reconciliation(draft, expected, stage_t, stage_b, unjudged, proble
 # ---------------------------------------------------------------------------
 # Loading, settling, publishing
 # ---------------------------------------------------------------------------
+
+def _optional_draft(run_dir, key, problems):
+    """A draft that exists only when its participant had work, or None."""
+    path = Path(run_dir) / SCRATCH_SUBDIR / DRAFT_FILES[key]
+    if not path.exists():
+        return None
+    return collect_json_object(path, DRAFT_FILES[key], problems)
+
 
 def _load_drafts(run_dir, problems):
     """(run, stage_t, stage_b, ledger), each validated.
@@ -1254,8 +1236,11 @@ def _load_drafts(run_dir, problems):
     if run is None:
         return None, None, None, None
     _validate_run(run, problems)
-    if problems or run["status"] == "blocked":
+    if problems:
         return run, None, None, None
+    ledger = _review_ledger(run.get("review_run"), problems)
+    if run["status"] == "blocked":
+        return run, None, None, ledger
     stage_t = collect_json_object(
         drafts / DRAFT_FILES["stage_t"], DRAFT_FILES["stage_t"], problems
     )
@@ -1264,7 +1249,6 @@ def _load_drafts(run_dir, problems):
         before = len(problems)
         _validate_stage_t(stage_t, problems)
         stage_t_sound = len(problems) == before
-    ledger = _review_ledger(run.get("review_run"), problems)
     owed = _owed_findings(ledger)
     battle_ran = run["battle"] and run.get("battle_skipped") is None
     stage_b = None
@@ -1321,12 +1305,7 @@ def _load_facts(run_dir, problems):
     }
     completed = run["status"] == "completed"
     if completed:
-        path = Path(run_dir) / SCRATCH_SUBDIR / DRAFT_FILES["confirmation"]
-        confirmation = (
-            collect_json_object(path, DRAFT_FILES["confirmation"], problems)
-            if path.exists()
-            else None
-        )
+        confirmation = _optional_draft(run_dir, "confirmation", problems)
         if not problems:
             facts["claims"], facts["confirmer_left_changed"] = _validate_confirmation(
                 confirmation, claims_to_confirm(stage_t, stage_b), problems
@@ -1334,8 +1313,6 @@ def _load_facts(run_dir, problems):
     facts["review_verdict"] = _review_verdict(
         run.get("review_run"), run["pr"]["head_sha"], problems
     )
-    if run["status"] == "blocked" and not problems:
-        facts["ledger"] = _review_ledger(run.get("review_run"), problems)
     if problems:
         return None
     if completed:
@@ -1374,7 +1351,10 @@ def build_result(facts, judgements):
     review_findings, verify_items, not_attempted = None, [], []
     if run["status"] == "completed":
         for scenario in stage_t["scenarios"]:
-            ids = [f"{scenario['id']}.{step['n']}" for step in scenario["steps"]]
+            ids = [
+                report.step_id(scenario["id"], step["n"])
+                for step in scenario["steps"]
+            ]
             scenarios.append({
                 "id": scenario["id"],
                 "title": scenario["title"],
@@ -1405,7 +1385,7 @@ def build_result(facts, judgements):
         verify_items = [
             _with_status(item, verify_status[item["id"]]) for item in facts["verify"]
         ]
-    summary = summarize(scenarios, attacks, review_findings, verify_items)
+    summary = summarize(scenarios, attacks, review_findings)
     overall = overall_verdict(review_verdict, summary)
     return {
         "schema": RESULT_SCHEMA,
@@ -1447,12 +1427,7 @@ def save(run_dir):
         return None, problems
     judgements = ({}, {}, {})
     if facts["run"]["status"] == "completed":
-        path = Path(run_dir) / SCRATCH_SUBDIR / DRAFT_FILES["reconciliation"]
-        draft = (
-            collect_json_object(path, DRAFT_FILES["reconciliation"], problems)
-            if path.exists()
-            else None
-        )
+        draft = _optional_draft(run_dir, "reconciliation", problems)
         if not problems:
             judgements = _validate_reconciliation(
                 draft, facts["expected"], facts["stage_t"], facts["stage_b"],
@@ -1491,7 +1466,8 @@ def claims_brief(stage_t, stage_b):
             if step["result"] != "fail":
                 continue
             lines.append(
-                f"## {scenario['id']}.{step['n']}: {_one_line(scenario['title'])}"
+                f"## {report.step_id(scenario['id'], step['n'])}: "
+                f"{_one_line(scenario['title'])}"
             )
             lines.append("")
             lines.append(
@@ -1558,7 +1534,7 @@ def reconcile_brief(facts):
         lines += ["## Confirmed claims", ""]
         for scenario in stage_t["scenarios"]:
             for step in scenario["steps"]:
-                claim_id = f"{scenario['id']}.{step['n']}"
+                claim_id = report.step_id(scenario["id"], step["n"])
                 if claim_id not in expected["claims"]:
                     continue
                 lines += [
@@ -1609,7 +1585,7 @@ def reconcile_brief(facts):
         for step in scenario["steps"]:
             if step["result"] == "pass":
                 lines.append(
-                    f"- {scenario['id']}.{step['n']} (a passed step): "
+                    f"- {report.step_id(scenario['id'], step['n'])} (a passed step): "
                     f"{_one_line(step['action'])} Observed: "
                     f"{_one_line(step['observed'])}"
                 )

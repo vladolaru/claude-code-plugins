@@ -7,27 +7,18 @@ the ledger itself and holds stage B to the pass: it ran, and it accounted
 for every finding it owed.
 """
 
-import json
 
 import pytest
 
 from pr_test import result
 from helpers.pr_test_drafts import (
     attack, cut, finding, review_run, run_draft, stage_b, stage_t,
-    write_default_reconciliation,
+    write_default_reconciliation, write_drafts,
 )
 
 
-@pytest.fixture
-def run_dir(tmp_path):
-    directory = tmp_path / "run"
-    (directory / "tmp").mkdir(parents=True)
-    return directory
-
-
 def _save(run_dir, **drafts):
-    for key, payload in drafts.items():
-        (run_dir / "tmp" / result.DRAFT_FILES[key]).write_text(json.dumps(payload))
+    write_drafts(run_dir, **drafts)
     if "stage_b" in drafts or "stage_t" in drafts:
         try:
             write_default_reconciliation(run_dir)
@@ -164,10 +155,6 @@ class TestHowAnAttackWasDriven:
         brief = result.claims_brief(stage_t("pass"), draft)
         assert "Driven through: a code-level probe" in brief
         assert "- A must-use plugin that registers the bank gateway twice." in brief
-
-    def test_every_route_has_a_name_a_reader_can_use(self):
-        from pr_test import report
-        assert set(report.ROUTE_LABELS) == set(result.ROUTES)
 
 
 class TestACutNeedsAReason:

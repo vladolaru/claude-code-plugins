@@ -29,7 +29,6 @@ def _summary(failed=0, steps=None, attacks=None, unrepeated_steps=0,
     return {
         "steps": {**{name: 0 for name in result.STEP_RESULTS}, **(steps or {})},
         "attacks": {**{name: 0 for name in result.ATTACK_RESULTS}, **(attacks or {})},
-        "confirmed_failed_steps": failed,
         "failed_steps_by_cause": by_cause,
         "confirmed_defects_by_severity": by_severity,
         "defects_by_other_cause": {"pre_existing": older, "environment": environment},
@@ -38,7 +37,6 @@ def _summary(failed=0, steps=None, attacks=None, unrepeated_steps=0,
         "unrepeated_failed_steps": unrepeated_steps,
         "unrepeated_defects": unrepeated_defects,
         "findings_at_runtime": findings,
-        "verify_at_runtime": None,
     }
 
 
@@ -84,7 +82,7 @@ class TestSummarize:
         assert summary["attacks"] == {
             "reproduced": 2, "held": 1, "not_runnable": 1,
         }
-        assert summary["confirmed_failed_steps"] == 1
+        assert summary["failed_steps_by_cause"]["pr_change"] == 1
         assert summary["confirmed_defects_by_severity"] == {
             "critical": 0, "high": 1, "medium": 0, "low": 0, "info": 0,
         }
@@ -103,7 +101,7 @@ class TestSummarize:
             _attack("B3", "reproduced", "critical"),
         ]
         summary = result.summarize(scenarios, attacks)
-        assert summary["confirmed_failed_steps"] == 1
+        assert summary["failed_steps_by_cause"]["pr_change"] == 1
         assert summary["unrepeated_failed_steps"] == 1
         assert summary["unrepeated_defects"] == 1
         assert summary["confirmed_defects_by_severity"]["critical"] == 0
@@ -208,7 +206,7 @@ class TestTheUnion:
             _step(4, "fail", True, cause="environment"),
         ]
         summary = result.summarize([{"id": "T1", "title": "t", "steps": steps}], None)
-        assert summary["confirmed_failed_steps"] == 2
+        assert summary["failed_steps_by_cause"]["pr_change"] == 2
         assert summary["failed_steps_by_cause"] == {
             "pr_change": 2, "pre_existing": 0, "instructions": 1, "environment": 1,
         }
