@@ -35,12 +35,15 @@ For `pre_existing`, also say how it is known, in `basis`. For every other cause 
 
 Most are `read`, and saying so costs the claim nothing: the reader of the follow-up list is told which it was and decides how far to trust it.
 
-Then say whether the claim is the same issue as a review finding. `same_as` is that finding's id, or `null`.
+Then say whether the claim is the same issue as something already listed. `same_as` is a review finding's id, the id of an earlier confirmed attack, or `null`. The test is one fix: two things are the same issue when the change that makes one go away makes the other go away. Being in the same file, or about the same feature, is not enough.
 
-- It is the same issue when fixing the finding would make this failure go away. Being in the same file, or about the same feature, is not enough.
+- **A finding.** The claim is the same issue as a finding when fixing the finding would make this failure go away. Several attacks may be one finding, and each then names it.
+- **An earlier attack.** Attacks often reach one defect by different routes: the same wrong value on two screens, the same missing check behind two requests. When an attack found a defect that is no finding and that a confirmed attack listed before it already found, name that attack. It is the first one that found the defect, so its own `same_as` is `null`, and both have the same cause. The verdict counts defects, each once at the strictest severity an attack found it at. Two attacks on one defect that you leave apart count as two.
+- **`null`:** the claim is a defect of its own. When you cannot tell whether two attacks are one defect, leave them apart and say why in `reason`.
+- A failed step names a finding or `null`, never an attack.
 - An attack that was aimed at a finding did not necessarily reproduce it. Judge what it found, not what it aimed at.
 - Cause and `same_as` are separate answers. A finding may say the PR left a sibling path unfixed; an attack that shows that path failing is that finding (`same_as`), and its cause is `pre_existing`, because the diff does not touch it. The finding is then shown to be true, and the review's own rating of it stands.
-- With no review attached there are no findings, and `same_as` is `null`.
+- With no review attached there are no findings, and `same_as` is an earlier attack or `null`.
 
 ## 2. What the run showed about each review finding
 
@@ -76,7 +79,7 @@ Write it to the path in your brief:
     {
       "id": "<a confirmed claim's id: T1.3 or B2>",
       "cause": "<pr_change | pre_existing | instructions | environment>",
-      "same_as": "<a finding id such as f3, or null>",
+      "same_as": "<a finding's id (f3), an earlier confirmed attack's id (B1), or null>",
       "basis": "<run | read when the cause is pre_existing; otherwise null>",
       "reason": "<what you looked at, and what it showed>"
     }

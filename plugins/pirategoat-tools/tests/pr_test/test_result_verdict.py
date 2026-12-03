@@ -15,9 +15,15 @@ REVIEWS = [None, *result.PUBLISHED_VERDICTS]
 
 def _summary(failed=0, steps=None, attacks=None, unrepeated_steps=0,
              unrepeated_defects=0, other_causes=None, older=0, environment=0,
-             findings=None, **severities):
+             findings=None, confirming=None, **severities):
+    """A summary as `summarize()` returns it. `confirming` says how many
+    attacks found the defects, by cause; left out, one attack found each."""
     by_severity = {severity: 0 for severity in VALID_SEVERITIES}
     by_severity.update(severities)
+    confirmed_attacks = {
+        "pr_change": sum(by_severity.values()), "pre_existing": older,
+        "environment": environment, **(confirming or {}),
+    }
     by_cause = {cause: 0 for cause in result.CAUSES}
     by_cause.update(other_causes or {}, pr_change=failed)
     return {
@@ -27,6 +33,7 @@ def _summary(failed=0, steps=None, attacks=None, unrepeated_steps=0,
         "failed_steps_by_cause": by_cause,
         "confirmed_defects_by_severity": by_severity,
         "defects_by_other_cause": {"pre_existing": older, "environment": environment},
+        "confirmed_attacks": confirmed_attacks,
         "union_verdict": verdict_for_counts(by_severity),
         "unrepeated_failed_steps": unrepeated_steps,
         "unrepeated_defects": unrepeated_defects,
@@ -141,6 +148,49 @@ class TestTheUnion:
         assert self._verdict(
             findings, [_reproduced("B1", "high", same_as="f1")]
         ) == "request_changes"
+
+    def test_attacks_that_found_one_defect_count_once(self):
+        """Five confirmed mediums request changes on the review's ladder. A
+        live run confirmed five medium attacks that were two defects; had
+        they been no finding, the count alone would have asked for changes
+        over what one fix resolves."""
+        apart = [_reproduced(f"B{n}", "medium") for n in range(1, 6)]
+        assert self._verdict([], apart) == "request_changes"
+        together = [_reproduced("B1", "medium")] + [
+            _reproduced(f"B{n}", "medium", same_as="B1") for n in range(2, 6)
+        ]
+        summary = result.summarize([], together, [])
+        assert summary["union_verdict"] == "comment"
+        assert summary["confirmed_defects_by_severity"]["medium"] == 1
+        assert summary["confirmed_attacks"]["pr_change"] == 5
+
+    def test_one_defect_counts_at_the_strictest_severity_an_attack_found(self):
+        attacks = [_reproduced("B1", "low"), _reproduced("B2", "high", same_as="B1")]
+        summary = result.summarize([], attacks, [])
+        assert summary["confirmed_defects_by_severity"] == {
+            **{severity: 0 for severity in VALID_SEVERITIES}, "high": 1,
+        }
+        assert summary["union_verdict"] == "request_changes"
+
+    def test_attacks_that_are_one_finding_are_one_defect(self):
+        findings = [_finding("f1", "medium")]
+        attacks = [_reproduced("B1", "medium", same_as="f1"),
+                   _reproduced("B2", "low", same_as="f1")]
+        summary = result.summarize([], attacks, findings)
+        assert sum(summary["confirmed_defects_by_severity"].values()) == 1
+        assert summary["confirmed_defects_by_severity"]["medium"] == 1
+        assert summary["confirmed_attacks"]["pr_change"] == 2
+
+    def test_older_attacks_on_one_defect_are_one_older_defect(self):
+        attacks = [
+            _reproduced("B1", "high", cause="pre_existing"),
+            _reproduced("B2", "high", cause="pre_existing", same_as="B1"),
+            _reproduced("B3", "low", cause="pre_existing"),
+        ]
+        summary = result.summarize([], attacks, [])
+        assert summary["defects_by_other_cause"]["pre_existing"] == 2
+        assert summary["confirmed_attacks"]["pre_existing"] == 3
+        assert summary["union_verdict"] == "approve"
 
     @pytest.mark.parametrize("cause", ["pre_existing", "environment"])
     def test_a_defect_the_pr_did_not_cause_is_counted_apart(self, cause):
@@ -263,7 +313,15 @@ class TestVerdictLine:
                   attacks={"reproduced": 1, "held": 3}),
          "REQUEST_CHANGES",
          "Review: COMMENT. Runtime: 5 of 6 steps passed, 1 failed; 1 of 4 "
-         "attacks reproduced a defect (1 medium). Overall: REQUEST_CHANGES."),
+         "attacks reproduced 1 defect of this PR (1 medium). Overall: "
+         "REQUEST_CHANGES."),
+        ("COMMENT",
+         _summary(medium=2, low=2, steps={"pass": 3},
+                  attacks={"reproduced": 7, "held": 4},
+                  confirming={"pr_change": 7}),
+         "COMMENT",
+         "Review: COMMENT. Runtime: 3 of 3 steps passed; 7 of 11 attacks "
+         "reproduced 4 defects of this PR (2 medium, 2 low). Overall: COMMENT."),
         (None, _summary(steps={"pass": 1}), "COMMENT",
          "Review: none attached. Runtime: 1 of 1 step passed. Overall: COMMENT."),
         ("APPROVE",
@@ -271,11 +329,12 @@ class TestVerdictLine:
                   attacks={"reproduced": 3, "held": 1}),
          "REQUEST_CHANGES",
          "Review: APPROVE. Runtime: 3 of 5 steps passed, 2 failed; 3 of 4 "
-         "attacks reproduced a defect (1 high, 2 low). Overall: REQUEST_CHANGES."),
+         "attacks reproduced 3 defects of this PR (1 high, 2 low). Overall: "
+         "REQUEST_CHANGES."),
         ("APPROVE", _summary(attacks={"held": 2, "not_runnable": 1},
                              steps={"pass": 2}), "APPROVE",
          "Review: APPROVE. Runtime: 2 of 2 steps passed; none of 3 attacks "
-         "reproduced a defect. Overall: APPROVE."),
+         "reproduced a defect of this PR. Overall: APPROVE."),
     ])
     def test_shows_what_ran_and_each_part_of_the_verdict(
         self, review, summary, overall, expected
@@ -304,7 +363,8 @@ class TestVerdictLine:
         )
         assert (
             "Runtime: 2 of 3 steps passed, 1 failed once and did not recur; "
-            "none of 2 attacks reproduced a defect, 1 did not recur." in line
+            "none of 2 attacks reproduced a defect of this PR, 1 did not "
+            "recur." in line
         )
 
     def test_claims_nobody_could_repeat_are_said_so(self):
@@ -317,8 +377,8 @@ class TestVerdictLine:
         )
         assert (
             "Runtime: 2 of 4 steps passed, 1 failed, 1 failed and could not be "
-            "independently repeated; 1 of 3 attacks reproduced a defect "
-            "(1 high), 1 could not be independently repeated." in line
+            "independently repeated; 1 of 3 attacks reproduced 1 defect of "
+            "this PR (1 high), 1 could not be independently repeated." in line
         )
 
     def test_failures_and_defects_are_named_by_their_cause(self):
@@ -333,10 +393,39 @@ class TestVerdictLine:
         assert (
             "Runtime: 1 of 5 steps passed, 1 failed, 1 failed because of the "
             "instructions, 1 failed because of the environment, 1 failed on a "
-            "defect this PR did not cause; 1 of 3 attacks reproduced a defect "
-            "(1 high), 1 reproduced a defect this PR did not cause, 1 reproduced "
-            "a defect of the environment." in line
+            "defect this PR did not cause; 1 of 3 attacks reproduced 1 defect "
+            "of this PR (1 high), 1 reproduced 1 older defect, 1 reproduced 1 "
+            "defect of the environment." in line
         )
+
+    def test_an_approved_pr_with_only_an_older_defect_does_not_contradict_itself(
+        self
+    ):
+        """A live line read "none of 9 attacks reproduced a defect, 1
+        reproduced a defect this PR did not cause"."""
+        summary = _summary(
+            steps={"pass": 7}, attacks={"reproduced": 2, "held": 7}, older=1,
+        )
+        line = result.verdict_line(
+            "completed", None, "APPROVE", summary, "APPROVE", attacks_ran=True
+        )
+        assert (
+            "none of 9 attacks reproduced a defect of this PR, 1 reproduced 1 "
+            "older defect, 1 did not recur." in line
+        )
+
+    def test_several_attacks_on_one_older_defect_are_counted_as_attacks_and_as_one(
+        self
+    ):
+        summary = _summary(
+            steps={"pass": 1}, attacks={"reproduced": 3}, older=1,
+            confirming={"pre_existing": 3},
+        )
+        line = result.verdict_line(
+            "completed", None, None, summary, "COMMENT", attacks_ran=True
+        )
+        assert "3 reproduced 1 older defect." in line
+        assert "did not recur" not in line
 
     def test_what_the_run_showed_about_the_reviews_findings_is_counted(self):
         summary = _summary(steps={"pass": 1}, findings={

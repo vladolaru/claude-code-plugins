@@ -254,7 +254,8 @@ class TestTheBattleTestStaysAWord:
         )
         assert problems == [], problems
         assert (
-            "none of 2 attacks reproduced a defect; battle test not run (no diff)"
+            "none of 2 attacks reproduced a defect of this PR; battle test not "
+            "run (no diff)"
             in saved["verdict_line"]
         )
 
@@ -266,4 +267,7 @@ class TestTheBattleTestStaysAWord:
             stage_b=stage_b(attack("B1", "held", source="f1"),
                             attack("B2", "held", source="f2")),
         )
-        assert "none of 2 attacks reproduced a defect" in saved["verdict_line"]
+        assert (
+            "none of 2 attacks reproduced a defect of this PR"
+            in saved["verdict_line"]
+        )

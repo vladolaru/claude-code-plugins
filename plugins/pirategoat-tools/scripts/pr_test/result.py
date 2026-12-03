@@ -173,7 +173,7 @@ _STATUS_FIELDS = ("id", "runtime", "by", "reason")
 _ID_RES = {
     "scenario": (re.compile(r"T[1-9][0-9]*"), "T1"),
     "defect": (re.compile(r"D[1-9][0-9]*"), "D1"),
-    "attack": (re.compile(r"B[1-9][0-9]*"), "B1"),
+    "attack": (report.ATTACK_ID_RE, "B1"),
 }
 _ATTACK_SOURCE_RE = re.compile(r"(?:f|V|T)[1-9][0-9]*|diff")
 _HEAD_SHA_RE = re.compile(r"[0-9a-f]{40,64}")
@@ -197,6 +197,13 @@ def summarize(scenarios, attacks, findings=None, verify=None):
     A claim nobody could repeat (`confirmed` is null) is counted apart from
     one that was repeated and did not recur (`confirmed` is false).
 
+    Defects are counted, not attacks. Confirmed attacks with one cause and
+    one `report.defect_key()` are one defect, at the strictest severity any
+    of them found: several routes to one thing to fix. `confirmed_attacks`
+    keeps the number of attacks, for the verdict line. Counted per attack,
+    five routes to one medium defect read as five mediums, which is the
+    count the ladder asks for changes at.
+
     `findings` is the attached review's ledger. The union is every finding,
     at the stricter of its own severity and that of a confirmed defect that
     is the same issue, plus every confirmed defect that is no finding. A
@@ -214,11 +221,10 @@ def summarize(scenarios, attacks, findings=None, verify=None):
                     failed_by_cause[step.get("cause") or PR_CAUSED] += 1
                 unrepeated_failed_steps += step.get("confirmed") is None
     attack_counts = {result: 0 for result in ATTACK_RESULTS}
-    by_severity = {severity: 0 for severity in VALID_SEVERITIES}
-    unrepeated_defects = 0
     by_other_cause = {cause: 0 for cause in ("pre_existing", "environment")}
-    shown = {}  # finding id -> the strictest severity the run showed it at
-    union = []
+    confirmed_attacks = {PR_CAUSED: 0, **by_other_cause}
+    unrepeated_defects = 0
+    defects = {}  # (cause, defect key) -> the strictest severity found
     for attack in attacks or []:
         attack_counts[attack["result"]] += 1
         if attack["result"] != "reproduced":
@@ -226,17 +232,25 @@ def summarize(scenarios, attacks, findings=None, verify=None):
         unrepeated_defects += attack.get("confirmed") is None
         if attack.get("confirmed") is not True:
             continue
-        if (attack.get("cause") or PR_CAUSED) != PR_CAUSED:
-            by_other_cause[attack["cause"]] += 1
-            continue
-        by_severity[attack["severity"]] += 1
-        same_as = attack.get("same_as")
-        if same_as is None:
-            union.append({"id": attack["id"], "severity": attack["severity"]})
+        cause = attack.get("cause") or PR_CAUSED
+        confirmed_attacks[cause] += 1
+        defect = (cause, report.defect_key(attack["id"], attack))
+        defects[defect] = _stricter(
+            attack["severity"], defects.get(defect, attack["severity"])
+        )
+    by_severity = {severity: 0 for severity in VALID_SEVERITIES}
+    finding_ids = {finding["id"] for finding in findings or []}
+    shown = {}  # finding id -> the strictest severity the run showed it at
+    union = []
+    for (cause, key), severity in defects.items():
+        if cause != PR_CAUSED:
+            by_other_cause[cause] += 1
         else:
-            shown[same_as] = _stricter(
-                attack["severity"], shown.get(same_as, attack["severity"])
-            )
+            by_severity[severity] += 1
+            if key in finding_ids:
+                shown[key] = severity
+            else:
+                union.append({"id": key, "severity": severity})
     for finding in findings or []:
         entry = {"id": finding["id"], "severity": finding["severity"],
                  "channel": finding.get("channel")}
@@ -251,6 +265,7 @@ def summarize(scenarios, attacks, findings=None, verify=None):
         "failed_steps_by_cause": failed_by_cause,
         "confirmed_defects_by_severity": by_severity,
         "defects_by_other_cause": by_other_cause,
+        "confirmed_attacks": confirmed_attacks,
         "union_verdict": derive_review_state(union)["verdict"],
         "unrepeated_failed_steps": unrepeated_failed_steps,
         "unrepeated_defects": unrepeated_defects,
@@ -355,26 +370,33 @@ def _attacks_clause(summary, attacks_ran):
     if not total:
         return "no attacks were run"
     by_severity = summary["confirmed_defects_by_severity"]
+    confirmed = summary["confirmed_attacks"]
     defects = sum(by_severity.values())
     if defects:
         detail = ", ".join(
             f"{count} {severity}" for severity, count in by_severity.items() if count
         )
-        clause = f"{defects} of {_plural(total, 'attack')} reproduced a defect ({detail})"
+        clause = (
+            f"{confirmed[PR_CAUSED]} of {_plural(total, 'attack')} reproduced "
+            f"{_plural(defects, 'defect')} of this PR ({detail})"
+        )
     else:
-        clause = f"none of {_plural(total, 'attack')} reproduced a defect"
+        clause = f"none of {_plural(total, 'attack')} reproduced a defect of this PR"
     other = summary["defects_by_other_cause"]
     if other["pre_existing"]:
         clause += (
-            f", {other['pre_existing']} reproduced a defect this PR did not cause"
+            f", {confirmed['pre_existing']} reproduced "
+            f"{_plural(other['pre_existing'], 'older defect')}"
         )
     if other["environment"]:
-        clause += f", {other['environment']} reproduced a defect of the environment"
-    not_caused = sum(other.values())
+        clause += (
+            f", {confirmed['environment']} reproduced "
+            f"{_plural(other['environment'], 'defect')} of the environment"
+        )
     unrepeated = summary["unrepeated_defects"]
     if unrepeated:
         clause += f", {unrepeated} could not be independently repeated"
-    did_not_recur = attacks["reproduced"] - defects - not_caused - unrepeated
+    did_not_recur = attacks["reproduced"] - sum(confirmed.values()) - unrepeated
     if did_not_recur:
         clause += f", {did_not_recur} did not recur"
     return clause
@@ -1013,6 +1035,37 @@ _CONFIRMED = "a confirmed claim"
 _CITABLE = "a step or an attack this run can cite"
 
 
+def _check_first_attack(here, claim_id, entry, earlier, claims, problems):
+    """An attack's `same_as` that is no finding: the first attack that found
+    the same defect.
+
+    It names a confirmed attack listed before it, and that attack names
+    nothing itself, so every defect has one first attack and no chain. Both
+    have one cause: a defect the diff caused and did not cause is two.
+    """
+    same_as = entry["same_as"]
+    if same_as not in earlier:
+        problems.append(
+            f"{here}.same_as is {same_as!r}, which is neither a finding in the "
+            f"attached review nor a confirmed attack listed before {claim_id} "
+            "(use null when it is neither)"
+        )
+        return
+    if same_as not in claims:
+        return  # its own entry is missing, which is reported as that
+    first = claims[same_as][1]
+    if first.get("same_as") is not None:
+        problems.append(
+            f"{here}.same_as is {same_as!r}, and {same_as} is itself the same "
+            f"as {first['same_as']}: name {first['same_as']}"
+        )
+    elif first.get("cause") != entry.get("cause"):
+        problems.append(
+            f"{here}.cause is {entry.get('cause')!r}, and {same_as}, the same "
+            f"defect, has {first.get('cause')!r}: one defect has one cause"
+        )
+
+
 def _validate_reconciliation(draft, expected, stage_t, stage_b, unjudged, problems):
     """The reconciler's judgements, checked against the facts.
 
@@ -1045,6 +1098,10 @@ def _validate_reconciliation(draft, expected, stage_t, stage_b, unjudged, proble
         "a confirmed claim", problems,
     )
     named_by = {}
+    attacks = [claim_id for claim_id in expected["claims"] if "." not in claim_id]
+    earlier_attacks = {
+        claim_id: attacks[:index] for index, claim_id in enumerate(attacks)
+    }
     for claim_id, (here, entry) in claims.items():
         cause = entry.get("cause")
         _one_of(cause, CAUSES, f"{here}.cause", problems)
@@ -1064,13 +1121,17 @@ def _validate_reconciliation(draft, expected, stage_t, stage_b, unjudged, proble
         same_as = entry.get("same_as")
         if same_as is None:
             continue
-        if same_as not in expected["findings"]:
+        if same_as in expected["findings"]:
+            named_by.setdefault(same_as, []).append(claim_id)
+        elif "." in claim_id:
             problems.append(
                 f"{here}.same_as is {same_as!r}, which is not a finding in the "
-                "attached review (use null when it is none of them)"
+                "attached review (a failed step names a finding or null)"
             )
         else:
-            named_by.setdefault(same_as, []).append(claim_id)
+            _check_first_attack(
+                here, claim_id, entry, earlier_attacks[claim_id], claims, problems
+            )
     if unjudged:
         for claim_id, (here, entry) in claims.items():
             if entry.get("cause") != PR_CAUSED or entry.get("same_as") is not None:

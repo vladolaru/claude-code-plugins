@@ -176,7 +176,7 @@ class TestDraftContract:
                        "REPORT: <path>", "SECTIONS: <path>",
                        "REPORT: not rendered", "STALE: <path>",
                        "ATTENTION: <kind>: <value>",
-                       "FOLLOW_UP: <id>: <what> (<how it is known>)",
+                       "FOLLOW_UP: <ids>: <the defect> (<how it is known>)",
                        "RECONCILE: none",
                        "RECONCILE: <ids>"):
             assert marker in text, marker
@@ -505,6 +505,18 @@ class TestProcedureCallsTheScripts:
         for field in ("`same_as`", "`runtime`", "`review_findings`", "`cause`"):
             assert field in merged, field
         assert "`source`" not in merged
+
+    def test_the_reconciler_is_told_an_attack_may_name_an_earlier_attack(self):
+        """`save` counts attacks with one `same_as` as one defect. The
+        reconciler is the only one who can say so, and the comment has to
+        keep them as one item."""
+        text = RECONCILING.read_text()
+        (example,) = _json_blocks(RECONCILING)
+        same_as = json.loads(example)["claims"][0]["same_as"]
+        assert "B1" in same_as and "f3" in same_as and "null" in same_as
+        assert "earlier attack" in text
+        merged = _between(SKILL.read_text(), "### 11. ", "### 12. ")
+        assert "`same_as` is another attack" in merged
 
     def test_the_reconciler_runs_between_confirmation_and_save(self):
         text = SKILL.read_text()

@@ -94,13 +94,31 @@ def _pr_caused(entry):
     return entry.get("cause") in (None, PR_CAUSED)
 
 
+ATTACK_ID_RE = re.compile(r"B[1-9][0-9]*")
+SAME_DEFECT = "The same defect as {first}, and counted once with it."
+
+
+def defect_key(claim_id, entry):
+    """What a confirmed claim is counted under.
+
+    The reconciler's `same_as` names the review finding a claim is, or the
+    first attack that found the same defect. A claim that names neither is
+    a defect of its own. The verdict counts keys, never attacks: several
+    routes to one defect are one thing to fix.
+    """
+    return entry.get("same_as") or claim_id
+
+
 def _judgement(entry):
-    """The cause of a confirmed claim and the finding it is, as a sentence or two."""
+    """The cause of a confirmed claim and what it is the same as, as a sentence or two."""
     if entry.get("cause") is None:
         return ""
     text = f" Cause: {CAUSE_LABELS[entry['cause']]}. {one_line(entry['cause_reason'])}"
-    if entry.get("same_as"):
-        text += f" The same issue as review finding {entry['same_as']}."
+    same_as = entry.get("same_as")
+    if same_as and ATTACK_ID_RE.fullmatch(same_as):
+        text += " " + SAME_DEFECT.format(first=same_as)
+    elif same_as:
+        text += f" The same issue as review finding {same_as}."
     return text
 
 
@@ -334,17 +352,33 @@ BASIS_LABELS = {
 
 
 def follow_ups(result):
-    """(id, label, basis) for every confirmed defect that predates the PR.
+    """(ids, label, basis) for every confirmed defect that predates the PR.
 
     These never move the verdict, by the maintainer's rule, so nothing in
     the verdict names them. `save` prints one line for each from this list,
     and the run's closing message repeats them: they are to be recorded and
     followed up, not left in a table.
+
+    One entry for each defect, not for each claim: claims with one
+    `defect_key` are named together, under the first one's sentence, and
+    the defect is known by a run when any of them was seen with the PR's
+    change out of the way.
     """
-    return [
-        (claim_id, label, entry["cause_basis"])
-        for claim_id, label, entry, _ in _older(result)
-    ]
+    defects = {}
+    for claim_id, label, entry, _ in _older(result):
+        defects.setdefault(defect_key(claim_id, entry), []).append(
+            (claim_id, label, entry["cause_basis"])
+        )
+    found = []
+    for claims in defects.values():
+        first, label, basis = claims[0]
+        others = [claim_id for claim_id, _, _ in claims[1:]]
+        if any(known == "run" for _, _, known in claims):
+            basis = "run"
+        found.append(
+            (f"{first} (with {', '.join(others)})" if others else first, label, basis)
+        )
+    return found
 
 
 FOLLOW_UP_HEADING = "## To follow up: defects that predate this PR"

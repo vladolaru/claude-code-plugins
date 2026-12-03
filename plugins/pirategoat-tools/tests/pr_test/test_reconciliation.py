@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from pr_test import result
+from pr_test import report, result
 from helpers.pr_test_drafts import (
     DEFECT, attack, claims, finding, judged, reconciliation, review_run, run_draft,
     stage_b, stage_t, status,
@@ -201,6 +201,95 @@ class TestTheJudgementsReachTheResult:
             f"FOLLOW_UP: B1: {DEFECT} (read from the code; nobody ran it "
             "without this PR's change)" in proc.stdout.splitlines()
         )
+
+    def _three_attacks(self, run_dir, tmp_path, judgements, findings=()):
+        """Three confirmed attacks and one failed step, judged as given."""
+        run = _reviewed(tmp_path, verdict="APPROVE", findings=findings)
+        _write(run_dir, run=run, stage_t=stage_t("pass", "fail"),
+               stage_b=stage_b(attack("B1", "reproduced", "medium"),
+                               attack("B2", "reproduced", "high"),
+                               attack("B3", "reproduced", "medium")),
+               confirmation=claims(T1_2=True, B1=True, B2=True, B3=True),
+               reconciliation=reconciliation(
+                   claims=judgements,
+                   findings=[
+                       status(entry["id"], "supported", sorted(
+                           judgement["id"] for judgement in judgements
+                           if judgement["same_as"] == entry["id"]
+                       )) if any(
+                           judgement["same_as"] == entry["id"]
+                           for judgement in judgements
+                       ) else status(entry["id"])
+                       for entry in findings
+                   ]))
+        return result.save(run_dir)
+
+    def test_attacks_the_reconciler_says_are_one_defect_count_once(
+        self, run_dir, tmp_path
+    ):
+        saved, problems = self._three_attacks(run_dir, tmp_path, [
+            judged("T1.2", "instructions"), judged("B1"),
+            judged("B2", same_as="B1"), judged("B3", same_as="B1"),
+        ])
+        assert problems == [], problems
+        summary = saved["summary"]
+        assert summary["confirmed_attacks"]["pr_change"] == 3
+        assert sum(summary["confirmed_defects_by_severity"].values()) == 1
+        assert summary["confirmed_defects_by_severity"]["high"] == 1
+        assert "3 of 3 attacks reproduced 1 defect of this PR (1 high)" in (
+            saved["verdict_line"]
+        )
+        text = report.render_sections(saved)
+        assert text.count(report.SAME_DEFECT.format(first="B1")) == 2
+
+    def test_older_attacks_on_one_defect_are_followed_up_once(
+        self, run_dir, tmp_path
+    ):
+        saved, problems = self._three_attacks(run_dir, tmp_path, [
+            judged("T1.2", "instructions"), judged("B1", "pre_existing"),
+            judged("B2", "pre_existing", same_as="B1", basis="run"), judged("B3"),
+        ])
+        assert problems == [], problems
+        assert report.follow_ups(saved) == [("B1 (with B2)", DEFECT, "run")]
+        assert saved["summary"]["defects_by_other_cause"]["pre_existing"] == 1
+
+    @pytest.mark.parametrize("judgements, expected", [
+        ([judged("B1", same_as="B2"), judged("B2"), judged("B3")],
+         "claims[1].same_as is 'B2', which is neither a finding in the attached "
+         "review nor a confirmed attack listed before B1"),
+        ([judged("B1"), judged("B2", same_as="B2"), judged("B3")],
+         "claims[2].same_as is 'B2', which is neither"),
+        ([judged("B1"), judged("B2", same_as="B1"), judged("B3", same_as="B2")],
+         "claims[3].same_as is 'B2', and B2 is itself the same as B1: name B1"),
+        ([judged("B1", same_as="f1"), judged("B2", same_as="B1"), judged("B3")],
+         "claims[2].same_as is 'B1', and B1 is itself the same as f1: name f1"),
+        ([judged("B1", "pre_existing"), judged("B2", same_as="B1"), judged("B3")],
+         "claims[2].cause is 'pr_change', and B1, the same defect, has "
+         "'pre_existing': one defect has one cause"),
+        ([judged("B1"), judged("B2"), judged("B3", same_as="T1.2")],
+         "claims[3].same_as is 'T1.2', which is neither"),
+    ], ids=["later", "itself", "chain", "through-a-finding", "two-causes", "a-step"])
+    def test_an_attack_names_only_the_first_attack_that_found_its_defect(
+        self, run_dir, tmp_path, judgements, expected
+    ):
+        saved, problems = self._three_attacks(
+            run_dir, tmp_path, [judged("T1.2", "instructions"), *judgements],
+            findings=[finding("f1", "low")],
+        )
+        assert saved is None
+        assert any(expected in problem for problem in problems), problems
+
+    def test_a_failed_step_is_never_the_same_as_an_attack(self, run_dir, tmp_path):
+        """A confirmed failed step requests changes by its own rule and is
+        never in the union, so it has nothing to be counted once with."""
+        saved, problems = self._three_attacks(run_dir, tmp_path, [
+            judged("T1.2", same_as="B1"), judged("B1"), judged("B2"), judged("B3"),
+        ])
+        assert saved is None
+        assert any(
+            "claims[0].same_as is 'B1', which is not a finding in the attached "
+            "review" in problem for problem in problems
+        ), problems
 
     @pytest.mark.parametrize("cause, basis, accepted", [
         ("pre_existing", "run", True), ("pre_existing", "read", True),
