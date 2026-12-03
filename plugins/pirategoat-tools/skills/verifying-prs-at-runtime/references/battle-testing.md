@@ -55,7 +55,7 @@ Plan every attack worth making, ranked by how much damage each would do if it wo
 
 "It would take long", "it is probably fine" and "it is a variant" are not reasons. A setup you would have to build is not `cannot_run`: build it, as the environment rules allow.
 
-If you have to stop before the plan is done, the attacks you did not reach stay in the draft as attacks, with the result `not_runnable` and an `observed` that says they were not reached. The reader must be able to see them.
+If you have to stop before the plan is done, leave the attacks you did not reach as they are in the draft, at "not reached yet", and say in your reply that you stopped. A draft with an attack still at "not reached yet" is not finished: you will be asked to continue from it. An attack leaves the plan only with a result or as a cut with its reason.
 
 When the battle test was not asked, plan nothing beyond the findings pass: every attack's `source` is a finding's id.
 

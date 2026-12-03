@@ -13,6 +13,8 @@ from helpers.pr_test_drafts import (
     DEFECT,
     attack as _attack,
     claims as _claims,
+    judged as _judged,
+    reconciliation as _reconciliation,
     review_run as _review_run,
     write_default_reconciliation as _reconcile,
     run_draft as _run,
@@ -379,6 +381,61 @@ class TestSaveRejects:
         saved, problems = result.save(run_dir)
         assert saved is None
         assert problems and "run.json file not found" in problems[0]
+
+
+class TestAnUnfinishedDraftIsNotAResult:
+    """Every tester writes its draft first, with everything marked "not
+    reached yet", so a tester that stops halfway leaves a file. Left alone,
+    the placeholder is a valid answer: a claim reads as one nobody could
+    repeat, which holds the verdict at COMMENT where a confirmed claim
+    would request changes, and a step reads as not judged, over which a run
+    can approve. The rule that dispatches a tester again fired only when
+    there was no draft."""
+
+    def _draft(self, key):
+        stage_t = _stage_t("pass", "fail", "blocked")
+        stage_b = _stage_b(_attack("B1", "reproduced", "high"),
+                           _attack("B2", "not_runnable"))
+        confirmation = _claims(T1_2=True, B1=None)
+        if key == "stage_t":
+            stage_t["scenarios"][0]["steps"][2]["observed"] = "Not reached yet."
+        elif key == "stage_b":
+            stage_b["attacks"][1]["observed"] = result.NOT_REACHED
+        else:
+            confirmation["claims"][1]["observed"] = f" {result.NOT_REACHED} "
+        return {"run": _run(battle=True), "stage_t": stage_t,
+                "stage_b": stage_b, "confirmation": confirmation}
+
+    @pytest.mark.parametrize(("key", "action", "ids"), [
+        ("stage_t", "claims", "T1.3"), ("stage_b", "claims", "B2"),
+        ("confirmation", "reconcile", "B1"), ("confirmation", "save", "B1"),
+    ])
+    def test_the_command_that_reads_it_refuses_it_and_names_the_entries(
+        self, run_dir, key, action, ids
+    ):
+        for name, draft in self._draft(key).items():
+            _write(run_dir, name, draft)
+        proc = _cli(action, run_dir)
+        assert proc.returncode != 0
+        (line,) = [text for text in proc.stderr.splitlines()
+                   if text.startswith("INVALID runtime result:")]
+        assert f"{result.DRAFT_FILES[key]}: {ids} " in line
+        assert "was not finished" in line and "once more" in line
+        assert not _published(run_dir).exists()
+
+    def test_a_reason_in_place_of_the_placeholder_is_accepted(self, run_dir):
+        """After a second dispatch somebody has to say why an entry was not
+        reached. That sentence is an answer; the placeholder is not."""
+        drafts = self._draft("confirmation")
+        drafts["confirmation"]["claims"][1]["observed"] = (
+            "Not reached: the second tester stopped twice before this claim."
+        )
+        for name, draft in drafts.items():
+            _write(run_dir, name, draft)
+        _write(run_dir, "reconciliation", _reconciliation(claims=[_judged("T1.2")]))
+        saved, problems = result.save(run_dir)
+        assert problems == [], problems
+        assert saved["summary"]["unrepeated_defects"] == 1
 
 
 class TestClaimsBrief:

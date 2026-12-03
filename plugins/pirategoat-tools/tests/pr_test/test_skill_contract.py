@@ -414,6 +414,22 @@ class TestProcedureCanBeFollowed:
         confirmer = _between(SKILL.read_text(), "### 8. ", "### 9. ")
         assert '"confirmed": null' in confirmer and "not reached yet" in confirmer
 
+    def test_the_placeholder_every_tester_writes_is_the_one_save_refuses(self):
+        """The scripts refuse a draft that still holds `NOT_REACHED`. The
+        three first-draft instructions have to write those exact words, and
+        the rule on dispatching again has to say such a draft is unfinished."""
+        placeholder = f'"{result.NOT_REACHED}"'
+        text = SKILL.read_text()
+        for where in (
+            _between(STAGE_T.read_text(), "## 2. ", "## 3. "),
+            _between(STAGE_B.read_text(), "## 1. ", "## 2. "),
+            _between(text, "### 8. ", "### 9. "),
+            _between(text, "## When a participant cannot do its work", "### "),
+        ):
+            assert placeholder in where
+        again = _between(text, "## When a participant cannot do its work", "### ")
+        assert "did not finish" in again and "once more" in again
+
     def test_a_screenshot_the_browser_will_not_save_in_place_is_moved(self):
         """Seven of seven participants that saved a screenshot were first
         refused the path under `evidence/`."""

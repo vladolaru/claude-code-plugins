@@ -37,9 +37,9 @@ Shell variables do not survive between commands here. Where a command below prin
 
 ## When a participant cannot do its work
 
-- **It returns without its draft:** dispatch it once more with the same brief. A stage continues from the draft it left, if there is one.
-- **Stage T or stage B still has no draft, or reports that it had no browser for steps that need one:** perform its brief yourself. Read the files the brief names, do the work, and write its draft as it would have. Add the stage to `stood_in_for` in `run.json`, so the report says so.
-- **The confirmer is never you.** A confirmation counts because whoever makes it has not seen the run. You wrote the briefs and may have stood in for a stage, so your repeating a claim confirms nothing. If the confirmer still has no draft after the second dispatch, write `tmp/confirmation.json` yourself with every claim's `confirmed` set to `null` and its `observed` saying why no independent tester could repeat it. That records that the pass did not happen; it does not perform it. `save` counts those claims as not repeated: they request no change, and the run does not approve over them.
+- **It returns without its draft, or with one it did not finish:** dispatch it once more with the same brief. A stage continues from the draft it left, if there is one. Every tester writes its draft before it starts, with each entry's `observed` at "not reached yet", so a draft is unfinished while any entry still reads so. `claims`, `reconcile` and `save` refuse such a draft and name the entries: left in, the words would count as an answer.
+- **Stage T or stage B still has no finished draft, or reports that it had no browser for steps that need one:** perform its brief yourself, or what is left of it. Read the files the brief names, do the work, and write its draft as it would have. Add the stage to `stood_in_for` in `run.json`, so the report says so.
+- **The confirmer is never you.** A confirmation counts because whoever makes it has not seen the run. You wrote the briefs and may have stood in for a stage, so your repeating a claim confirms nothing. If the confirmer still has no draft after the second dispatch, write `tmp/confirmation.json` yourself with every claim's `confirmed` set to `null` and its `observed` saying why no independent tester could repeat it. If its draft is still unfinished after the second dispatch, keep what it answered, and for each claim it did not reach leave `confirmed` at `null` and say in `observed` why no independent tester repeated it. That records that the pass did not happen; it does not perform it. `save` counts those claims as not repeated: they request no change, and the run does not approve over them.
 - **The reconciler's judgements are not yours either.** A cause that excuses the PR is a judgement only a participant with no stake in the run makes. If the reconciler still has no draft after the second dispatch, add `reconciler` to `stood_in_for` in `run.json` and write `tmp/reconciliation.json` with the plain reading, one entry for exactly each id the reconciliation brief lists and none for any other (a claim nobody could repeat is not in the brief): each listed claim's `cause` is `pr_change` and its `same_as` and `basis` are `null`, each listed finding's and Verify item's `runtime` is `not_exercised` with an empty `by`, and each `reason` says no reconciler was available. `save` accepts nothing else from you.
 
 ## Procedure
@@ -230,7 +230,7 @@ python3 "$PLUGIN_ROOT/scripts/pr_test/result.py" claims --run-dir "<RUN_DIR>"
 ```
 
 - `CLAIMS: none`: go on to step 9.
-- `INVALID runtime result: <file>...`: a draft is malformed. Handle it as step 10 describes, then run `claims` again.
+- `INVALID runtime result: <file>...`: a draft is malformed or unfinished. Handle it as step 10 describes, then run `claims` again.
 - `CLAIMS: <ids>` and `BRIEF: <path>`: the brief holds, for each claim, only what is needed to repeat it. Dispatch one fresh subagent. It is always a subagent and never you, whatever happened in the stages:
 
 ```text
@@ -248,7 +248,7 @@ First re-check the build proof the environment brief records. Then perform each 
 Write <RUN_DIR>/tmp/confirmation.json:
 {"claims": [{"id": "<claim id>", "confirmed": <true | false | null>, "observed": "<what you observed>", "evidence": ["evidence/<file>"]}], "left_changed": ["<what you could not undo>"]}
 
-Before the first claim, write that file with an entry for every claim id, each with "confirmed": null and an "observed" of "not reached yet". Rewrite it after each claim, so what you finished is kept if you have to stop.
+Before the first claim, write that file with an entry for every claim id, each with "confirmed": null and an "observed" of "not reached yet". Rewrite it after each claim, so what you finished is kept if you have to stop. A file with a claim still at "not reached yet" is not finished, and you will be asked to continue from it.
 
 One entry for every claim id. "confirmed" is true only when you saw for yourself what the `Claim:` line says, false when you performed the claim and that did not happen, and null when you could not perform it (no browser, no route in); then "observed" says why. When the claim is true and what you saw differs from the first tester's account, the answer is still true: say in "observed" what differed. Never answer false for a claim you did not perform. "evidence" and "left_changed" may be empty lists. Reply with one line: how many claims you confirmed, and how many you could not perform.
 ```

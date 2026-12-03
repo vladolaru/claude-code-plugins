@@ -451,6 +451,47 @@ def _text(value, where, problems):
         problems.append(f"{where} must be a non-empty string")
 
 
+# What every tester writes for an entry before it starts. A draft that
+# still holds it was not finished, and is refused: see `_unfinished()`.
+NOT_REACHED = "not reached yet"
+
+
+def _unfinished(entries, where, rest, problems):
+    """Refuse a draft whose tester stopped before the end.
+
+    `entries` is (id, entry) for everything the tester had to get to. Each
+    starts with an `observed` of `NOT_REACHED` and loses it when the tester
+    gets there, so one that still reads so was never reached. Accepted, it
+    would be an answer: a claim nobody could repeat, a step nobody could
+    judge. `rest` says what to do when a second dispatch did not finish it.
+    """
+    left = [
+        entry_id for entry_id, entry in entries
+        if isinstance(entry.get("observed"), str)
+        and entry["observed"].strip().rstrip(".").casefold() == NOT_REACHED
+    ]
+    if left:
+        problems.append(
+            f"{where}: {', '.join(left)} still read{'s' if len(left) == 1 else ''} "
+            f"\"{NOT_REACHED}\", so this draft was not finished. Dispatch its "
+            "participant once more with the same brief; it continues from "
+            f"this file. If it has already been dispatched twice, {rest}"
+        )
+
+
+def _dicts(value):
+    """The objects in a list a draft holds, whatever the draft holds there."""
+    return [item for item in value if isinstance(item, dict)] if isinstance(
+        value, list
+    ) else []
+
+
+_STAGE_REST = (
+    "perform what is left yourself and add the stage to run.json.stood_in_for, "
+    "or say in each entry's observed why it could not be reached"
+)
+
+
 def _text_list(value, where, problems, *, non_empty=False):
     if not isinstance(value, list) or any(
         not isinstance(item, str) or not item.strip() for item in value
@@ -622,6 +663,14 @@ def _validate_stage_t(stage, problems):
         if defect.get("step") is not None and not _positive_int(defect.get("step")):
             problems.append(f"{here}.step must be null or a step number")
     _text_list(stage.get("left_changed"), f"{where}.left_changed", problems)
+    _unfinished(
+        [
+            (f"{scenario.get('id')}.{step.get('n')}", step)
+            for scenario in _dicts(stage.get("scenarios"))
+            for step in _dicts(scenario.get("steps"))
+        ],
+        where, _STAGE_REST, problems,
+    )
 
 
 def _validate_stage_b(stage, problems):
@@ -693,6 +742,13 @@ def _validate_stage_b(stage, problems):
         if _fields(entry, _NOT_ATTEMPTED_FIELDS, here, problems):
             _text(entry.get("id"), f"{here}.id", problems)
             _text(entry.get("reason"), f"{here}.reason", problems)
+    _unfinished(
+        [
+            (str(attack.get("id")), attack)
+            for attack in _dicts(stage.get("attacks"))
+        ],
+        where, _STAGE_REST, problems,
+    )
 
 
 def _validate_findings_pass(stage, ledger, battle_ran, problems):
@@ -830,6 +886,11 @@ def _validate_confirmation(confirmation, expected, problems):
         )
     left_changed = confirmation.get("left_changed")
     _text_list(left_changed, f"{where}.left_changed", problems)
+    _unfinished(
+        answered.items(), where,
+        "say in each one's observed why no second tester reached it; its "
+        "confirmed stays null", problems,
+    )
     return answered, left_changed if isinstance(left_changed, list) else []
 
 
