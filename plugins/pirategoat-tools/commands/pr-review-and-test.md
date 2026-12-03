@@ -12,7 +12,7 @@ You run two commands in order for one pull request: the review, then the runtime
 - `battle` anywhere in the arguments is this command's mode word: it asks `/pr-test` for the battle test. Take it out. Without it the run still tries to reproduce every review finding rated medium or higher; `battle` adds exploration beyond the findings.
 - Everything else belongs to `/pr-review` and passes to it unchanged: the PR URL or number, or nothing, and its own words such as `quick` or `refresh deps`.
 
-Usage: `/pr-review-and-test [PR_URL_or_number] [battle]`
+Usage: `/pr-review-and-test [PR_URL_or_number] [battle] [quick] [refresh deps]`
 
 ## 1. Consent
 
@@ -24,7 +24,7 @@ Denied or unanswered: stop, and say that `/pr-review` alone reviews the PR witho
 
 Run `/pr-review` with the arguments that remain, exactly as that command describes, until its script signals PIPELINE COMPLETE, step 12 included.
 
-One thing differs at step 12. It asks whether to restore the workspace, and by running this command the user has already answered: **not yet**. Do not ask. Keep the PR branch checked out, say so in one line, and note the original branch and the stash reference step 12 printed.
+One thing differs at the review's step 12. It asks whether to restore the workspace, and by running this command the user has already answered: **not yet**. Do not ask. Keep the PR branch checked out, say so in one line, and note the original branch and the stash reference step 12 printed.
 
 Everything else in step 12 happens as written, including its telemetry-sharing question when it has one. Run the step 12 call when the review reaches it; do not postpone the call until after the runtime verification, because that call is where the review closes its own record.
 
@@ -38,7 +38,7 @@ Whatever happens in this step, including a stop, finish with step 4. The review 
 
 ## 4. Restore
 
-When step 12 printed an original branch, ask the user once whether to restore the workspace, and on a yes run what step 12 listed: `git checkout <original branch>`, then `git stash pop` if it named a stash. When step 12 reported no workspace changes, there is nothing to ask.
+When the review's step 12 printed an original branch, ask the user once whether to restore the workspace, and on a yes run what it listed: `git checkout <original branch>`, then `git stash pop` if it named a stash. When it reported no workspace changes, there is nothing to ask.
 
 A build outlives the checkout. When `/pr-test` built the PR, its last message names the build command and the check that proves the result. After restoring, run that build again and repeat the check; left alone, the environment would serve the PR's assets on the branch the user returned to. On a no, or when `/pr-test` built nothing, build nothing.
 

@@ -33,6 +33,6 @@ Usage: `$pirategoat-tools:pr-test [PR_URL_or_number] [battle]`
 
 ## Run
 
-Load the `verifying-prs-at-runtime` skill and follow its procedure from step 1 to step 11, passing it the PR (or none) and whether `battle` was asked.
+Load the `verifying-prs-at-runtime` skill and follow its procedure from its first step to its last, passing it the PR (or none) and whether `battle` was asked.
 
 Follow the skill as written. This command adds no step to it and removes none.

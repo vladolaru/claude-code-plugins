@@ -65,7 +65,7 @@ The reconciler closes them. It is a fourth participant that drives nothing: it r
 - **A defect that predates the PR moves nothing.** That was the maintainer's rule from the first design, and it holds whatever the defect's severity. It is not ignored either: the report lists it under its own heading with its repro steps, `save` prints a `FOLLOW_UP:` line for it, and the run's closing message hands it to the user to record where the project tracks its defects. It is never among what is asked of the PR's author.
 - **A step that failed because of the instructions or the environment keeps the run from approving.** Two testers saw it fail and it judged nothing about the PR, so the verdict is at least `COMMENT`.
 
-For one day an older defect also kept a run from approving. A side review of the first design had pointed out that an approval could stand over a failure two testers saw, on one agent's unchecked label, and every confirmed claim attributed elsewhere was floored at `COMMENT`. When stage B then stopped filing defects as pre-existing, every older defect became such a claim, and the earlier rule was reversed without anyone deciding it; a second side review caught that. The floor now covers the instructions and the environment only. The cost is known: a reconciler that wrongly calls a defect older excuses the PR altogether, so its rules require it to show from the diff that the cause is untouched, and to say `pr_change` when it cannot.
+For a few hours on 2026-12-03, between two unreleased commits, an older defect also kept a run from approving. A side review of the first design had pointed out that an approval could stand over a failure two testers saw, on one agent's unchecked label, and every confirmed claim attributed elsewhere was floored at `COMMENT`. When stage B then stopped filing defects as pre-existing, every older defect became such a claim, and the earlier rule was reversed without anyone deciding it; a second side review caught that. The floor now covers the instructions and the environment only. The cost is known: a reconciler that wrongly calls a defect older excuses the PR altogether, so its rules require it to show from the diff that the cause is untouched, and to say `pr_change` when it cannot.
 
 **Nothing the run shows lowers a finding.** A contradicted finding keeps its place and its severity and is flagged with the evidence. One environment behaving correctly is weak proof of absence.
 
@@ -154,8 +154,18 @@ Runtime runs live in a sibling tree of `reviews/`, so nothing that walks review 
 - **A path back into the review.** Runtime results do not reach the reconciliator, the critic or the ledger. The merged comment is a new file written beside the review's report, which is never edited. Feeding runtime results into reconciliation is the natural next step once runs show how often they would have changed the review; it is a pipeline change with schema and bot-contract weight, and was left out for that reason.
 - **Derived test plans.** A PR with no usable testing instructions ends stage T with an instruction defect. Exploring beyond what the author wrote is the battle stage's job.
 
+## What participants are handed
+
+Measured in three live runs (2026-12-03): a participant starts at 53 to 61 thousand tokens of the host's own context and reads 2 to 4 thousand tokens of this skill's instructions, against a peak of 87 to 209 thousand. The instructions are not where its context goes; the data it is handed and its own output are. So the references say what to read in the large files and nothing is trimmed from the rules to save tokens.
+
+- **The review's ledger** is 40 to 44 KB and its `findings` list about a quarter of that. Stage B and the reconciler are told to read that list only. One live stage B read all of it.
+- **The stages' drafts** repeat what the reconciler's brief already holds, so the brief comes first and a draft is opened for a missing detail.
+- **Drafts are written early.** Every live stage wrote its draft in its last calls. Stage B's plan is now the first version of its draft.
+- **The merged comment's pasted part is appended by a command** from the file `save` names, and the orchestrator reads that file, not the report as well. All three live orchestrators did this on their own while the skill told them to read the report.
+
 ## Known limits
 
+- **A long battle test may not fit one participant.** Stage B writes its plan first and rewrites its draft after each attack, so nothing finished is lost; splitting a long plan across participants is deferred (`BACKLOG.md` 66).
 - **Two things three live runs showed and that are deferred,** in `BACKLOG.md`: the merged comment's length (64), and the rating of a runtime-only defect getting no second look (65).
 - **The comment draft is never cleared for posting.** The script knows shapes, not meaning: a host name with no scheme, a customer's name, an account id or a line quoted from a private discussion passes it unseen. The last check is a person reading the draft.
 - **Cause is one participant's judgement.** The confirmer checks that a defect recurs; the reconciler says what caused it, and nothing re-checks that. A wrong `pr_change` requests changes on a defect the PR did not cause, and the repro steps sit beside it for the person who decides whether to post. A wrong excuse is bounded: it cannot approve.

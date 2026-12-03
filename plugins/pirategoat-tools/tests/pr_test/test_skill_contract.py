@@ -371,6 +371,34 @@ class TestProcedureCanBeFollowed:
         for route in result.ROUTES:
             assert f"| `{route}` |" in text, route
 
+    def test_rules_that_apply_between_participants_sit_between_the_steps(self):
+        """They were inside step 5, before any participant existed, and
+        apply while steps 6 to 9 run."""
+        text = SKILL.read_text()
+        between = _between(text, "### Between participants", "### 6. ")
+        assert "**After every participant.**" in between
+        assert "**Restoring a snapshot.**" in between
+        assert text.index("### 5. ") < text.index("### Between participants")
+
+    def test_participants_are_told_what_to_read_in_the_ledger(self):
+        """Three quarters of the review's ledger is not findings. One live
+        stage B read all 62 KB of it."""
+        for reference in (STAGE_B, SKILL.parent / "references" / "reconciling.md"):
+            assert "`findings` list" in reference.read_text(), reference.name
+
+    def test_the_plan_is_written_before_the_first_attack(self):
+        """Every live stage wrote its draft in its last calls, so a plan
+        that was to be written first was written nowhere."""
+        plan = _between(STAGE_B.read_text(), "## 1. ", "## 2. ")
+        assert "first version of your draft" in plan and "`not_runnable`" in plan
+
+    def test_the_merged_comment_is_built_from_the_sections_file_by_a_command(self):
+        """Step 11 said to read the report; no live orchestrator did, and
+        all three appended the sections file with a command."""
+        merged = _between(SKILL.read_text(), "### 11. ", "### 12. ")
+        assert "`cat`" in merged
+        assert "Read it" not in merged
+
     def test_the_clone_is_checked_after_every_participant(self):
         """Participants may change the clone while they work. The check
         that they put it back is the orchestrator's, before anyone else

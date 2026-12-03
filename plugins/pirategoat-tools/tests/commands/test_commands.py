@@ -337,6 +337,18 @@ class TestRuntimeVerificationCommands:
         assert "git checkout <original branch>" in restore
         assert "build" in restore
 
+    def test_pr_test_names_no_step_number_of_the_skill(self):
+        # It said "step 1 to step 11" after the skill grew a twelfth step.
+        import re
+        run = (COMMANDS_DIR / "pr-test.md").read_text().split("## Run", 1)[1]
+        assert "verifying-prs-at-runtime" in run
+        assert not re.search(r"step \d", run)
+
+    def test_the_chain_says_whose_step_12_it_means_after_the_skill_ran(self):
+        # The review and the skill each have a step 12.
+        restore = self._chain_step("## 4. Restore")
+        assert restore.count("step 12") == restore.count("the review's step 12") >= 1
+
     def test_the_chain_stops_an_environment_the_run_started(self):
         # The skill leaves it running when a caller still has a rebuild to
         # check against it; the caller stops it afterwards.

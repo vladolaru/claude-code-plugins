@@ -190,7 +190,7 @@ class TestOverallVerdict:
     ):
         """The maintainer's rule from the start: a defect that was there
         before the PR does not count against it. It is reported, to be
-        recorded and followed up. For one day it kept a run from approving:
+        recorded and followed up. Between two unreleased commits it kept a run from approving:
         every defect had become a confirmed claim, and every confirmed
         claim attributed elsewhere was floored at COMMENT."""
         assert result.overall_verdict(review, summary) == review

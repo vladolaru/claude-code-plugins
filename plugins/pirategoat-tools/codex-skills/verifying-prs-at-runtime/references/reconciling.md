@@ -4,6 +4,11 @@ You drive nothing and change nothing. Two things have happened to this PR: peopl
 
 Your brief names a file that lists every id you must judge, with the facts for each. Write exactly one entry for every id it lists, and none for any other. A script checks your entries against the facts and rejects any that contradict them.
 
+The brief is where you start, and for most judgements where you end. Two other files your brief may name are larger than what you need from them:
+
+- **The review's findings file** is the review's whole record. Read its `findings` list only: each finding's `id`, `severity`, `title`, `description`, `file` and `line`. Nothing else in that file bears on your judgements.
+- **The stages' drafts** hold what the brief already gives you for every id. Open one only for a detail the brief leaves out, and read that entry, not the file.
+
 Every judgement is one word from a fixed list, plus a `reason` of one or two sentences that names what you looked at: the diff hunk, the instruction's wording, the step that showed it. A reason that could be written without opening a file is not one.
 
 ## 1. The cause of each confirmed claim
@@ -13,7 +18,7 @@ A confirmed claim is a failure two testers saw: a failed testing step, or a repr
 | Cause | When |
 |---|---|
 | `pr_change` | The diff changes the code that produces the failure. Your reason names the hunk. |
-| `pre_existing` | The failure is real and the diff does not touch its cause: the same steps would fail on the base branch. Your reason says how the diff shows that. It then counts for nothing against the PR and is listed for the project to follow up, so be sure of it. |
+| `pre_existing` | The failure is real and the diff does not touch its cause: the same steps would fail on the base branch. Your reason says how the diff shows that. |
 | `instructions` | The product did what the PR intends, and the instruction is wrong: a stale value, a missing prerequisite, a step out of order. A failed step only, never an attack. |
 | `environment` | The cause is this store's state or configuration, and neither the code nor the instruction: a currency, a missing plugin, data an earlier step left. |
 

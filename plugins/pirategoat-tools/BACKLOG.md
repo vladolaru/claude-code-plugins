@@ -501,3 +501,11 @@ Stage B rates each defect it reproduces, and that rating enters the verdict thro
 **Deferred because:** it showed in one run of three and did not change that run's verdict; it adds a judgement to the reconciler, whose own judgement of cause is already unchecked.
 **Do when:** a run's verdict turns on a runtime-only defect's rating, or the reconciler's draft changes shape for another reason.
 
+### 66. A long battle test runs in one participant, whose context has no bound
+
+Stage B plans and runs every attack itself. In three live runs it used 8 to 13 thousand tokens of context per attack, most of it its own output, and peaked at 150, 180 and 209 thousand tokens with 9 to 12 attacks. The ceiling of 12 attacks is gone, and the instructions say a change to how money moves "may deserve thirty": about 300 to 450 thousand tokens in one participant, more than many hosts and models give a subagent. Stage B now writes its plan as the first version of its draft and rewrites it after each attack, so a stage that runs out of context loses nothing it finished and a second dispatch continues from the draft. That makes the failure survivable; it does not make a long plan fit. The orchestrator could split a plan across several stage B participants (one plans, each of the others runs a slice from the same starting state), merging their drafts before `claims`.
+
+**Evidence:** `.claude/docs/analysis/2026-12-03-claude-pr-test-instructions-sweep.md`, group 1, item 3 (the three runs of 2026-12-03, measured from the participants' transcripts); `skills/verifying-prs-at-runtime/references/battle-testing.md`.
+**Deferred because:** no run has yet been made without the ceiling, so how large plans become is unknown; splitting changes who plans, how ids are allocated and how drafts merge, which is a design change and not a wording one.
+**Do when:** a stage B run ends without finishing its plan, a plan exceeds about 20 attacks, or the feature is first run on a host whose subagents have a 200 thousand token window.
+

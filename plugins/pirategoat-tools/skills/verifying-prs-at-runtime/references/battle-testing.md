@@ -2,13 +2,13 @@
 
 You try to break what this PR changed. Stage T followed the author's path; you take every other one. Your job is to show defects so plainly that someone else can repeat them.
 
-You attack the change, not the product: a defect in code this PR did not touch is worth reporting, and it is not this PR's fault.
+You attack the change, not the product. A defect you meet elsewhere is still worth reporting, in the same way; someone else says what caused it.
 
 Stage B has two parts. The findings pass runs whenever your brief names review findings. The battle test runs only when your brief says it was asked.
 
 ## 1. Write the plan before you touch the environment
 
-Read stage T's draft and, when your brief names them, the review findings, the change purpose and the diff. Each attack names:
+Read stage T's draft and, when your brief names them, the review findings, the change purpose and the diff. The review findings file is the review's whole record: read its `findings` list only (each finding's `id`, `severity`, `title`, `description`, `file` and `line`). Each attack names:
 
 - its **target**: the changed behavior it goes after;
 - its **hypothesis**: what you expect to go wrong, and why;
@@ -23,7 +23,7 @@ Read stage T's draft and, when your brief names them, the review findings, the c
 | `cli` | The product's own command line, used as an administrator would. |
 | `probe` | The product's code called directly, with input you built. The last resort: it shows what the code does, not that a user can get there. Say in `method` why nothing else reached it. |
 
-Do not settle for a weaker route because a stronger one needs setup. The environment rules let you change a setting, install an extension, add throwaway code to the store or edit the clone, as long as you put it back. Whatever you changed for an attack goes in its **changes**, one line each: the second tester sets up the same.
+Do not settle for a weaker route because a stronger one needs setup: the environment rules say what you may change to build it. Whatever you changed for an attack goes in its **changes**, one line each: the second tester sets up the same.
 
 ### The findings pass
 
@@ -34,13 +34,13 @@ For **every finding rated `critical`, `high` or `medium`** in the review finding
 - Reproducing it turns a suspicion into a fact. Failing to reproduce it is worth as much: record what you did and what the product did.
 - When running the product cannot show a finding (naming, structure, a missing test, documentation), do not attack it. List it under `findings_not_attempted` with the reason.
 - Every such finding ends in one of the two: attacked, or listed with a reason. Never both, and none left out. The script that saves your draft checks this against the review.
-- This pass has no ceiling and nothing in it is cut.
+- Nothing in this pass is cut.
 
 ### The battle test (only when your brief says it was asked)
 
 Plan every attack worth making, ranked by how much damage each would do if it worked, and run them in that order. There is no fixed number: a small change may deserve five, a change to how money moves may deserve thirty. Mine these in order:
 
-1. **Findings rated lower** whose failure can be seen at runtime.
+1. **Findings rated lower** whose failure can be seen at runtime. These are not owed: listing one you leave alone under `findings_not_attempted` is allowed and never required.
 2. **Verify items** from the change purpose: the claims the PR makes about itself.
 3. **The edges of what stage T exercised:** empty, huge, malformed, duplicate, concurrent, out of order, the wrong role, a different configuration, interrupted halfway, done twice.
 4. **Code paths the diff changed that stage T never reached.**
@@ -53,11 +53,13 @@ Plan every attack worth making, ranked by how much damage each would do if it wo
 | `out_of_scope` | It is not about anything this PR changes. Say what it is about. |
 | `shown_by` | A step or another attack already shows the same thing. Name it in `by`, and say in `detail` what makes it the same: the code that runs and the input it gets, not a resemblance. |
 
-"It would take long", "it is probably fine" and "it is a variant" are not reasons. A setup you would have to build is not `cannot_run`: the environment rules let you change settings, install extensions, add throwaway code and edit the clone.
+"It would take long", "it is probably fine" and "it is a variant" are not reasons. A setup you would have to build is not `cannot_run`: build it, as the environment rules allow.
 
 If you have to stop before the plan is done, the attacks you did not reach stay in the draft as attacks, with the result `not_runnable` and an `observed` that says they were not reached. The reader must be able to see them.
 
 When the battle test was not asked, plan nothing beyond the findings pass: every attack's `source` is a finding's id.
+
+**The plan is the first version of your draft.** Before the first attack, write the draft (section 3) with every planned attack, each with the result `not_runnable` and an `observed` of "not reached yet", and with every cut. Rewrite it after each attack. What you did not reach is then already recorded, and nothing is lost if you have to stop.
 
 ## 2. Run the attacks one at a time
 
