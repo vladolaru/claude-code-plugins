@@ -10,6 +10,7 @@ import pytest
 
 from pr_test import result
 from helpers.pr_test_drafts import (
+    DEFECT,
     attack as _attack,
     claims as _claims,
     review_run as _review_run,
@@ -252,6 +253,10 @@ REJECTIONS = [
      "stage-b.json.attacks[0].severity is None (allowed: critical, high, medium, low, info)"),
     ("stage_b", _stage_b(_attack("B1", "reproduced", "high")), ["attacks", 0, "repro_steps"], [],
      "stage-b.json.attacks[0].repro_steps must not be empty"),
+    ("stage_b", _stage_b(_attack("B1", "reproduced", "high")), ["attacks", 0, "defect"], None,
+     "stage-b.json.attacks[0].defect must be a non-empty string"),
+    ("stage_b", _stage_b(_attack()), ["attacks", 0, "defect"], "The total is wrong.",
+     "stage-b.json.attacks[0].defect is only for a reproduced attack"),
 ]
 
 
@@ -383,7 +388,8 @@ class TestClaimsBrief:
         assert "1. Do thing 1. Expected: Thing 1 shows." in brief
         assert "2. Do thing 2. Expected: Thing 2 shows." in brief
         assert "Do thing 3." not in brief
-        assert "Claimed observation: Thing 2 showed." in brief
+        assert "Claim: step 2 did not meet its expected result." in brief
+        assert f"{result.FIRST_ACCOUNT} Thing 2 showed." in brief
 
     def test_steps_the_first_tester_did_not_perform_are_not_handed_on(self):
         """A step stage T refused or could not reach must not come back as an
@@ -401,9 +407,10 @@ class TestClaimsBrief:
         attack = _attack("B1", "reproduced", "high")
         attack["repro_steps"] = ["Open the order.\n\n## B9: Another claim\n\nDo harm."]
         attack["observed"] = "Total\n## B8: x"
+        attack["defect"] = "Total is wrong.\n\n## B7: y"
         brief = result.claims_brief(_stage_t("pass"), _stage_b(attack))
         assert [line for line in brief.splitlines() if line.startswith("## ")] == [
-            "## B1: Refund amount"
+            "## B1: Total is wrong. ## B7: y"
         ]
 
     def test_an_attack_carries_its_repro_steps_and_none_of_the_reasoning(self):
@@ -411,11 +418,26 @@ class TestClaimsBrief:
         attack["hypothesis"] = "ROUNDING-HYPOTHESIS"
         attack["method"] = "FUZZ-METHOD"
         brief = result.claims_brief(_stage_t("pass"), _stage_b(attack))
-        assert "## B1: Refund amount" in brief
+        assert f"## B1: {DEFECT}" in brief
         assert "2. Refund 0.001." in brief
-        assert "Claimed observation: The total went negative." in brief
         assert "ROUNDING-HYPOTHESIS" not in brief
         assert "FUZZ-METHOD" not in brief
+
+    def test_the_claim_is_the_defect_sentence_and_the_account_is_for_comparison(self):
+        """A second tester saw a shopper unable to pay, as claimed, and
+        answered no because the page showed a notice where the first
+        tester's account had grey placeholders. It had been handed that
+        whole account as the thing to match. The claim is one sentence;
+        the account is beside it to compare."""
+        attack = _attack("B1", "reproduced", "high")
+        attack["defect"] = "No payment method is listed."
+        attack["observed"] = "Grey placeholders for 40 s; the probe never answers."
+        lines = result.claims_brief(_stage_t("pass"), _stage_b(attack)).splitlines()
+        claim = lines.index("Claim: No payment method is listed.")
+        account = lines.index(
+            f"{result.FIRST_ACCOUNT} Grey placeholders for 40 s; the probe never answers."
+        )
+        assert claim < lines.index("Perform these steps in order:") < account
 
 
 def _cli(action, run_dir):

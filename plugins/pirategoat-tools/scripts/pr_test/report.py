@@ -161,10 +161,19 @@ def _instruction_defects(result):
 
 
 def _defect(attack, note=None, level="####"):
-    title = f"{level} {attack['id']}: {one_line(attack['target'])}"
+    """One reproduced attack, titled by the defect its tester stated.
+
+    The target says what was attacked, which for an attack on a claim is
+    the PR author's own sentence; a defect titled with it read as the
+    opposite of what was found.
+    """
+    title = f"{level} {attack['id']}: {one_line(attack['defect'])}"
     if attack.get("severity"):
         title += f" ({attack['severity']})"
-    lines = [title, "", f"Observed: {one_line(attack['observed'])}", ""]
+    lines = [
+        title, "", f"Attacked: {one_line(attack['target'])}", "",
+        f"Observed: {one_line(attack['observed'])}", "",
+    ]
     if note:
         lines += [note, ""]
     if attack["changes"]:
@@ -314,7 +323,7 @@ def _older(result):
     for attack in result["attacks"] or []:
         if (attack["result"] == "reproduced" and attack.get("confirmed") is True
                 and attack.get("cause") == "pre_existing"):
-            found.append((attack["id"], one_line(attack["target"]), attack, None))
+            found.append((attack["id"], one_line(attack["defect"]), attack, None))
     return found
 
 
@@ -392,6 +401,8 @@ def _unconfirmed(result):
     for claim_id, entry in _claims(result):
         first = one_line(entry["observed"])
         second = one_line(entry.get("confirmer_observed", ""))
+        if entry.get("defect"):
+            claim_id = f"{claim_id} ({one_line(entry['defect'])})"
         if entry.get("confirmed") is False:
             did_not_recur.append(
                 f"- {claim_id}: the first tester observed: {first} "

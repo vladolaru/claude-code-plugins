@@ -162,7 +162,7 @@ _NOT_ATTEMPTED_FIELDS = ("id", "reason")
 _CUT_FIELDS = ("attack", "reason", "by", "detail")
 _ATTACK_FIELDS = (
     "id", "target", "hypothesis", "method", "source", "route", "changes",
-    "result", "observed", "severity", "repro_steps", "evidence",
+    "result", "observed", "defect", "severity", "repro_steps", "evidence",
 )
 _CONFIRMATION_FIELDS = ("claims", "left_changed")
 _CLAIM_FIELDS = ("id", "confirmed", "observed", "evidence")
@@ -632,6 +632,12 @@ def _validate_stage_b(stage, problems):
         elif attack.get("severity") is not None:
             problems.append(
                 f"{here}.severity is only for a reproduced attack; use null"
+            )
+        if result == "reproduced":
+            _text(attack.get("defect"), f"{here}.defect", problems)
+        elif attack.get("defect") is not None:
+            problems.append(
+                f"{here}.defect is only for a reproduced attack; use null"
             )
         if result == "reproduced":
             _text_list(
@@ -1337,8 +1343,17 @@ def save(run_dir):
     return result, []
 
 
+FIRST_ACCOUNT = "The first tester's account, to compare with yours:"
+
+
 def claims_brief(stage_t, stage_b):
     """What the confirmer needs to repeat each claim, and nothing else.
+
+    The claim is one sentence and comes before the steps: for an attack,
+    the defect its tester stated. The first tester's whole observation
+    follows the steps as an account to compare with, never as the thing to
+    match. Handed the account as the claim, a confirmer that saw the harm
+    answered no because a detail of the page differed.
 
     A failed step carries its scenario's steps up to and including it, as
     the first tester walked them: a step that tester did not perform (it was
@@ -1357,6 +1372,10 @@ def claims_brief(stage_t, stage_b):
                 f"## {scenario['id']}.{step['n']}: {_one_line(scenario['title'])}"
             )
             lines.append("")
+            lines.append(
+                f"Claim: step {step['n']} did not meet its expected result."
+            )
+            lines.append("")
             lines.append("Perform these steps in order:")
             lines.append("")
             for earlier in scenario["steps"]:
@@ -1373,15 +1392,14 @@ def claims_brief(stage_t, stage_b):
                     f"{_one_line(earlier['expected'])}"
                 )
             lines.append("")
-            lines.append(
-                f"Claim: step {step['n']} did not meet its expected result. "
-                f"Claimed observation: {_one_line(step['observed'])}"
-            )
+            lines.append(f"{FIRST_ACCOUNT} {_one_line(step['observed'])}")
             lines.append("")
     for attack in (stage_b or {}).get("attacks", []):
         if attack["result"] != "reproduced":
             continue
-        lines.append(f"## {attack['id']}: {_one_line(attack['target'])}")
+        lines.append(f"## {attack['id']}: {_one_line(attack['defect'])}")
+        lines.append("")
+        lines.append(f"Claim: {_one_line(attack['defect'])}")
         lines.append("")
         lines.append(f"Driven through: {report.ROUTE_LABELS[attack['route']]}")
         lines.append("")
@@ -1395,7 +1413,7 @@ def claims_brief(stage_t, stage_b):
         for number, repro_step in enumerate(attack["repro_steps"], start=1):
             lines.append(f"{number}. {_one_line(repro_step)}")
         lines.append("")
-        lines.append(f"Claimed observation: {_one_line(attack['observed'])}")
+        lines.append(f"{FIRST_ACCOUNT} {_one_line(attack['observed'])}")
         lines.append("")
     return "\n".join(lines)
 
@@ -1436,6 +1454,7 @@ def reconcile_brief(facts):
             lines += [
                 f"### {attack['id']} (a reproduced attack, rated "
                 f"{attack['severity']}, aimed at: {_one_line(attack['source'])})", "",
+                f"- Defect, as its tester stated it: {_one_line(attack['defect'])}",
                 f"- Target: {_one_line(attack['target'])}",
                 f"- Hypothesis: {_one_line(attack['hypothesis'])}",
                 f"- Method: {_one_line(attack['method'])}",

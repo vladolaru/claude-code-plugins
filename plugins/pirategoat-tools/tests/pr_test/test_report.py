@@ -17,7 +17,7 @@ import pytest
 
 from pr_test import report, result
 from helpers.pr_test_drafts import (
-    attack, claims, cut, finding, judged, reconciliation, review_run, run_draft,
+    DEFECT, attack, claims, cut, finding, judged, reconciliation, review_run, run_draft,
     stage_b, stage_t, status, write_default_reconciliation,
 )
 
@@ -126,12 +126,13 @@ class TestWhatTheReportSays:
         )
         text = report.render_sections(saved)
         battle = _section(text, report.ATTACKS_HEADING)
-        assert "#### B2: Refund amount (low)" in battle
-        assert "#### B1: Refund amount (high)" not in battle
+        assert f"#### B2: {DEFECT} (low)" in battle
+        assert f"#### B1: {DEFECT} (high)" not in battle
         assert any("cause: a defect this PR did not cause" in row
                    for row in battle if row.startswith("| B1 |"))
         older = _section(text, report.FOLLOW_UP_HEADING)
-        assert "### B1: Refund amount (high)" in older
+        assert f"### B1: {DEFECT} (high)" in older
+        assert report.follow_ups(saved)[0][:2] == ("B1", DEFECT)
         assert "1. Open the order." in older
         assert not older[0].startswith("#"), "the section opens by saying what it is"
 

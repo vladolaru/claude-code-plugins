@@ -75,6 +75,7 @@ For every attack, record what you observed with exact values.
 
 A `reproduced` attack also carries:
 
+- **the defect, in one sentence** (`defect`): what goes wrong and for whom, so that someone who was not there would know it when they saw it ("A shopper whose payment check takes longer than 5 s is shown no payment method"). State the harm. Leave out how you reached it and what caused it. The second tester is asked whether this sentence is true, and nothing else, so details that may differ on a second visit (the wording on the page, a timing, a count) belong in `observed`. The sentence also names the defect in the report.
 - a **severity**, in the review's vocabulary: `critical`, `high`, `medium`, `low` or `info`. Judge it as a reviewer would judge the same defect found by reading: what breaks, for whom, and how badly. It decides how far this defect moves the overall verdict, so do not inflate it to be heard.
 - **repro steps** a person can follow from the state you started in, one action per step, with the values to enter and the value to observe at the end. Someone who has not seen your reasoning will repeat them once. If they cannot reproduce it, it does not count.
 
@@ -97,6 +98,7 @@ Clean up as the environment rules say, then write the draft to the path in your 
       "changes": ["<what you changed to make this attack possible, one line each; put back afterwards>"],
       "result": "<reproduced | held | not_runnable>",
       "observed": "<what you observed, with exact values>",
+      "defect": "<the defect in one sentence, only when reproduced; otherwise null>",
       "severity": "<critical | high | medium | low | info, only when reproduced; otherwise null>",
       "repro_steps": ["<one action per step; required when reproduced, otherwise null>"],
       "evidence": ["evidence/<file>"]

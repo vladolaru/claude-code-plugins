@@ -16,7 +16,7 @@ import pytest
 
 from pr_test import result
 from helpers.pr_test_drafts import (
-    attack, claims, finding, judged, reconciliation, review_run, run_draft,
+    DEFECT, attack, claims, finding, judged, reconciliation, review_run, run_draft,
     stage_b, stage_t, status,
 )
 
@@ -198,7 +198,7 @@ class TestTheJudgementsReachTheResult:
         assert saved["overall_verdict"] == "APPROVE"
         proc = _cli("save", run_dir)
         assert (
-            "FOLLOW_UP: B1: Refund amount (read from the code; nobody ran it "
+            f"FOLLOW_UP: B1: {DEFECT} (read from the code; nobody ran it "
             "without this PR's change)" in proc.stdout.splitlines()
         )
 

@@ -319,6 +319,17 @@ class TestProcedureCanBeFollowed:
         assert "`null`" in section
         assert "stand in for the confirmer" not in text
 
+    def test_the_confirmer_judges_the_claim_line_and_not_the_account(self):
+        """The brief `claims` renders puts the claim on a `Claim:` line and
+        the first tester's observation after the steps. The dispatch has to
+        name the same line, and stage B has to be asked for the sentence."""
+        brief = _between(SKILL.read_text(), "### 8. ", "### 9. ")
+        assert "`Claim:`" in brief
+        assert "account" in brief
+        rules = STAGE_B.read_text()
+        assert "`defect`" in rules
+        assert rules.index("`defect`") < rules.index("## 3. ")
+
     def test_the_confirmer_is_told_where_evidence_goes(self):
         text = SKILL.read_text()
         brief = _between(text, "### 8. ", "### 9. ")

@@ -239,12 +239,12 @@ The environment: <RUN_DIR>/environment-brief.md
 The claims: <BRIEF path>
 Save evidence under: <RUN_DIR>/evidence/
 
-First re-check the build proof the environment brief records. Then perform each claim once, exactly as its steps say, through the route it names, and record what you observe. Where a claim lists changes, make the same ones first and put them back afterwards. A step marked as not performed by the first tester is not yours to perform either.
+First re-check the build proof the environment brief records. Then perform each claim once, exactly as its steps say, through the route it names, and record what you observe. Each claim opens with a line that starts `Claim:`. That sentence is what you confirm. The first tester's account comes after the steps, for you to compare with what you saw; it is not the claim. Where a claim lists changes, make the same ones first and put them back afterwards. A step marked as not performed by the first tester is not yours to perform either.
 
 Write <RUN_DIR>/tmp/confirmation.json:
 {"claims": [{"id": "<claim id>", "confirmed": <true | false | null>, "observed": "<what you observed>", "evidence": ["evidence/<file>"]}], "left_changed": ["<what you could not undo>"]}
 
-One entry for every claim id. "confirmed" is true only when you observed the claimed behavior yourself, false when you performed the claim and it did not happen, and null when you could not perform it (no browser, no route in); then "observed" says why. Never answer false for a claim you did not perform. "evidence" and "left_changed" may be empty lists. Reply with one line: how many claims you confirmed, and how many you could not perform.
+One entry for every claim id. "confirmed" is true only when you saw for yourself what the `Claim:` line says, false when you performed the claim and that did not happen, and null when you could not perform it (no browser, no route in); then "observed" says why. When the claim is true and what you saw differs from the first tester's account, the answer is still true: say in "observed" what differed. Never answer false for a claim you did not perform. "evidence" and "left_changed" may be empty lists. Reply with one line: how many claims you confirmed, and how many you could not perform.
 ```
 
 ### 9. Reconcile the run with the review

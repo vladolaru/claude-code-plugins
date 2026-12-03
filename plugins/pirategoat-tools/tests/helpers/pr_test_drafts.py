@@ -45,13 +45,21 @@ def stage_t(*outcomes):
     }
 
 
+DEFECT = "A refund of 0.001 makes the order total negative."
+
+
 def attack(attack_id="B1", outcome="held", severity=None, source="diff",
-           route="ui", changes=()):
+           route="ui", changes=(), defect="default"):
+    """One attack of stage B. A reproduced one states its defect in one
+    sentence; left to the default, that is `DEFECT`."""
+    if defect == "default":
+        defect = DEFECT if outcome == "reproduced" else None
     return {
         "id": attack_id, "target": "Refund amount", "hypothesis": "h",
         "method": "m", "source": source, "route": route,
         "changes": list(changes), "result": outcome,
-        "observed": "The total went negative.", "severity": severity,
+        "observed": "The total went negative.", "defect": defect,
+        "severity": severity,
         "repro_steps": ["Open the order.", "Refund 0.001."] if outcome == "reproduced" else None,
         "evidence": [],
     }
