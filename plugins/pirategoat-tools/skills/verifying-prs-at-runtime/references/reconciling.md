@@ -26,6 +26,15 @@ You are the only one who judges cause. The stage that found the defect was told 
 
 When you cannot tell, the cause is `pr_change`. The other three excuse the PR from a change request, and `pre_existing` excuses it altogether: an older defect does not move the verdict at all. So each needs evidence you can point at. A doubt is not evidence.
 
+For `pre_existing`, also say how it is known, in `basis`. For every other cause `basis` is `null`.
+
+| `basis` | When |
+|---|---|
+| `run` | A tester's observation shows the same failure with this PR's change out of the way: stage B reverted the PR's hunk, repeated the steps, and says so. |
+| `read` | You reasoned it from the diff and the code. Nobody ran the product without the change. |
+
+Most are `read`, and saying so costs the claim nothing: the reader of the follow-up list is told which it was and decides how far to trust it.
+
 Then say whether the claim is the same issue as a review finding. `same_as` is that finding's id, or `null`.
 
 - It is the same issue when fixing the finding would make this failure go away. Being in the same file, or about the same feature, is not enough.
@@ -68,6 +77,7 @@ Write it to the path in your brief:
       "id": "<a confirmed claim's id: T1.3 or B2>",
       "cause": "<pr_change | pre_existing | instructions | environment>",
       "same_as": "<a finding id such as f3, or null>",
+      "basis": "<run | read when the cause is pre_existing; otherwise null>",
       "reason": "<what you looked at, and what it showed>"
     }
   ],

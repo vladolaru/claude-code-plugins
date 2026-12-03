@@ -175,7 +175,8 @@ class TestDraftContract:
                        "BRIEF: <path>", "INVALID runtime result:",
                        "REPORT: <path>", "SECTIONS: <path>",
                        "REPORT: not rendered", "STALE: <path>",
-                       "ATTENTION: <kind>: <value>", "FOLLOW_UP: <id>: <what>",
+                       "ATTENTION: <kind>: <value>",
+                       "FOLLOW_UP: <id>: <what> (<how it is known>)",
                        "RECONCILE: none",
                        "RECONCILE: <ids>"):
             assert marker in text, marker
@@ -474,6 +475,16 @@ class TestProcedureCallsTheScripts:
         assert "`pre_existing`" in merged
         finish = text[text.index("### 12. Finish"):]
         assert "`FOLLOW_UP:`" in finish
+
+    def test_how_an_older_defect_is_known_is_asked_and_can_be_shown(self):
+        reconciling = (SKILL.parent / "references" / "reconciling.md").read_text()
+        for token in ("`basis`", "`run`", "`read`", '"basis":'):
+            assert token in reconciling, token
+        # Stage B is the only one who can run the product without the change.
+        whose = _between(STAGE_B.read_text(), "**Whose defect it is", "\n\n")
+        assert "revert" in whose
+        fallback = _between(SKILL.read_text(), "**The reconciler's judgements", "\n")
+        assert "`basis`" in fallback
 
     def test_the_merge_reads_the_reconcilers_fields(self):
         # The comment follows the judgements in the result. Matching by what

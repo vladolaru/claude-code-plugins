@@ -197,7 +197,37 @@ class TestTheJudgementsReachTheResult:
         assert problems == [], problems
         assert saved["overall_verdict"] == "APPROVE"
         proc = _cli("save", run_dir)
-        assert "FOLLOW_UP: B1: Refund amount" in proc.stdout.splitlines()
+        assert (
+            "FOLLOW_UP: B1: Refund amount (read from the code; nobody ran it "
+            "without this PR's change)" in proc.stdout.splitlines()
+        )
+
+    @pytest.mark.parametrize("cause, basis, accepted", [
+        ("pre_existing", "run", True), ("pre_existing", "read", True),
+        ("pre_existing", None, False), ("pre_existing", "sure", False),
+        ("pr_change", None, True), ("pr_change", "read", False),
+        ("environment", None, True), ("environment", "run", False),
+    ])
+    def test_an_older_defect_says_how_it_is_known_and_no_other_cause_does(
+        self, run_dir, tmp_path, cause, basis, accepted
+    ):
+        """Replaying one live run, two reconcilers called a claim older
+        than the PR where the live one had not. Both had only read the
+        code, and said so in their reply and not in their draft. That
+        label excuses the PR entirely, so how it is known is recorded."""
+        run = _reviewed(tmp_path, findings=[finding("f1", "low")])
+        _write(run_dir, run=run, stage_t=stage_t("pass"),
+               stage_b=stage_b(attack("B1", "reproduced", "high")),
+               confirmation=claims(B1=True),
+               reconciliation=reconciliation(
+                   claims=[judged("B1", cause, basis=basis)],
+                   findings=[status("f1")]))
+        saved, problems = result.save(run_dir)
+        if accepted:
+            assert problems == [], problems
+            assert saved["attacks"][0]["cause_basis"] == basis
+        else:
+            assert any("claims[0].basis" in problem for problem in problems), problems
 
     def test_a_contradicted_finding_still_counts(self, run_dir, tmp_path):
         """One environment holding is weak proof of absence. The finding

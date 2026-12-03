@@ -318,15 +318,24 @@ def _older(result):
     return found
 
 
+BASIS_LABELS = {
+    "run": "a tester saw it with this PR's change out of the way",
+    "read": "read from the code; nobody ran it without this PR's change",
+}
+
+
 def follow_ups(result):
-    """(id, label) for every confirmed defect that predates the PR.
+    """(id, label, basis) for every confirmed defect that predates the PR.
 
     These never move the verdict, by the maintainer's rule, so nothing in
     the verdict names them. `save` prints one line for each from this list,
     and the run's closing message repeats them: they are to be recorded and
     followed up, not left in a table.
     """
-    return [(claim_id, label) for claim_id, label, _, _ in _older(result)]
+    return [
+        (claim_id, label, entry["cause_basis"])
+        for claim_id, label, entry, _ in _older(result)
+    ]
 
 
 FOLLOW_UP_HEADING = "## To follow up: defects that predate this PR"
@@ -345,7 +354,8 @@ def _follow_up(result):
     for claim_id, label, entry, scenario in older:
         note = (
             f"The confirmer observed: {one_line(entry['confirmer_observed'])}"
-            f"{_judgement(entry)}"
+            f"{_judgement(entry)} How that is known: "
+            f"{BASIS_LABELS[entry['cause_basis']]}."
         )
         if scenario is None:
             lines += _defect(entry, note, level="###")

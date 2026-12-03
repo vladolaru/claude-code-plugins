@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `/pr-test [PR] [battle]` verifies a PR by running it in the clone's own local environment: it follows the PR's testing instructions end to end and, with `battle`, also attacks the changed behavior. It writes a runtime report and, when a review of the same head exists, a merged PR comment draft.
 - `/pr-review-and-test [PR] [battle]` runs `/pr-review` and then `/pr-test` in one go, and settles one verdict over the review's findings and what the run confirmed. It tries to reproduce every finding rated medium or higher by running, every finding gets a runtime status, and only a failure the PR's change caused requests changes. `battle` adds exploration beyond the findings.
+- A defect a run confirms that was there before the PR never changes the verdict. The report lists it to follow up, and says whether it was seen with the PR's change out of the way or only read from the code.
 
 ### Changed
 

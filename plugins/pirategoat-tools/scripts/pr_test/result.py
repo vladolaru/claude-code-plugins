@@ -110,6 +110,10 @@ ROUTES = ("ui", "api", "cli", "probe")
 CUT_REASONS = ("cannot_run", "out_of_scope", "shown_by")
 # What caused a confirmed claim. Only the first raises the verdict.
 CAUSES = ("pr_change", "pre_existing", "instructions", "environment")
+# How a cause of `pre_existing` is known. It excuses the PR entirely, and the
+# reconciler drives nothing, so the result records whether a tester saw the
+# failure with the PR's change out of the way or the reconciler read the code.
+BASES = ("run", "read")
 PR_CAUSED = CAUSES[0]
 # What the run showed about a review finding or a claim the PR makes about
 # itself. One vocabulary for both: for a finding, `supported` means the run
@@ -163,7 +167,7 @@ _ATTACK_FIELDS = (
 _CONFIRMATION_FIELDS = ("claims", "left_changed")
 _CLAIM_FIELDS = ("id", "confirmed", "observed", "evidence")
 _RECONCILIATION_FIELDS = ("claims", "findings", "verify")
-_JUDGED_CLAIM_FIELDS = ("id", "cause", "same_as", "reason")
+_JUDGED_CLAIM_FIELDS = ("id", "cause", "same_as", "basis", "reason")
 _STATUS_FIELDS = ("id", "runtime", "by", "reason")
 
 _ID_RES = {
@@ -1043,6 +1047,14 @@ def _validate_reconciliation(draft, expected, stage_t, stage_b, unjudged, proble
                 f"{here}.cause is 'instructions', which is a cause for a step "
                 "only; an attack follows no instructions"
             )
+        basis = entry.get("basis")
+        if cause == "pre_existing":
+            _one_of(basis, BASES, f"{here}.basis", problems)
+        elif basis is not None:
+            problems.append(
+                f"{here}.basis is {basis!r}, and it says how a cause of "
+                "pre_existing is known; with any other cause it is null"
+            )
         same_as = entry.get("same_as")
         if same_as is None:
             continue
@@ -1216,6 +1228,7 @@ def _with_claim(entry, claim, judged=None):
         settled["cause"] = judged["cause"]
         settled["same_as"] = judged["same_as"]
         settled["cause_reason"] = judged["reason"]
+        settled["cause_basis"] = judged["basis"]
     return settled
 
 
@@ -1496,8 +1509,8 @@ def run_save(args):
     # Defects that predate the PR move no verdict, so nothing above mentions
     # them by name. They are named here, where the run is closed, so they
     # are recorded and followed up instead of being lost in a table.
-    for claim_id, label in report.follow_ups(result):
-        print(f"FOLLOW_UP: {claim_id}: {label}")
+    for claim_id, label, basis in report.follow_ups(result):
+        print(f"FOLLOW_UP: {claim_id}: {label} ({report.BASIS_LABELS[basis]})")
     # The report is derived from the result just saved. If rendering fails,
     # the result stands and no report is left behind to disagree with it.
     report_path = pr_test_artifact_path(args.run_dir, "runtime_report")

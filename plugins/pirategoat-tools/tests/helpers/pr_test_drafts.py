@@ -120,8 +120,12 @@ def cut(what="Concurrent refunds.", reason="cannot_run", by=None,
     return {"attack": what, "reason": reason, "by": by, "detail": detail}
 
 
-def judged(claim_id, cause="pr_change", same_as=None):
-    return {"id": claim_id, "cause": cause, "same_as": same_as,
+def judged(claim_id, cause="pr_change", same_as=None, basis="default"):
+    """A reconciler's entry for one claim. A cause of `pre_existing` says how
+    it is known; left to the default, that is by reading."""
+    if basis == "default":
+        basis = "read" if cause == "pre_existing" else None
+    return {"id": claim_id, "cause": cause, "same_as": same_as, "basis": basis,
             "reason": f"Why {claim_id} has this cause."}
 
 

@@ -146,7 +146,20 @@ class TestWhatTheReportSays:
         older = _section(report.render_sections(saved), report.FOLLOW_UP_HEADING)
         assert "### T1.2: Refund an order, step 2" in older
         assert "Do thing 2." in " ".join(older)
-        assert report.follow_ups(saved) == [("T1.2", "Refund an order, step 2")]
+        assert report.follow_ups(saved) == [("T1.2", "Refund an order, step 2", "read")]
+        assert any(report.BASIS_LABELS["read"] in line for line in older)
+
+    def test_an_older_defect_a_tester_saw_without_the_change_says_so(self, run_dir):
+        saved = _saved(
+            run_dir, run=run_draft(battle=True), stage_t=stage_t("pass"),
+            stage_b=stage_b(attack("B1", "reproduced", "high")),
+            confirmation=claims(B1=True),
+            reconciliation=reconciliation(
+                claims=[judged("B1", "pre_existing", basis="run")]),
+        )
+        older = _section(report.render_sections(saved), report.FOLLOW_UP_HEADING)
+        assert any(report.BASIS_LABELS["run"] in line for line in older)
+        assert not any(report.BASIS_LABELS["read"] in line for line in older)
 
     def test_a_run_with_no_older_defect_has_no_follow_up_section(self, run_dir):
         saved = _saved(run_dir, run=run_draft(), stage_t=stage_t("pass"))
