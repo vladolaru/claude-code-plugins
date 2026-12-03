@@ -43,8 +43,7 @@ Perform each attack from the state the environment was in when you started, and 
 
 | Result | When |
 |---|---|
-| `reproduced` | You observed a defect in behavior this PR changed. |
-| `pre_existing` | You observed a defect, but the diff does not touch its cause. Say in `observed` how you concluded that from the diff. |
+| `reproduced` | You observed a defect. |
 | `held` | You performed the attack and the product behaved correctly. |
 | `not_runnable` | You could not perform the attack. Say why in `observed`. |
 
@@ -55,7 +54,7 @@ A `reproduced` attack also carries:
 - a **severity**, in the review's vocabulary: `critical`, `high`, `medium`, `low` or `info`. Judge it as a reviewer would judge the same defect found by reading: what breaks, for whom, and how badly. It decides how far this defect moves the overall verdict, so do not inflate it to be heard.
 - **repro steps** a person can follow from the state you started in, one action per step, with the values to enter and the value to observe at the end. Someone who has not seen your reasoning will repeat them once. If they cannot reproduce it, it does not count.
 
-A `pre_existing` attack carries repro steps too, and no severity.
+**Whose defect it is, is not yours to decide.** A defect in code this PR did not touch is still `reproduced`: a finding may be exactly that, a sibling path the fix left out. Say in `observed` what you can see about the cause (which code writes the value, whether the diff touches it), and rate it as you would if the PR had caused it. A second tester repeats every defect, and then someone who reads the diff with both observations says what caused it. If you file a defect as anything else, nobody repeats it and nobody can cite it.
 
 ## 3. Clean up and write the draft
 
@@ -70,10 +69,10 @@ Clean up as the environment rules say, then write the draft to the path in your 
       "hypothesis": "<what you expected to go wrong, and why>",
       "method": "<what you did>",
       "source": "<f3 | V2 | T1 | diff>",
-      "result": "<reproduced | pre_existing | held | not_runnable>",
+      "result": "<reproduced | held | not_runnable>",
       "observed": "<what you observed, with exact values>",
       "severity": "<critical | high | medium | low | info, only when reproduced; otherwise null>",
-      "repro_steps": ["<one action per step; required when reproduced or pre_existing, otherwise null>"],
+      "repro_steps": ["<one action per step; required when reproduced, otherwise null>"],
       "evidence": ["evidence/<file>"]
     }
   ],

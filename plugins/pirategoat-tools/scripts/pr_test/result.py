@@ -96,7 +96,11 @@ from review.verdict_rules import (  # noqa: E402
 RESULT_SCHEMA = 1
 RUN_STATUSES = ("completed", "blocked")
 STEP_RESULTS = ("pass", "fail", "blocked", "skipped")
-ATTACK_RESULTS = ("reproduced", "pre_existing", "held", "not_runnable")
+# An attack shows a defect, shows none, or could not be performed. Whose
+# defect it is, is not stage B's to say: it would be saying it alone, before
+# anyone repeated the attack. Every defect is confirmed first and then given a
+# cause by the reconciler.
+ATTACK_RESULTS = ("reproduced", "held", "not_runnable")
 # What caused a confirmed claim. Only the first raises the verdict.
 CAUSES = ("pr_change", "pre_existing", "instructions", "environment")
 PR_CAUSED = CAUSES[0]
@@ -608,7 +612,7 @@ def _validate_stage_b(stage, problems):
             problems.append(
                 f"{here}.severity is only for a reproduced attack; use null"
             )
-        if result in ("reproduced", "pre_existing"):
+        if result == "reproduced":
             _text_list(
                 attack.get("repro_steps"), f"{here}.repro_steps", problems,
                 non_empty=True,

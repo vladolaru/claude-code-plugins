@@ -96,16 +96,34 @@ class TestSave:
         assert saved["overall_verdict"] == expected
         assert saved["attacks"][0]["confirmed"] is True
 
-    def test_pre_existing_and_held_attacks_need_no_confirmation(self, run_dir):
+    def test_held_and_unrunnable_attacks_need_no_confirmation(self, run_dir):
         _write(run_dir, "run", _run(battle=True))
         _write(run_dir, "stage_t", _stage_t("pass"))
         _write(run_dir, "stage_b", _stage_b(
-            _attack("B1", "pre_existing"), _attack("B2", "held"),
+            _attack("B1", "not_runnable"), _attack("B2", "held"),
         ))
         saved, problems = result.save(run_dir)
         assert problems == []
         assert saved["overall_verdict"] == "COMMENT"
         assert "confirmed" not in saved["attacks"][0]
+
+    def test_stage_b_cannot_file_a_defect_as_not_this_prs(self, run_dir):
+        """Stage B once judged cause by recording `pre_existing`. Such an
+        attack was never repeated and no later step could cite it, so a
+        finding it had reproduced was reported as not exercised, and a
+        defect the PR did cause could be excused by one participant alone.
+        A defect is a defect; the reconciler says whose."""
+        _write(run_dir, "run", _run(battle=True))
+        _write(run_dir, "stage_t", _stage_t("pass"))
+        draft = _stage_b(_attack("B1", "reproduced", "high"))
+        draft["attacks"][0]["result"] = "pre_existing"
+        _write(run_dir, "stage_b", draft)
+        saved, problems = result.save(run_dir)
+        assert saved is None
+        assert any(
+            "attacks[0].result is 'pre_existing' (allowed: reproduced, held, "
+            "not_runnable)" in problem for problem in problems
+        ), problems
 
     def test_a_blocked_run_needs_only_its_run_draft(self, run_dir, tmp_path):
         _write(run_dir, "run", _run(
@@ -225,7 +243,7 @@ REJECTIONS = [
      [{"id": "D1", "scenario": ["T1"], "step": None, "problem": "p"}],
      "stage-t.json.instruction_defects[0].scenario is ['T1']"),
     ("stage_b", _stage_b(_attack()), ["attacks", 0, "result"], "broken",
-     "stage-b.json.attacks[0].result is 'broken' (allowed: reproduced, pre_existing, held, not_runnable)"),
+     "stage-b.json.attacks[0].result is 'broken' (allowed: reproduced, held, not_runnable)"),
     ("stage_b", _stage_b(_attack()), ["attacks", 0, "severity"], "high",
      "stage-b.json.attacks[0].severity is only for a reproduced attack"),
     ("stage_b", _stage_b(_attack()), ["attacks", 0, "source"], "hunch",

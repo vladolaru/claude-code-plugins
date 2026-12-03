@@ -113,14 +113,27 @@ class TestWhatTheReportSays:
         assert "| B2 | Refund amount | diff | held |  |" in battle
         assert "1. Open the order." in battle and "2. Refund 0.001." in battle
 
-    def test_a_pre_existing_defect_is_reported_as_not_this_prs(self, run_dir):
+    def test_a_defect_the_pr_did_not_cause_is_reported_apart_with_its_steps(
+        self, run_dir
+    ):
         saved = _saved(
             run_dir, run=run_draft(battle=True), stage_t=stage_t("pass"),
-            stage_b=stage_b(attack("B1", "pre_existing")),
+            stage_b=stage_b(attack("B1", "reproduced", "high"),
+                            attack("B2", "reproduced", "low")),
+            confirmation=claims(B1=True, B2=True),
+            reconciliation=reconciliation(
+                claims=[judged("B1", "pre_existing"), judged("B2")]),
         )
-        battle = _section(report.render(saved), report.ATTACKS_HEADING)
-        assert "### Defects this PR did not cause" in battle
-        assert "1. Open the order." in battle
+        battle = _section(report.render_sections(saved), report.ATTACKS_HEADING)
+        caused, not_caused = (
+            battle.index("### Confirmed defects"),
+            battle.index("### Defects this PR did not cause"),
+        )
+        assert caused < battle.index("#### B2: Refund amount (low)") < not_caused
+        assert battle.index("#### B1: Refund amount (high)") > not_caused
+        assert battle.count("1. Open the order.") == 2
+        assert any("cause: a defect this PR did not cause" in row
+                   for row in battle if row.startswith("| B1 |"))
 
     def test_a_run_not_asked_for_a_battle_stage_has_no_battle_section(self, run_dir):
         saved = _saved(run_dir, run=run_draft(), stage_t=stage_t("pass"))

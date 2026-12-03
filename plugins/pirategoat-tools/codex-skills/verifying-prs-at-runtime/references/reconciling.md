@@ -17,12 +17,15 @@ A confirmed claim is a failure two testers saw: a failed testing step, or a repr
 | `instructions` | The product did what the PR intends, and the instruction is wrong: a stale value, a missing prerequisite, a step out of order. A failed step only, never an attack. |
 | `environment` | The cause is this store's state or configuration, and neither the code nor the instruction: a currency, a missing plugin, data an earlier step left. |
 
+You are the only one who judges cause. The stage that found the defect was told not to, and may have said in its observation what it saw; that is evidence for you to check against the diff, not a verdict.
+
 When you cannot tell, the cause is `pr_change`. The other three excuse the PR from a change request, so each needs evidence you can point at. A doubt is not evidence.
 
 Then say whether the claim is the same issue as a review finding. `same_as` is that finding's id, or `null`.
 
 - It is the same issue when fixing the finding would make this failure go away. Being in the same file, or about the same feature, is not enough.
 - An attack that was aimed at a finding did not necessarily reproduce it. Judge what it found, not what it aimed at.
+- Cause and `same_as` are separate answers. A finding may say the PR left a sibling path unfixed; an attack that shows that path failing is that finding (`same_as`), and its cause is `pre_existing`, because the diff does not touch it. The finding is then shown to be true, and the review's own rating of it stands.
 - With no review attached there are no findings, and `same_as` is `null`.
 
 ## 2. What the run showed about each review finding

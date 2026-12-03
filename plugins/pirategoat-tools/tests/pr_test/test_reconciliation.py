@@ -158,6 +158,30 @@ class TestTheJudgementsReachTheResult:
             "not_observable": 0,
         }
 
+    def test_a_finding_reproduced_in_code_the_pr_did_not_touch_is_supported(
+        self, run_dir, tmp_path
+    ):
+        """The first live run: the review's only medium said a sibling note
+        still rounds. The attack aimed at it reproduced it with a real
+        payment, in code the PR had not changed. The finding is shown; the
+        cause is the reconciler's separate answer; the verdict does not rise
+        above what the review already gave the finding."""
+        run = _reviewed(tmp_path, verdict="COMMENT",
+                        findings=[finding("f1", "medium")])
+        _write(run_dir, run=run, stage_t=stage_t("pass"),
+               stage_b=stage_b(attack("B1", "reproduced", "medium", source="f1")),
+               confirmation=claims(B1=True),
+               reconciliation=reconciliation(
+                   claims=[judged("B1", "pre_existing", same_as="f1")],
+                   findings=[status("f1", "supported", ["B1"])]))
+        saved, problems = result.save(run_dir)
+        assert problems == [], problems
+        assert saved["review_findings"][0]["runtime"] == "supported"
+        assert saved["attacks"][0]["cause"] == "pre_existing"
+        assert saved["summary"]["defects_not_caused"] == 1
+        assert saved["summary"]["union_verdict"] == "comment"
+        assert saved["overall_verdict"] == "COMMENT"
+
     def test_a_contradicted_finding_still_counts(self, run_dir, tmp_path):
         """One environment holding is weak proof of absence. The finding
         keeps its place in the verdict and the flag sits beside it."""

@@ -50,8 +50,7 @@ def attack(attack_id="B1", outcome="held", severity=None, source="diff"):
         "id": attack_id, "target": "Refund amount", "hypothesis": "h",
         "method": "m", "source": source, "result": outcome,
         "observed": "The total went negative.", "severity": severity,
-        "repro_steps": ["Open the order.", "Refund 0.001."] if outcome in (
-            "reproduced", "pre_existing") else None,
+        "repro_steps": ["Open the order.", "Refund 0.001."] if outcome == "reproduced" else None,
         "evidence": [],
     }
 

@@ -70,12 +70,12 @@ class TestSummarize:
             _attack("B1", "reproduced", "high", True),
             _attack("B2", "reproduced", "medium", False),
             _attack("B3", "held"),
-            _attack("B4", "pre_existing"),
+            _attack("B4", "not_runnable"),
         ]
         summary = result.summarize(scenarios, attacks)
         assert summary["steps"] == {"pass": 1, "fail": 2, "blocked": 0, "skipped": 1}
         assert summary["attacks"] == {
-            "reproduced": 2, "pre_existing": 1, "held": 1, "not_runnable": 0,
+            "reproduced": 2, "held": 1, "not_runnable": 1,
         }
         assert summary["confirmed_failed_steps"] == 1
         assert summary["confirmed_defects_by_severity"] == {
@@ -251,7 +251,7 @@ class TestVerdictLine:
          "Review: none attached. Runtime: 1 of 1 step passed. Overall: COMMENT."),
         ("APPROVE",
          _summary(failed=2, high=1, low=2, steps={"pass": 3, "fail": 2},
-                  attacks={"reproduced": 3, "pre_existing": 1}),
+                  attacks={"reproduced": 3, "held": 1}),
          "REQUEST_CHANGES",
          "Review: APPROVE. Runtime: 3 of 5 steps passed, 2 failed; 3 of 4 "
          "attacks reproduced a defect (1 high, 2 low). Overall: REQUEST_CHANGES."),

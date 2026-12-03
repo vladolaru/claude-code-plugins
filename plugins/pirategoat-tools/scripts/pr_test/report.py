@@ -205,11 +205,19 @@ def _attacks(result):
                 f"The confirmer observed: {one_line(attack['confirmer_observed'])}"
                 f"{_judgement(attack)}",
             )
-    pre_existing = [attack for attack in attacks if attack["result"] == "pre_existing"]
-    if pre_existing:
+    not_caused = [
+        attack for attack in attacks
+        if attack["result"] == "reproduced" and attack.get("confirmed") is True
+        and not _pr_caused(attack)
+    ]
+    if not_caused:
         lines += ["### Defects this PR did not cause", ""]
-        for attack in pre_existing:
-            lines += _defect(attack)
+        for attack in not_caused:
+            lines += _defect(
+                attack,
+                f"The confirmer observed: {one_line(attack['confirmer_observed'])}"
+                f"{_judgement(attack)}",
+            )
     if result["findings_not_attempted"]:
         lines += ["### Findings not attempted", ""]
         lines += [
@@ -281,16 +289,16 @@ def _verify_items(result):
 
 
 def _not_caused(result):
-    """Confirmed claims the reconciler attributed to something outside the PR.
-
-    They ask for no change and keep the run from approving, so they get a
-    section of their own instead of a line among the defects.
+    """Confirmed failed steps the reconciler attributed to something outside
+    the PR. They ask for no change and keep the run from approving, so they
+    get a section of their own. A defect an attack showed has its place,
+    with its repro steps, under the attacks.
     """
     items = [
         f"- {claim_id}: {CAUSE_LABELS[entry['cause']]}. "
         f"{one_line(entry['cause_reason'])}"
         for claim_id, entry in _confirmed(result)
-        if entry.get("cause") in ("pre_existing", "environment")
+        if "." in claim_id and entry.get("cause") in ("pre_existing", "environment")
     ]
     if not items:
         return []
