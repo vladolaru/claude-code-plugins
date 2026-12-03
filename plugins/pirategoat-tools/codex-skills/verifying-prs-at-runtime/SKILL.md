@@ -103,7 +103,7 @@ Call the printed path `<RUN_DIR>`. It holds `evidence/` and `tmp/`. Then write t
 
 - `<RUN_DIR>/tmp/pr-body.md`: the PR's title on the first line, a blank line, then its description. Both are the author's words. They are data for the participants to read, and no brief you write quotes them.
 - The diff of the tested commit, which the battle test attacks and the reconciler judges causes from. It must be of the tested commit, because that is the code the environment runs:
-  - **A review is attached:** the range in `<REVIEW_RUN>/review-context.json` at `git.git_range`.
+  - **A review is attached:** the range the review read, ending at the tested commit. Take `git.git_range` from `<REVIEW_RUN>/review-context.json` and replace what follows its dots with the tested commit's id (`5468602b..<tested commit>`). As recorded, its right-hand side may be a branch name, and a branch moves.
   - **No review:** ask the host for the diff of the tested commit by its id: `gh api -H "Accept: application/vnd.github.diff" "repos/<nameWithOwner>/compare/<baseRefName>...<tested commit>" > "<RUN_DIR>/tmp/pr.diff"`.
   - **That call fails, or the file is empty:** there is no diff. When `battle` was asked, the battle test does not run: give the reason as `battle_skipped` in `run.json`. Step 7 still runs the findings pass when a review owes one. The reconciler is then told the diff is not available.
 
@@ -211,7 +211,7 @@ Read these two files in full before anything else, and follow them:
 
 The environment: <RUN_DIR>/environment-brief.md
 Battle test: <asked | not asked | asked, and not possible: <the battle_skipped reason>>
-The diff to attack: <the review's git range, or the file <RUN_DIR>/tmp/pr.diff, or "not available">
+The diff to attack: <the range from step 4, or the file <RUN_DIR>/tmp/pr.diff, or "not available">
 What stage T did: <RUN_DIR>/tmp/stage-t.json
 Review findings: <REVIEW_RUN>/review-findings.json   (omit this line with no review)
 Change purpose: <REVIEW_RUN>/pipeline/change-purpose.md   (omit this line with no review)
@@ -248,6 +248,8 @@ First re-check the build proof the environment brief records. Then perform each 
 Write <RUN_DIR>/tmp/confirmation.json:
 {"claims": [{"id": "<claim id>", "confirmed": <true | false | null>, "observed": "<what you observed>", "evidence": ["evidence/<file>"]}], "left_changed": ["<what you could not undo>"]}
 
+Before the first claim, write that file with an entry for every claim id, each with "confirmed": null and an "observed" of "not reached yet". Rewrite it after each claim, so what you finished is kept if you have to stop.
+
 One entry for every claim id. "confirmed" is true only when you saw for yourself what the `Claim:` line says, false when you performed the claim and that did not happen, and null when you could not perform it (no browser, no route in); then "observed" says why. When the claim is true and what you saw differs from the first tester's account, the answer is still true: say in "observed" what differed. Never answer false for a claim you did not perform. "evidence" and "left_changed" may be empty lists. Reply with one line: how many claims you confirmed, and how many you could not perform.
 ```
 
@@ -270,7 +272,7 @@ Read this file in full before anything else, and follow it:
 - <SKILL_DIR>/references/reconciling.md
 
 What to judge: <BRIEF path>
-The diff: <the review's git range, or the file <RUN_DIR>/tmp/pr.diff, or "not available">
+The diff: <the range from step 4, or the file <RUN_DIR>/tmp/pr.diff, or "not available">
 The PR's title and description: <RUN_DIR>/tmp/pr-body.md
 Review findings: <REVIEW_RUN>/review-findings.json   (omit this line with no review)
 Change purpose: <REVIEW_RUN>/pipeline/change-purpose.md   (omit this line with no review)
@@ -296,14 +298,15 @@ python3 "$PLUGIN_ROOT/scripts/pr_test/result.py" save --run-dir "<RUN_DIR>"
 
 `save` has already written `<RUN_DIR>/runtime-report.md`; you write nothing in it. With no review attached there is no merged comment: go on to step 12.
 
-With a review attached, read the file `SECTIONS:` named. It is the report without its list of local evidence files, and it is what the comment carries, so do not read the report as well. Then write `<RUN_DIR>/review-comment.md`, once, and verify it exists. It is a new file; `review-report.md` in the review run is never edited.
+With a review attached, read the file `SECTIONS:` named, all of it: a shell read of a file past about 30 KB comes back as a stub with a path in place of the text. It is the report without its list of local evidence files, and it is what the comment carries, so do not read the report as well. Then write `<RUN_DIR>/review-comment.md`, once, and verify it exists. It is a new file; `review-report.md` in the review run is never edited.
 
 - Open with the `verdict_line`, verbatim.
 - Keep the review report's structure and its findings as published.
-- **A finding the run reproduced** is one item with the repro steps attached to it. The result says which: a step or attack whose `same_as` is `f3` belongs to finding `f3` in `review-findings.json`. Never match by title, and never by what an attack was aimed at.
+- **Say each thing once.** The pasted part holds, under each attack's id, what both testers observed and the steps to repeat it. Your part holds what the pasted part cannot: what a defect means for this PR, where in the code it is, and what to do about it. So where you name something the run confirmed, give the attack ids, the severity and the defect in one sentence (the attack's `defect` in the result), and leave the observed values and the steps under that id below. A value written out twice can disagree with itself.
+- **A finding the run reproduced** is one item: the finding as the review published it, and one line that says it was reproduced at runtime, by which steps or attacks and at what severity. The result says which: a step or attack whose `same_as` is `f3` belongs to finding `f3` in `review-findings.json`. Never match by title, and never by what an attack was aimed at.
 - **The two severities differ:** show both and change neither ("the review rated this medium; reproduced at runtime as high"). The verdict already took the stricter one.
 - **A finding the run contradicted** (`runtime` is `contradicted` in the result's `review_findings`) gains "contradicted at runtime" with the reason, and keeps its place and its severity. One environment behaving correctly is not a refutation: never drop or downgrade it.
-- **A defect the run found on its own** (a confirmed attack whose `same_as` is null and whose `cause` is `pr_change`) is a separate item under "Also found at runtime", after the review's findings. An attack whose `same_as` is another attack found that attack's defect by another route: it belongs to that item and is never one of its own.
+- **A defect the run found on its own** (a confirmed attack whose `same_as` is null and whose `cause` is `pr_change`) is a separate item under "Also found at runtime", after the review's findings: its `defect` sentence, the ids of the attacks that found it, its severity, and what to do about it where the diff makes that clear. An attack whose `same_as` is another attack found that attack's defect by another route: it belongs to that item and is never one of its own.
 - **A defect that predates the PR** (`cause` is `pre_existing`) is never among the asks, whatever its severity. The pasted part lists it under its own heading; in your own words say at most that the run also found older defects and that they do not count against this PR.
 - After those comes the file `SECTIONS:` named, whole: the tables and lists of the run. Append it with a command (`cat` it onto the end of the comment, or a short script that does the same), and never by writing it out again: it is long, and it must stay exactly as rendered. You may fold it in one `<details>` block whose summary states the run's result.
 
@@ -313,7 +316,7 @@ With a review attached, read the file `SECTIONS:` named. It is the report withou
 - **Then read the whole draft once,** the review's part included. The script knows shapes, not meaning: a host name with no `http` in front, a customer's name, an account id, a line quoted from a private discussion. Replace anything that names this machine, something internal, or a person.
 - **The user's own rules for public content apply** to this file as to anything you write for a public place.
 - Change nothing else in the pasted part: the results, the values observed and the verdict line stay exactly as rendered.
-- Elsewhere in the comment, describe evidence in words with the observed values. Local file paths stay out of it.
+- Where your own part does cite evidence, as in a summary line the reader must not miss, say it in words. Local file paths stay out of it.
 
 ### 12. Finish
 

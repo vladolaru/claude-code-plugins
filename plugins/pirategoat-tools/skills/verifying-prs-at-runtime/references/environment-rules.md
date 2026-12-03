@@ -67,6 +67,8 @@ The words in your draft are copied into a report, and part of that report is pas
 
 Each claim you make needs evidence someone else can open: a screenshot, a request with its response, a command with its output. Save it under `evidence/` and name its path, relative to the run directory, in your draft. Say what you observed in words with exact values ("Shipping shows $15, expected $5"); a file alone is not an observation.
 
+A browser tool may refuse to save a screenshot outside its own folder. Save it where the tool allows, then move the file under `evidence/`, and leave no copy in the clone.
+
 ## Driving the environment
 
 Use the surface each step names: a step about a screen is performed on that screen, and a step about a command is run as that command. Use whatever browser automation this session offers.

@@ -18,6 +18,8 @@ Read the PR's description. Find its testing instructions by judgment: PR templat
 - Automated checks the instructions list (a command to run, often in a collapsed block) are their own scenario. They are the project's own tooling, run from the clone.
 - Setup the instructions state (a plugin to activate, a product to create, a setting to change) is steps too. Perform it in the environment as it stands, changing what the environment rules allow when a stated prerequisite needs it; the steps themselves you perform as written.
 
+**The scenarios are the first version of your draft.** Before you perform the first step, write the draft (section 5) with every scenario and every step, each step with the result `blocked` and an `observed` of "not reached yet". Rewrite it when each scenario ends. What you did not reach is then already recorded, and nothing is lost if you have to stop.
+
 ## 3. Perform every step
 
 In order, on the surface the step names. For each step record what you observed, with exact values, and the evidence.

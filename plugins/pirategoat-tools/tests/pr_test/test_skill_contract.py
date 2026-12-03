@@ -404,6 +404,41 @@ class TestProcedureCanBeFollowed:
         plan = _between(STAGE_B.read_text(), "## 1. ", "## 2. ")
         assert "first version of your draft" in plan and "`not_runnable`" in plan
 
+    def test_every_tester_writes_its_draft_before_it_starts(self):
+        """Stage B was told to and did, three runs of three. Stage T and the
+        confirmer were told only to "write early", and five of six wrote
+        their one draft in their last calls."""
+        scenarios = _between(STAGE_T.read_text(), "## 2. ", "## 3. ")
+        assert "first version of your draft" in scenarios
+        assert "`blocked`" in scenarios and "not reached yet" in scenarios
+        confirmer = _between(SKILL.read_text(), "### 8. ", "### 9. ")
+        assert '"confirmed": null' in confirmer and "not reached yet" in confirmer
+
+    def test_a_screenshot_the_browser_will_not_save_in_place_is_moved(self):
+        """Seven of seven participants that saved a screenshot were first
+        refused the path under `evidence/`."""
+        evidence = _between(RULES.read_text(), "## Evidence", "## Driving")
+        assert "screenshot outside" in evidence and "`evidence/`" in evidence
+
+    def test_the_diff_range_ends_at_the_tested_commit(self):
+        """The review records its range with a branch name on the right in
+        two runs of three. The tested commit's id is known and does not
+        move."""
+        text = SKILL.read_text()
+        step = _between(text, "### 4. ", "### 5. ")
+        assert "`git.git_range`" in step and "tested commit's id" in step
+        assert text.count("<the range from step 4, or the file") == 2
+        assert "the review's git range" not in text
+
+    def test_the_merged_comment_says_each_thing_once(self):
+        """The rule used to be "one item with the repro steps attached", so
+        every reproduced finding carried its observation and steps in the
+        written part and again in the pasted one."""
+        merged = _between(SKILL.read_text(), "### 11. ", "### 12. ")
+        assert "**Say each thing once.**" in merged
+        assert "`defect`" in merged
+        assert "repro steps attached" not in merged
+
     def test_the_merged_comment_is_built_from_the_sections_file_by_a_command(self):
         """Step 11 said to read the report; no live orchestrator did, and
         all three appended the sections file with a command."""
