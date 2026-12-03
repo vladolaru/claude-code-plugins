@@ -292,10 +292,11 @@ def overall_verdict(review_verdict, summary):
     changes only when the PR's change caused it.
 
     The run never approves over a failure it has not put to rest. That is a
-    claim nobody could repeat, and also a confirmed claim attributed to
-    something other than the PR: two testers saw it fail, and the cause is
-    one participant's judgement that nothing re-checks. Such a claim asks
-    for no change and keeps the verdict at COMMENT or stricter.
+    claim nobody could repeat, and a confirmed claim attributed to the
+    instructions or the environment: two testers saw it fail, and it judged
+    nothing about the PR. Such a claim asks for no change and keeps the
+    verdict at COMMENT or stricter. A defect that predates the PR moves
+    nothing; `save` names it for follow-up instead.
     """
     candidates = [
         review_verdict or NO_REVIEW_FLOOR,
@@ -937,8 +938,10 @@ def _verify_items(review_run):
     if review_run is None:
         return []
     try:
-        text = Path(artifact_path(review_run, "change_purpose")).read_text()
-    except OSError:
+        text = Path(artifact_path(review_run, "change_purpose")).read_text(
+            encoding="utf-8"
+        )
+    except (OSError, UnicodeDecodeError):
         return []
     return [
         {"id": item["id"], "text": item["text"]}
@@ -1097,9 +1100,12 @@ def _validate_reconciliation(draft, expected, stage_t, stage_b, unjudged, proble
 
     `unjudged` is true when the run draft says no reconciler produced a
     draft. Then there is none to check, and the plain reading is recorded
-    here: every confirmed claim is the PR's and is no finding, and the run
-    exercised no finding and no claim. Nobody writes that draft by hand, so
-    nobody but a reconciler can put a cause that excuses the PR in it.
+    here: every confirmed claim is the PR's, and nothing was exercised.
+    Nobody writes that draft by hand, so nobody but a reconciler can put a
+    cause that excuses the PR in it. One thing is a fact and no judgement:
+    a confirmed attack planned from a finding is that finding, shown.
+    Counted apart, a finding and its own attack are two defects, and three
+    such mediums asked for changes on a review that had only commented.
 
     Returns ({claim id: entry}, {finding id: entry}, {Verify id: entry}).
     """
@@ -1113,21 +1119,30 @@ def _validate_reconciliation(draft, expected, stage_t, stage_b, unjudged, proble
                 f"`{report.RECONCILER}` from stood_in_for if a reconciler wrote it"
             )
             return {}, {}, {}
-        return (
-            {
-                claim_id: {"id": claim_id, "cause": PR_CAUSED, "same_as": None,
-                           "basis": None, "reason": NOBODY_JUDGED}
-                for claim_id in expected["claims"]
-            },
-            *(
-                {
-                    entry_id: {"id": entry_id, "runtime": "not_exercised",
-                               "by": [], "reason": NOBODY_JUDGED}
-                    for entry_id in expected[key]
-                }
-                for key in ("findings", "verify")
-            ),
-        )
+        planned_from = {
+            attack["id"]: attack["source"]
+            for attack in (stage_b or {}).get("attacks", [])
+            if attack["source"] in expected["findings"]
+        }
+        claims = {
+            claim_id: {"id": claim_id, "cause": PR_CAUSED,
+                       "same_as": planned_from.get(claim_id), "basis": None,
+                       "reason": NOBODY_JUDGED}
+            for claim_id in expected["claims"]
+        }
+        findings = {}
+        for finding_id in expected["findings"]:
+            by = [c for c, entry in claims.items() if entry["same_as"] == finding_id]
+            findings[finding_id] = {
+                "id": finding_id, "by": by, "reason": NOBODY_JUDGED,
+                "runtime": "supported" if by else "not_exercised",
+            }
+        verify = {
+            item_id: {"id": item_id, "runtime": "not_exercised", "by": [],
+                      "reason": NOBODY_JUDGED}
+            for item_id in expected["verify"]
+        }
+        return claims, findings, verify
     if draft is None:
         if asked:
             problems.append(
@@ -1441,6 +1456,11 @@ def save(run_dir):
 
 
 FIRST_ACCOUNT = "The first tester's account, to compare with yours:"
+EARLIER_SCENARIOS = (
+    "The scenarios before this one, as the first tester walked them. Perform "
+    "first whatever this scenario builds on (a setup, or steps it says to "
+    "repeat), and leave the rest:"
+)
 
 
 def claims_brief(stage_t, stage_b):
@@ -1453,45 +1473,47 @@ def claims_brief(stage_t, stage_b):
     answered no because a detail of the page differed.
 
     A failed step carries its scenario's steps up to and including it, as
-    the first tester walked them: a step that tester did not perform (it was
+    the first tester walked them, and the scenarios before it: instructions
+    put the setup in a scenario of its own and say "repeat steps 3 and 4",
+    and a confirmer handed only the failing scenario cannot reach the
+    failure, so a real one would count as not repeated. A step that tester did not perform (it was
     blocked or skipped) is named as not performed and its text is withheld,
     so a refused command does not come back as an instruction. A reproduced
     attack carries its repro steps. The stage's hypothesis and method stay
     out: the confirmer must not inherit the stage's reasoning. Every value
     is folded onto one line, so nothing a draft holds can add a section.
     """
+    def walked(scenario, last):
+        """A scenario's steps up to `last`, as the first tester walked them."""
+        return [
+            f"{step['n']}. (Not performed by the first tester: "
+            f"{step['result']}. Do not perform it.)"
+            if step["result"] in ("blocked", "skipped") else
+            f"{step['n']}. {_one_line(step['action'])} Expected: "
+            f"{_one_line(step['expected'])}"
+            for step in scenario["steps"] if step["n"] <= last
+        ]
+
     lines = ["# Claims to confirm", ""]
-    for scenario in stage_t["scenarios"]:
+    for position, scenario in enumerate(stage_t["scenarios"]):
         for step in scenario["steps"]:
             if step["result"] != "fail":
                 continue
-            lines.append(
+            lines += [
                 f"## {report.step_id(scenario['id'], step['n'])}: "
-                f"{_one_line(scenario['title'])}"
-            )
-            lines.append("")
-            lines.append(
-                f"Claim: step {step['n']} did not meet its expected result."
-            )
-            lines.append("")
-            lines.append("Perform these steps in order:")
-            lines.append("")
-            for earlier in scenario["steps"]:
-                if earlier["n"] > step["n"]:
-                    continue
-                if earlier["result"] in ("blocked", "skipped"):
+                f"{_one_line(scenario['title'])}", "",
+                f"Claim: step {step['n']} did not meet its expected result.", "",
+            ]
+            if position:
+                lines += [EARLIER_SCENARIOS, ""]
+                for earlier in stage_t["scenarios"][:position]:
                     lines.append(
-                        f"{earlier['n']}. (Not performed by the first tester: "
-                        f"{earlier['result']}. Do not perform it.)"
+                        f"{earlier['id']}: {_one_line(earlier['title'])}"
                     )
-                    continue
-                lines.append(
-                    f"{earlier['n']}. {_one_line(earlier['action'])} Expected: "
-                    f"{_one_line(earlier['expected'])}"
-                )
-            lines.append("")
-            lines.append(f"{FIRST_ACCOUNT} {_one_line(step['observed'])}")
-            lines.append("")
+                    lines += walked(earlier, float("inf")) + [""]
+            lines += ["Perform these steps in order:", ""]
+            lines += walked(scenario, step["n"])
+            lines += ["", f"{FIRST_ACCOUNT} {_one_line(step['observed'])}", ""]
     for attack in (stage_b or {}).get("attacks", []):
         if attack["result"] != "reproduced":
             continue
@@ -1622,7 +1644,8 @@ def run_save(args):
         return _report_problems(problems, args.run_dir)
     print(f"SAVED {PR_TEST_ARTIFACTS['runtime_result']}")
     print(f"OVERALL_VERDICT: {result['overall_verdict']}")
-    print(f"VERDICT_LINE: {result['verdict_line']}")
+    # As a comment may open with it: the same replacements as the sections.
+    print(f"VERDICT_LINE: {report.comment_verdict_line(result)}")
     # Defects that predate the PR move no verdict, so nothing above mentions
     # them by name. They are named here, where the run is closed, so they
     # are recorded and followed up instead of being lost in a table.

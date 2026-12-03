@@ -420,6 +420,25 @@ class TestClaimsBrief:
         assert "Do thing 3." not in brief
         assert "Claim: step 2 did not meet its expected result." in brief
         assert f"{result.FIRST_ACCOUNT} Thing 2 showed." in brief
+        assert result.EARLIER_SCENARIOS not in brief
+
+    def test_a_failed_step_carries_the_scenarios_before_its_own(self):
+        """Instructions put the setup in its own scenario and say "repeat
+        steps 3 and 4" in a later one. Handed the failing scenario alone, a
+        second tester cannot reach the failure, and it counts as not repeated."""
+        stage = _stage_t("pass", "pass")
+        later = copy.deepcopy(stage["scenarios"][0])
+        later.update(id="T2", title="Repeat with another wallet")
+        later["steps"][1]["result"] = "fail"
+        stage["scenarios"].append(later)
+        lines = result.claims_brief(stage, None).splitlines()
+        assert (
+            lines.index("## T2.2: Repeat with another wallet")
+            < lines.index(result.EARLIER_SCENARIOS)
+            < lines.index("T1: Refund an order")
+            < lines.index("Perform these steps in order:")
+        )
+        assert lines.count("2. Do thing 2. Expected: Thing 2 shows.") == 2
 
     def test_steps_the_first_tester_did_not_perform_are_not_handed_on(self):
         """A step stage T refused or could not reach must not come back as an

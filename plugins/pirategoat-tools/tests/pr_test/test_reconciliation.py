@@ -459,6 +459,28 @@ class TestSaveRejects:
             "not_exercised"
         }
 
+    def test_without_a_reconciler_a_finding_and_its_own_attack_are_one_defect(
+        self, run_dir, tmp_path
+    ):
+        """An attack planned from a finding, reproduced and confirmed, is
+        that finding shown. Counted apart, these three mediums were six,
+        and a review that had commented asked for changes."""
+        numbers = (1, 2, 3)
+        run = _reviewed(tmp_path, findings=[finding(f"f{n}", "medium") for n in numbers])
+        run["stood_in_for"] = ["reconciler"]
+        write_drafts(
+            run_dir, run=run, stage_t=stage_t("pass"),
+            stage_b=stage_b(*[
+                attack(f"B{n}", "reproduced", "medium", source=f"f{n}")
+                for n in numbers
+            ]),
+            confirmation=claims(B1=True, B2=True, B3=True),
+        )
+        saved, problems = result.save(run_dir)
+        assert problems == []
+        assert saved["overall_verdict"] == "COMMENT"
+        assert saved["summary"]["findings_at_runtime"]["supported"] == 3
+
     @pytest.mark.parametrize("damage", ["no findings", "another schema"])
     def test_a_ledger_the_reviews_own_reader_refuses_is_not_attached(
         self, run_dir, tmp_path, damage

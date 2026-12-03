@@ -577,6 +577,27 @@ class TestWhatTestersWroteIsNotCleared:
         assert "[test store]/wp-admin/admin.php?page=wc-settings" in row
         assert "http://localhost:8181" in report.render(saved)
 
+    def test_an_address_with_words_after_it_is_still_replaced(self, run_dir):
+        """The address is whatever the orchestrator wrote. One that did not
+        parse as a URL once cost the run its report and its comment."""
+        saved = self._saved(run_dir, "The page at http://localhost:8181/shop loaded.",
+                            address="http://localhost:8181 (admin at /wp-admin)")
+        row = self._row(report.render_sections(saved, home="/Users/alex"))
+        assert "[test store]/shop" in row and "localhost:8181" not in row
+
+    def test_the_verdict_line_save_prints_gets_the_same_replacements(self, run_dir):
+        """The comment opens with that line, and a reason a run gives is a
+        participant's sentence like any other."""
+        write_drafts(run_dir, stage_t=stage_t("pass"), run=run_draft(
+            battle=True,
+            battle_skipped="The diff failed: ~/Work/clone/err.log, "
+                           "http://localhost:8082/x.",
+        ))
+        proc = cli("save", run_dir)
+        (line,) = [text for text in proc.stdout.splitlines()
+                   if text.startswith("VERDICT_LINE: ")]
+        assert f"{report.LOCAL_PATH}, {report.TEST_STORE}/x" in line
+
     def test_an_address_written_without_a_scheme_is_replaced_too(self, run_dir):
         saved = self._saved(run_dir, "The page at localhost:8181/shop loaded.",
                             address="localhost:8181")

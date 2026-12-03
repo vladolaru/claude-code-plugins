@@ -27,7 +27,6 @@ the verdict line and the claims brief as well.
 
 import re
 from pathlib import Path
-from urllib.parse import urlsplit
 
 EVIDENCE_HEADING = "## Evidence"
 ATTACKS_HEADING = "## Attacks"
@@ -516,8 +515,9 @@ def _not_run(result):
         if who == RECONCILER:
             items.append(
                 "- The reconciliation: no reconciler produced a draft. Every "
-                "confirmed claim is recorded as this PR's, and no finding or "
-                "claim of the PR's as exercised."
+                "confirmed claim is recorded as this PR's. A finding is "
+                "recorded as shown only where a confirmed attack was planned "
+                "from it; nothing else was judged."
             )
         else:
             items.append(
@@ -570,20 +570,22 @@ def _home(home):
     return str(home).rstrip("/")
 
 
+_ORIGIN_RE = re.compile(r"(https?://)?([\w.-]+)(:\d+)?")
+
+
 def _store_origins(result):
     """How the test store's own address may be written: its origin, and its
     host with its port. A bare host name is left alone: `localhost` alone
-    says nothing a reader could use."""
+    says nothing a reader could use. The address is whatever the run draft
+    holds, so it is matched, never parsed: text after it, or no address at
+    all, yields what can be recognised and never an error."""
     environment = result.get("environment") or {}
-    address = str(environment.get("address") or "").strip().rstrip("/")
-    parsed = urlsplit(address)
-    if not parsed.netloc:
-        # Written without a scheme, `localhost:8181` parses as a scheme.
-        return [address] if re.fullmatch(r"[\w.-]+:\d+", address) else []
-    origins = [f"{parsed.scheme}://{parsed.netloc}"]
-    if parsed.port:
-        origins.append(parsed.netloc)
-    return origins
+    match = _ORIGIN_RE.match(str(environment.get("address") or "").strip())
+    if not match:
+        return []
+    scheme, host, port = match.groups()
+    origins = [f"{scheme}{host}{port or ''}"] if scheme else []
+    return origins + ([f"{host}{port}"] if port else [])
 
 
 def _redacted(text, result, home):
@@ -593,6 +595,7 @@ def _redacted(text, result, home):
     home = _home(home)
     if home:
         text = _local_path_re(home).sub(LOCAL_PATH, text)
+    text = _TILDE_PATH_RE.sub(LOCAL_PATH, text)
     for origin in _store_origins(result):
         text = text.replace(origin, TEST_STORE)
     return _SECRET_RE.sub(REDACTED_SECRET, text)
@@ -615,6 +618,13 @@ def render_sections(result, home=None):
     and then read the draft, and the user reads it before it is posted.
     """
     return _redacted(_shared_sections(result), result, home)
+
+
+def comment_verdict_line(result, home=None):
+    """The verdict line as a comment may open with it. The reason a run was
+    blocked, or a battle test skipped, is a participant's sentence too. The
+    sections repeat both, so `to_check()` already names what is in them."""
+    return _redacted(result["verdict_line"], result, home)
 
 
 def to_check(result, home=None):
@@ -670,6 +680,8 @@ _MACHINE_PATH_RE = re.compile(
     r"(?<![\w/.])(?:/(?:tmp|var|private|Volumes|home|Users|opt|etc|mnt|srv|root)"
     r"(?:/[^\s`'\")\]>|]+)+|[A-Za-z]:\\\\?[^\s`'\")\]>|]+)(?<![.,;:])"
 )
+# A path written from the home directory's shorthand, wherever home is.
+_TILDE_PATH_RE = re.compile(r"(?<![\w/.~])~/[^\s`'\")\]>|]*(?<![.,;:])")
 _URL_HOST_RE = re.compile(r"https?://([A-Za-z0-9.-]+(?::\d+)?)")
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
 
