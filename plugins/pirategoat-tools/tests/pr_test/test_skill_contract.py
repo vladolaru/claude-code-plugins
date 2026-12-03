@@ -286,6 +286,19 @@ class TestProcedureCanBeFollowed:
         assert "STOP" in bullet
         assert "build command" in bullet
 
+    def test_an_environment_the_run_started_is_stopped_at_the_end(self):
+        """A live run found the store stopped, started it, and left it
+        running. The skill said when to start one and nothing about
+        putting it back."""
+        text = SKILL.read_text()
+        (started,) = [line for line in text.splitlines()
+                      if line.startswith("- **The environment exists but is down**")]
+        assert "step 12" in started
+        finish = text[text.index("### 12. Finish"):]
+        (bullet,) = [line for line in finish.splitlines()
+                     if line.startswith("- **If step 5 started the environment,**")]
+        assert "stop" in bullet
+
     def test_a_failed_restore_stops_the_run(self):
         restoring = _between(SKILL.read_text(), "**Restoring a snapshot.**", "\n\n")
         assert "STOP" in restoring

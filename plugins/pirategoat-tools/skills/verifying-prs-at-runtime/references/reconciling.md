@@ -46,7 +46,7 @@ The change purpose lists what the PR claims about itself. For these the same fou
 | `runtime` | When | `by` |
 |---|---|---|
 | `supported` | A passed step or a held attack exercised the claim and it held. | Those passed steps and held attacks. |
-| `contradicted` | A confirmed claim shows it does not hold. | Those confirmed claims. |
+| `contradicted` | A step or an attack shows it does not hold. A claim can be false with nothing broken: the product changed where the PR said it would not, and the change is fine. | Those steps and attacks: confirmed claims, passed steps or held attacks. |
 | `not_exercised` | The run could have shown it and did not go there. | Empty. |
 | `not_observable` | Running the product cannot show it. | Empty. |
 

@@ -993,6 +993,7 @@ def _validate_statuses(judged, supporting, contradicting, kind, named_by, proble
 
 _PASSED = "a passed step or a held attack"
 _CONFIRMED = "a confirmed claim"
+_CITABLE = "a step or an attack this run can cite"
 
 
 def _validate_reconciliation(draft, expected, stage_t, stage_b, unjudged, problems):
@@ -1066,9 +1067,12 @@ def _validate_reconciliation(draft, expected, stage_t, stage_b, unjudged, proble
         draft, "verify", _STATUS_FIELDS, expected["verify"],
         "a claim in the attached review's change purpose", problems,
     )
+    # A claim can be false with nothing broken: a held attack may show that
+    # the product changed where the PR said it would not, for the better.
+    # So anything that ran may contradict a claim, not only a defect.
     _validate_statuses(
-        verify, passing, expected["claims"],
-        {"supporting": _PASSED, "contradicting": _CONFIRMED}, None, problems,
+        verify, passing, passing + expected["claims"],
+        {"supporting": _PASSED, "contradicting": _CITABLE}, None, problems,
     )
     if unjudged:
         for judged in (findings, verify):

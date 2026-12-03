@@ -42,4 +42,6 @@ When step 12 printed an original branch, ask the user once whether to restore th
 
 A build outlives the checkout. When `/pr-test` built the PR, its last message names the build command and the check that proves the result. After restoring, run that build again and repeat the check; left alone, the environment would serve the PR's assets on the branch the user returned to. On a no, or when `/pr-test` built nothing, build nothing.
 
+When `/pr-test` says this run started the environment, stop it the way that message names, after the rebuild and its check, and tell the user it is stopped again.
+
 End by giving the user the review's verdict, the runtime verdict line, and the paths of the review report, the runtime report and the merged comment draft.

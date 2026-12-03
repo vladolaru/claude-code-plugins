@@ -64,6 +64,8 @@ The reconciler closes them. It is a fourth participant that drives nothing: it r
 
 **Nothing the run shows lowers a finding.** A contradicted finding keeps its place and its severity and is flagged with the evidence. One environment behaving correctly is weak proof of absence.
 
+**A claim can be false with nothing broken.** A claim the PR makes about itself is `contradicted` by any step or attack that shows otherwise, not only by a defect. In the first live run the PR said notes written outside the shopper's request were unchanged; an attack showed they had changed, for the better, and was recorded as held; the status table said "supported" while the comment's prose said the claim was inaccurate.
+
 **Nobody picks a cause in the reconciler's place.** When no reconciler produces a draft, the orchestrator records the plain reading (every confirmed claim is the PR's, nothing was exercised) and `save` accepts nothing else from it.
 
 ## The findings pass
@@ -96,7 +98,7 @@ In the chain the review has already checked the PR out, and the skill is told so
 
 **The diff is asked for by the tested commit's id.** With a review attached it is the review's own range. Without one, the skill asks the host to compare the base branch with the tested commit. It never asks for the PR's diff by number: that follows the PR's head, so it was wrong whenever an older commit was under test, and also when a push landed between the PR lookup and the diff request. If the call fails, the battle test is skipped with a recorded reason and the reconciler is told there is no diff. It works for fork PRs, checked against two in a public repository.
 
-**Whoever moved the checkout rebuilds after going back.** A build outlives the checkout. `/pr-test` rebuilds when it restores the workspace itself; in the chain it hands the build command and its check to the chain, which restores and then rebuilds. The handoff is a rule from the moment of the build, not a line in the finish step: a STOP after the build (a failed snapshot restore, for one) skips the finish step, and the chain still restores the checkout.
+**Whoever moved the checkout rebuilds after going back.** A build outlives the checkout. `/pr-test` rebuilds when it restores the workspace itself; in the chain it hands the build command and its check to the chain, which restores and then rebuilds. The handoff is a rule from the moment of the build, not a line in the finish step: a STOP after the build (a failed snapshot restore, for one) skips the finish step, and the chain still restores the checkout. An environment the run started is stopped again at the end, by whoever does the last rebuild check against it; after a STOP it is left as it is and the user is told it is running.
 
 ## Consent comes first
 
@@ -149,6 +151,7 @@ Runtime runs live in a sibling tree of `reviews/`, so nothing that walks review 
 
 ## Known limits
 
+- **Two things three live runs showed and that are deferred,** in `BACKLOG.md`: the merged comment's length (64), and the rating of a runtime-only defect getting no second look (65).
 - **The comment draft is never cleared for posting.** The script knows shapes, not meaning: a host name with no scheme, a customer's name, an account id or a line quoted from a private discussion passes it unseen. The last check is a person reading the draft.
 - **Cause is one participant's judgement.** The confirmer checks that a defect recurs; the reconciler says what caused it, and nothing re-checks that. A wrong `pr_change` requests changes on a defect the PR did not cause, and the repro steps sit beside it for the person who decides whether to post. A wrong excuse is bounded: it cannot approve.
 - **Coverage needs a review.** The claims the PR makes about itself come from the review's change purpose. A `/pr-test` run with no review gets a cause for every failure and no statement of what was only read.

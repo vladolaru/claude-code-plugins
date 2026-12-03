@@ -277,6 +277,35 @@ class TestSaveRejects:
         assert any("claims[0] is missing: same_as" in p for p in problems), problems
         assert any("findings[1] is missing: by" in p for p in problems), problems
 
+    @pytest.mark.parametrize("by", [["B2"], ["T1.1"], ["B1"], ["B2", "B1"]])
+    def test_a_claim_of_the_prs_can_be_false_with_nothing_broken(
+        self, run_dir, tmp_path, by
+    ):
+        """The first live run: the PR said notes written outside the
+        shopper's request were unchanged. An attack showed they changed,
+        for the better, so it was recorded as held. Only a defect could
+        contradict a claim, and the table said "supported" while the
+        comment's prose said the claim was not accurate."""
+        drafts, recon = _base(tmp_path)
+        recon["verify"][0] = status("V1", "contradicted", by)
+        _write(run_dir, reconciliation=recon, **drafts)
+        saved, problems = result.save(run_dir)
+        assert problems == [], problems
+        assert saved["verify_items"][0]["runtime"] == "contradicted"
+        assert saved["overall_verdict"] == "REQUEST_CHANGES"
+
+    def test_a_contradicted_claim_still_cites_something_that_ran(
+        self, run_dir, tmp_path
+    ):
+        drafts, recon = _base(tmp_path)
+        recon["verify"][0] = status("V1", "contradicted", ["B7"])
+        _write(run_dir, reconciliation=recon, **drafts)
+        _, problems = result.save(run_dir)
+        assert any(
+            "verify[0].by has 'B7', which is not a step or an attack this run "
+            "can cite" in problem for problem in problems
+        ), problems
+
     def test_every_expected_id_needs_exactly_one_entry(self, run_dir, tmp_path):
         drafts, recon = _base(tmp_path)
         recon["findings"].pop()

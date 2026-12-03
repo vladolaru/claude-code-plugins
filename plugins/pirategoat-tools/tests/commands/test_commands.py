@@ -337,6 +337,11 @@ class TestRuntimeVerificationCommands:
         assert "git checkout <original branch>" in restore
         assert "build" in restore
 
+    def test_the_chain_stops_an_environment_the_run_started(self):
+        # The skill leaves it running when a caller still has a rebuild to
+        # check against it; the caller stops it afterwards.
+        assert "started the environment" in self._chain_step("## 4. Restore")
+
     def test_pr_review_is_not_changed_by_any_of_this(self):
         content = read_command("pr-review.md")
         assert "pr-test" not in content
