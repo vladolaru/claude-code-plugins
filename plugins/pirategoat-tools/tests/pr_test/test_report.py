@@ -510,7 +510,7 @@ class TestWhatTestersWroteIsNotCleared:
     @pytest.mark.parametrize(("address", "observed", "kept"), [
         ("http://localhost:8181",
          "Opened http://localhost:8181/wp-admin/admin.php?page=wc-settings "
-         "and localhost:8181 answered.",
+         "after a request to localhost:8181.",
          "[test store]/wp-admin/admin.php?page=wc-settings"),
         ("http://localhost:8181 (admin at /wp-admin)",
          "The page at http://localhost:8181/shop loaded.", "[test store]/shop"),
@@ -526,6 +526,25 @@ class TestWhatTestersWroteIsNotCleared:
         row = self._row(report.render_sections(saved, home="/Users/alex"))
         assert kept in row and "localhost:8181" not in row
         assert "localhost:8181" in report.render(saved)
+
+    @pytest.mark.parametrize(("address", "other"), [
+        ("http://localhost:8181", "http://localhost:81810/shop"),
+        ("http://localhost", "http://localhost:8082/shop"),
+        ("http://store.test", "http://store.test.example.com/shop"),
+        ("localhost:8181", "http://shop.localhost:8181/cart"),
+    ], ids=["a longer port", "a port where the store has none", "a longer host",
+            "a host that ends with the store's"])
+    def test_another_address_that_starts_or_ends_like_the_stores_is_left_whole(
+        self, run_dir, address, other
+    ):
+        """Cut at the store's address it read `[test store]0/shop`: an
+        address nobody opened, with the one that was opened gone from what a
+        person is asked to judge."""
+        saved = self._saved(run_dir, f"Opened {other} by mistake.", address=address)
+        assert other in self._row(report.render_sections(saved, home="/Users/alex"))
+        hosts = [value for kind, value in report.to_check(saved, home="/Users/alex")
+                 if kind == "a web address"]
+        assert hosts == [other.split("/")[2]]
 
     def test_the_verdict_line_save_prints_gets_the_same_replacements(self, run_dir):
         """The comment opens with that line, and a reason a run gives is a

@@ -588,6 +588,18 @@ def _store_origins(result):
     return origins + ([f"{host}{port}"] if port else [])
 
 
+def _whole_origin_re(origin):
+    """`origin` where it is all of an address's host and port. A longer one
+    that starts or ends with it is another address: `localhost:81810`, a
+    port where the store has none, `localhost.example.com`,
+    `shop.localhost:8181`. Cut at the store's, it would read as an address
+    nobody opened, and the real one would be gone from what `to_check()`
+    names."""
+    return re.compile(
+        r"(?<![\w.-])" + re.escape(origin) + r"(?![\w-]|\.\w|:\d)"
+    )
+
+
 def _redacted(text, result, home):
     """`text` with everything the script can recognise for certain replaced:
     paths under the home directory, the test store's own address, and keys
@@ -597,7 +609,7 @@ def _redacted(text, result, home):
         text = _local_path_re(home).sub(LOCAL_PATH, text)
     text = _TILDE_PATH_RE.sub(LOCAL_PATH, text)
     for origin in _store_origins(result):
-        text = text.replace(origin, TEST_STORE)
+        text = _whole_origin_re(origin).sub(TEST_STORE, text)
     return _SECRET_RE.sub(REDACTED_SECRET, text)
 
 
