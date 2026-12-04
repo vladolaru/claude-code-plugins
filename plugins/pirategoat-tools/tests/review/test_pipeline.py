@@ -1489,8 +1489,11 @@ class TestStep7SaveReviewBaseline:
         )
 
     def test_codex_host_wait_uses_per_minute_polling(self, mod, tmp_path):
-        """Codex-host wait guidance: foreground --wait --max-seconds 60 cadence,
-        not the Claude notification/end-turn mechanism."""
+        """Codex polls once a minute and recovers a reviewer that never started."""
+        from review.agents_status import check_status
+
+        plan = {"agents": [{"name": "security-reviewer", "status": "DISPATCH"}]}
+        _artifact(tmp_path, "dispatch_plan").write_text(json.dumps(plan))
         state = {"completed_steps": [], "resolved_params": {"git_range": "abc..HEAD"}}
         ctx = {"git": {"git_range": "abc..HEAD", "base_ref": "main"}}
         config = {"host": "codex"}
@@ -1504,6 +1507,18 @@ class TestStep7SaveReviewBaseline:
 
         # Must not carry the Claude-host end-turn/notification mechanism
         assert "END YOUR TURN" not in text
+
+        # A required reviewer without a started marker can coexist with ALL_DONE.
+        status = check_status(str(tmp_path))
+        assert status["all_done"] is True
+        [missing_reviewer] = status["agents"]
+        assert missing_reviewer == {"name": "security-reviewer", "status": "NOT_DISPATCHED"}
+        recovery_prefix = f"- {missing_reviewer['status']} agents: "
+        recovery = next(
+            action for action in g["actions"] if action.startswith(recovery_prefix)
+        )
+        directive = recovery.removeprefix(recovery_prefix)
+        assert re.match(r"(?:re-?)?dispatch\b.*\bre-?check\b", directive, re.IGNORECASE), recovery
 
     @pytest.mark.parametrize("host", ["claude", "codex"])
     def test_a_failed_bootstrap_is_never_dispatched_again(self, mod, tmp_path, host):
