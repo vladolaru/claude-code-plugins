@@ -19,7 +19,7 @@ so they sit in the first and last sections and the shared part names
 neither.
 
 Text from drafts is data. Steps quote the PR's author and observations are a
-participant's words, so every value is folded onto one line, and a table
+subagent's words, so every value is folded onto one line, and a table
 cell also has its pipes escaped: a draft cannot add a row, a section or a
 heading. ``one_line()`` is the one folding rule; ``result.py`` uses it for
 the verdict line and the claims brief as well.
@@ -620,7 +620,7 @@ def render_sections(result, home=None):
     """The part of the report a PR comment may carry, as Markdown.
 
     It leaves out the environment's address and the evidence files by
-    construction. The rest is largely what participants wrote, and free text
+    construction. The rest is largely what subagents wrote, and free text
     can name anything. Three things are replaced because the script can
     recognise them for certain: a path under the home directory, where a
     person's name and their clones' names appear; the test store's own
@@ -637,7 +637,7 @@ def render_sections(result, home=None):
 
 def comment_verdict_line(result, home=None):
     """The verdict line as a comment may open with it. The reason a run was
-    blocked, or a battle test skipped, is a participant's sentence too. The
+    blocked, or a battle test skipped, is a subagent's sentence too. The
     sections repeat both, so `to_check()` already names what is in them."""
     return _redacted(result["verdict_line"], result, home)
 

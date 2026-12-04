@@ -1,6 +1,6 @@
 # Environment Rules
 
-Every participant in a runtime verification follows these rules, and so does the orchestrator. The environment you are handed belongs to someone who uses it for their own work.
+Every subagent in a runtime verification follows these rules, and so does the orchestrator. The environment you are handed belongs to someone who uses it for their own work.
 
 ## Where you may act
 

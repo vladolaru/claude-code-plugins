@@ -1,6 +1,6 @@
 """The skill's prose and the save channel's code must name the same things.
 
-Participants learn the draft filenames, the result vocabulary and the field
+Subagents learn the draft filenames, the result vocabulary and the field
 names from the skill's files; `result.py` rejects anything else. A rename
 on one side with no test would surface only as a rejected draft at the end
 of a long run.
@@ -239,7 +239,7 @@ class TestProcedureCanBeFollowed:
         assert "**The clone has never been set up**" in SKILL.read_text()
 
     def test_the_brief_carries_the_clones_cautions_and_a_repeatable_build_check(self):
-        """Participants see the brief and nothing else. In the first live
+        """Subagents see the brief and nothing else. In the first live
         run the clone's instructions warned that updating a plugin deletes
         the mounted clone; nothing told the orchestrator to pass that on."""
         contents = _between(
@@ -301,15 +301,15 @@ class TestProcedureCanBeFollowed:
         restoring = _between(SKILL.read_text(), "**Restoring a snapshot.**", "\n\n")
         assert "STOP" in restoring
 
-    def test_there_is_a_path_when_a_participant_cannot_do_its_work(self):
-        assert "## When a participant cannot do its work" in SKILL.read_text()
+    def test_there_is_a_path_when_a_subagent_cannot_do_its_work(self):
+        assert "## When a subagent cannot do its work" in SKILL.read_text()
 
     def test_nobody_who_saw_the_run_confirms_its_claims(self):
         """The orchestrator could stand in for the confirmer, after it had
         written the briefs and perhaps performed a stage itself. That let a
         run confirm its own claims and request changes on them."""
         text = SKILL.read_text()
-        section = _between(text, "## When a participant cannot do its work",
+        section = _between(text, "## When a subagent cannot do its work",
                            "## Procedure")
         assert "**The confirmer is never you.**" in section
         assert "`null`" in section
@@ -369,16 +369,16 @@ class TestProcedureCanBeFollowed:
         battle = _between(STAGE_ATTACKS.read_text(), "### The battle test", "## 2. ")
         assert not re.search(r"\b\d+\b[^|\n]*attacks", battle)
 
-    def test_rules_that_apply_between_participants_sit_between_the_steps(self):
-        """They were inside step 5, before any participant existed, and
+    def test_rules_that_apply_between_subagents_sit_between_the_steps(self):
+        """They were inside step 5, before any subagent existed, and
         apply while steps 6 to 9 run."""
         text = SKILL.read_text()
-        between = _between(text, "### Between participants", "### 6. ")
-        assert "**After every participant.**" in between
+        between = _between(text, "### Between subagents", "### 6. ")
+        assert "**After every subagent.**" in between
         assert "**Restoring a snapshot.**" in between
-        assert text.index("### 5. ") < text.index("### Between participants")
+        assert text.index("### 5. ") < text.index("### Between subagents")
 
-    def test_participants_are_told_what_to_read_in_the_ledger(self):
+    def test_subagents_are_told_what_to_read_in_the_ledger(self):
         """Three quarters of the review's ledger is not findings. One live
         Stage Attacks read all 62 KB of it."""
         for reference in (STAGE_ATTACKS, RECONCILING):
@@ -405,7 +405,7 @@ class TestProcedureCanBeFollowed:
         unfinished draft is, for the stages and for the confirmer."""
         pending = f"`{result.PENDING}`"
         text = SKILL.read_text()
-        again = _between(text, "## When a participant cannot do its work", "### ")
+        again = _between(text, "## When a subagent cannot do its work", "### ")
         for where in (
             _between(STAGE_TESTING.read_text(), "## 2. ", "## 3. "),
             _between(STAGE_ATTACKS.read_text(), "## 1. ", "## 2. "),
@@ -415,7 +415,7 @@ class TestProcedureCanBeFollowed:
         assert "did not finish" in again and "has no entry" in again
 
     def test_a_screenshot_the_browser_will_not_save_in_place_is_moved(self):
-        """Seven of seven participants that saved a screenshot were first
+        """Seven of seven subagents that saved a screenshot were first
         refused the path under `evidence/`."""
         evidence = _between(RULES.read_text(), "## Evidence", "## Driving")
         assert "screenshot outside" in evidence and "`evidence/`" in evidence
@@ -446,15 +446,15 @@ class TestProcedureCanBeFollowed:
         assert "`cat`" in merged
         assert "Read it" not in merged
 
-    def test_the_clone_is_checked_after_every_participant(self):
-        """Participants may change the clone while they work. The check
+    def test_the_clone_is_checked_after_every_subagent(self):
+        """Subagents may change the clone while they work. The check
         that they put it back is the orchestrator's, before anyone else
         runs on it."""
         text = SKILL.read_text()
         assert "git status --porcelain" in _between(text, "### 2. ", "### 3. ")
         (paragraph,) = [
             line for line in text.splitlines()
-            if line.startswith("**After every participant.**")
+            if line.startswith("**After every subagent.**")
         ]
         assert "git status --porcelain" in paragraph
         assert "git rev-parse HEAD" in paragraph
@@ -487,7 +487,7 @@ class TestProcedureCallsTheScripts:
         assert "review-findings.json" in merged
 
     def test_the_draft_is_settled_before_it_can_be_posted(self):
-        """The pasted part is what participants wrote. The skill once said it
+        """The pasted part is what subagents wrote. The skill once said it
         "names no local path", which was true of its layout and of nothing a
         tester typed."""
         text = SKILL.read_text()
@@ -500,7 +500,7 @@ class TestProcedureCallsTheScripts:
         finish = text[text.index("### 12. Finish"):]
         assert "`review-comment.md`" in finish and "`ATTENTION:`" in finish
 
-    def test_participants_are_told_their_words_may_be_published(self):
+    def test_subagents_are_told_their_words_may_be_published(self):
         assert "## What you write may be published" in RULES.read_text()
 
     def test_a_run_with_no_rendered_report_skips_the_merged_comment(self):
@@ -562,7 +562,7 @@ class TestProcedureCallsTheScripts:
 
     def test_nobody_picks_a_cause_in_the_reconcilers_place(self):
         section = _between(SKILL.read_text(),
-                           "## When a participant cannot do its work", "## Procedure")
+                           "## When a subagent cannot do its work", "## Procedure")
         assert "**The reconciler's judgements are not yours either.**" in section
         assert f"`{report.RECONCILER}`" in section
         # The orchestrator writes no draft: `save` records the plain reading

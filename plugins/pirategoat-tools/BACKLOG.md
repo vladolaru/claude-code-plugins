@@ -493,7 +493,7 @@ The part of the runtime report pasted into `review-comment.md` is about 18 KB of
 **Deferred because:** the maintainer judged it not worth doing now; none of the three drafts was near the limit, and what a reader of the PR should see is a design choice better made after more comments have been posted.
 **Do when:** a draft comes within reach of the limit, a posted comment is called too long by its reader, or the next change to what `render_sections()` emits.
 
-### 65. The severity of a defect found only at runtime is one participant's rating
+### 65. The severity of a defect found only at runtime is one subagent's rating
 
 Stage Attacks rates each defect it reproduces, and that rating enters the verdict through the review's own ladder. A review finding's severity passes a reconciliator and a decision critic; a runtime defect's passes nobody. The confirmer repeats the steps and the reconciler judges cause, and neither looks at the rating. In one live run Stage Attacks rated "15,300 $ USD shown for a $15.30 order" as low while the merged comment led with it and asked for the fix before merge. A medium would not have moved that verdict; with two more mediums in the ledger it would have. The reconciler could state a severity for each confirmed defect the PR caused, with a reason, and the verdict could use the stricter of the two.
 
@@ -503,11 +503,11 @@ Stage Attacks rates each defect it reproduces, and that rating enters the verdic
 
 ### 66. What a tester loses when its context compacts mid-run is not known
 
-Stage Attacks plans and runs every attack itself. In three live runs it used 8 to 13 thousand tokens of context per attack, most of it its own output, and peaked at 150, 180 and 209 thousand tokens with 9 to 12 attacks. The window is 400 thousand tokens, and a participant that reaches it does not stop: its context is compacted and the run goes on. The ceiling of 12 attacks is gone, and the instructions say a change to how money moves "may deserve thirty", so a long plan will compact. Results survive that, because every tester writes its draft first and rewrites it as it goes. What a compaction costs otherwise is unmeasured: the tester may no longer hold the rules it was handed (what it may change, what it must put back), the changes it has made and not yet undone, or the exact values it saw. Two cheap answers exist and neither is designed: keep the running list of changes in the draft as they are made, and reread the references after a compaction.
+Stage Attacks plans and runs every attack itself. In three live runs it used 8 to 13 thousand tokens of context per attack, most of it its own output, and peaked at 150, 180 and 209 thousand tokens with 9 to 12 attacks. The window is 400 thousand tokens, and a subagent that reaches it does not stop: its context is compacted and the run goes on. The ceiling of 12 attacks is gone, and the instructions say a change to how money moves "may deserve thirty", so a long plan will compact. Results survive that, because every tester writes its draft first and rewrites it as it goes. What a compaction costs otherwise is unmeasured: the tester may no longer hold the rules it was handed (what it may change, what it must put back), the changes it has made and not yet undone, or the exact values it saw. Two cheap answers exist and neither is designed: keep the running list of changes in the draft as they are made, and reread the references after a compaction.
 
-An earlier form of this entry proposed splitting a plan across several Stage Attacks participants so that it would fit one window. That rested on a 200 thousand token window and on a run stopping at the limit; both were wrong (maintainer, 2026-12-03).
+An earlier form of this entry proposed splitting a plan across several Stage Attacks subagents so that it would fit one window. That rested on a 200 thousand token window and on a run stopping at the limit; both were wrong (maintainer, 2026-12-03).
 
-**Evidence:** `.claude/docs/analysis/2026-12-03-claude-pr-test-instructions-sweep.md`, group 1, item 3 (the three runs of 2026-12-03, measured from the participants' transcripts); `.claude/docs/analysis/2026-12-03-claude-pr-71657-review-and-test-run-audit.md` (three more runs, none compacted).
-**Deferred because:** no participant has compacted in a live run, so there is nothing to measure and no failure to design against.
-**Do when:** a participant's transcript shows a compaction, or a run leaves something changed that its own tester had made.
+**Evidence:** `.claude/docs/analysis/2026-12-03-claude-pr-test-instructions-sweep.md`, group 1, item 3 (the three runs of 2026-12-03, measured from the subagents' transcripts); `.claude/docs/analysis/2026-12-03-claude-pr-71657-review-and-test-run-audit.md` (three more runs, none compacted).
+**Deferred because:** no subagent has compacted in a live run, so there is nothing to measure and no failure to design against.
+**Do when:** a subagent's transcript shows a compaction, or a run leaves something changed that its own tester had made.
 

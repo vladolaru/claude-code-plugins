@@ -160,7 +160,7 @@ class TestSave:
             saved["verdict_line"]
         )
 
-    def test_what_every_participant_left_changed_is_joined(self, run_dir):
+    def test_what_every_subagent_left_changed_is_joined(self, run_dir):
         stage_testing = _stage_testing("fail")
         stage_testing["left_changed"] = ["Order 41 could not be deleted."]
         stage_attacks = _stage_attacks(_attack())
@@ -337,7 +337,7 @@ class TestSaveRejects:
     ):
         """A value that may be null still has to be written. Left out, it
         read as null, passed validation, and crashed the save where the
-        result was built, with nothing telling the participant what to fix.
+        result was built, with nothing telling the subagent what to fix.
         `test_draft_fuzz.py` leaves out every field of every draft; this
         holds that the problem names the field."""
         drafts = {"run": _run(), "stage_testing": _stage_testing("fail"),

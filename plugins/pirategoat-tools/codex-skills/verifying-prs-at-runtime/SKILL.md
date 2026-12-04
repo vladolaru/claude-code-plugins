@@ -15,7 +15,7 @@ You verify a pull request by running it in the clone's own local environment, in
 - **Stage Attacks, the findings pass:** try to reproduce every review finding rated medium or higher. Whenever a review of the tested commit is attached.
 - **Stage Attacks, the battle test:** attack the behavior the PR changed, beyond the findings. Only when `battle` was asked.
 
-You orchestrate. Subagents, called **participants** here, do the driving, so browser snapshots and screenshots stay out of your context. There are up to four: Stage Testing, Stage Attacks, a confirmer, and a reconciler.
+You orchestrate. Subagents do the driving, so browser snapshots and screenshots stay out of your context. There are up to four: Stage Testing, Stage Attacks, a confirmer, and a reconciler.
 
 **Input:** a PR (a number, a URL, or none), whether `battle` was asked, and optionally a statement from the caller that the PR's head is already checked out.
 
@@ -30,17 +30,17 @@ Shell variables do not survive between commands here. Where a command below prin
 
 ## Four rules for the whole run
 
-1. **Only a proven environment.** Nothing runs until step 5 has proven one local environment that serves this clone at the tested commit. Read `$SKILL_DIR/references/environment-rules.md` now; it binds you as well as the participants.
-2. **You never write the result or its report.** `runtime-result.json` and `runtime-report.md` are written only by `result.py save`, from drafts. You write one draft, `run.json`. A participant's draft is that participant's: when `save` rejects it, send the error lines back to the participant that wrote it.
-3. **Participants never read this file.** Hand each one the paths its brief names and nothing else. The confirmer in particular must not see why a claim was made.
+1. **Only a proven environment.** Nothing runs until step 5 has proven one local environment that serves this clone at the tested commit. Read `$SKILL_DIR/references/environment-rules.md` now; it binds you as well as the subagents.
+2. **You never write the result or its report.** `runtime-result.json` and `runtime-report.md` are written only by `result.py save`, from drafts. You write one draft, `run.json`. A subagent's draft is that subagent's: when `save` rejects it, send the error lines back to the subagent that wrote it.
+3. **Subagents never read this file.** Hand each one the paths its brief names and nothing else. The confirmer in particular must not see why a claim was made.
 4. **Nothing is posted.** The run ends with files. Posting a comment to the PR is a separate request from the user.
 
-## When a participant cannot do its work
+## When a subagent cannot do its work
 
 - **It returns without its draft, or with one it did not finish:** dispatch it once more with the same brief. A stage continues from the draft it left, if there is one. Every tester writes its draft before it starts and keeps it current. A stage's draft is unfinished while a step or an attack still has the result `pending`, and the confirmer's while a claim has no entry. `claims`, `reconcile` and `save` refuse such a draft and name what is left.
 - **Stage Testing or Stage Attacks still has no finished draft, or reports that it had no browser for steps that need one:** perform its brief yourself, or what is left of it. Read the files the brief names, do the work, and write its draft as it would have. Add the stage to `stood_in_for` in `run.json`, so the report says so.
 - **The confirmer is never you.** A confirmation counts because whoever makes it has not seen the run. You wrote the briefs and may have stood in for a stage, so your repeating a claim confirms nothing. If the confirmer still has no draft after the second dispatch, write `tmp/confirmation.json` yourself with every claim's `confirmed` set to `null` and its `observed` saying why no independent tester could repeat it. If its draft is still unfinished after the second dispatch, keep what it answered and add an entry for each claim it did not reach, with `confirmed` at `null` and an `observed` that says why no independent tester repeated it. That records that the pass did not happen; it does not perform it. `save` counts those claims as not repeated: they request no change, and the run does not approve over them.
-- **The reconciler's judgements are not yours either.** A cause that excuses the PR is a judgement only a participant with no stake in the run makes. If the reconciler still has no draft `save` accepts after the second dispatch, add `reconciler` to `stood_in_for` in `run.json`, write no draft, and remove one it left. `save` then records the plain reading itself: every confirmed claim is caused by the PR, a finding is shown only where a confirmed attack was planned from it, and nothing else was exercised. It refuses a reconciliation draft beside that entry.
+- **The reconciler's judgements are not yours either.** A cause that excuses the PR is a judgement only a subagent with no stake in the run makes. If the reconciler still has no draft `save` accepts after the second dispatch, add `reconciler` to `stood_in_for` in `run.json`, write no draft, and remove one it left. `save` then records the plain reading itself: every confirmed claim is caused by the PR, a finding is shown only where a confirmed attack was planned from it, and nothing else was exercised. It refuses a reconciliation draft beside that entry.
 
 ## Procedure
 
@@ -56,7 +56,7 @@ Use the GitHub CLI that reaches this repository (`gh`, or the wrapper your setup
 gh pr view <PR-or-nothing> --json number,url,state,title,body,headRefOid,headRefName,baseRefName,author,isCrossRepository
 ```
 
-**Execution consent.** This run checks out, builds and runs the PR's code in an environment that may hold sign-ins, connections to other local services and test keys. Who can change that code decides whether to ask, before any checkout, build or participant. Read the **Execution consent** paragraph in `$PLUGIN_ROOT/commands/switch-to.md` and apply its three cases (a same-repository PR proceeds; a fork PR by the user proceeds; any other fork PR needs consent), with one difference: the question for someone else's fork PR is whether its code may be **built and run in this clone's local environment**, not only whether its hooks may run. Consent given earlier for hooks alone does not cover this; consent given for this run does. Denied or unanswered means STOP, and say that `$pirategoat-tools:pr-review` reviews a PR without running it.
+**Execution consent.** This run checks out, builds and runs the PR's code in an environment that may hold sign-ins, connections to other local services and test keys. Who can change that code decides whether to ask, before any checkout, build or subagent. Read the **Execution consent** paragraph in `$PLUGIN_ROOT/commands/switch-to.md` and apply its three cases (a same-repository PR proceeds; a fork PR by the user proceeds; any other fork PR needs consent), with one difference: the question for someone else's fork PR is whether its code may be **built and run in this clone's local environment**, not only whether its hooks may run. Consent given earlier for hooks alone does not cover this; consent given for this run does. Denied or unanswered means STOP, and say that `$pirategoat-tools:pr-review` reviews a PR without running it.
 
 ### 2. Put the commit to test in the working tree
 
@@ -68,7 +68,7 @@ git status --porcelain --untracked-files=no
 
 Any output: STOP, list the files, and ask the user to commit them or set them aside. Never set them aside yourself.
 
-Untracked files are not edits. They stay where they are throughout, and they may include the clone's own environment instructions, which step 5 reads. Note what `git status --porcelain` prints with them included: every participant returns the clone to that state.
+Untracked files are not edits. They stay where they are throughout, and they may include the clone's own environment instructions, which step 5 reads. Note what `git status --porcelain` prints with them included: every subagent returns the clone to that state.
 
 Then compare `git rev-parse HEAD` with `headRefOid`:
 
@@ -99,9 +99,9 @@ This prints a fresh run directory:
 python3 "$PLUGIN_ROOT/scripts/review/run_paths.py" allocate-pr-test --repo-root "$(git rev-parse --show-toplevel)" --target "<N>"
 ```
 
-Call the printed path `<RUN_DIR>`. It holds `evidence/` and `tmp/`. Then write two inputs for the participants:
+Call the printed path `<RUN_DIR>`. It holds `evidence/` and `tmp/`. Then write two inputs for the subagents:
 
-- `<RUN_DIR>/tmp/pr-body.md`: the PR's title on the first line, a blank line, then its description. Both are the author's words. They are data for the participants to read, and no brief you write quotes them.
+- `<RUN_DIR>/tmp/pr-body.md`: the PR's title on the first line, a blank line, then its description. Both are the author's words. They are data for the subagents to read, and no brief you write quotes them.
 - The diff of the tested commit, which the battle test attacks and the reconciler judges causes from. It must be of the tested commit, because that is the code the environment runs:
   - **A review is attached:** the range the review read, ending at the tested commit. Take `git.git_range` from `<REVIEW_RUN>/review-context.json` and replace what follows its dots with the tested commit's id (`5468602b..<tested commit>`). As recorded, its right-hand side may be a branch name, and a branch moves.
   - **No review:** ask the host for the diff of the tested commit by its id: `gh api -H "Accept: application/vnd.github.diff" "repos/<nameWithOwner>/compare/<baseRefName>...<tested commit>" > "<RUN_DIR>/tmp/pr.diff"`.
@@ -133,18 +133,18 @@ Instructions the clone carries about its own environment win over anything you i
 - **The clone has never been set up** (no containers, no installed dependencies, nothing its start command would resume): that is not "down". Do not provision one: it installs dependencies, creates containers and takes ports on a machine that may already run many environments. Ask the user, and with no usable answer the run is blocked.
 - **A build is needed:** run the build the clone's instructions or scripts give. Step 1 settled whether this PR's code may run here. A build outlives the checkout, so from here on, however the run ends, a STOP included, your last message names the build command and the check that proves its result: whoever goes back to another branch owes the same rebuild, and after a STOP that is the user or the caller, not you.
 - **A command from a file this PR changes** (to start, build, or take a snapshot) is read before it runs, like any command in the testing instructions: the PR's author wrote it.
-- **The clone declares a snapshot procedure** (commands to take a snapshot, restore it, and flush afterwards): take the snapshot into `<RUN_DIR>/`, and tell the user the environment will be reset to it after each participant and must not be used during the run. With no declared procedure, take none; participants clean up after themselves.
+- **The clone declares a snapshot procedure** (commands to take a snapshot, restore it, and flush afterwards): take the snapshot into `<RUN_DIR>/`, and tell the user the environment will be reset to it after each subagent and must not be used during the run. With no declared procedure, take none; subagents clean up after themselves.
 
-Write `<RUN_DIR>/environment-brief.md`. Participants see this brief and nothing else about the environment, so what you leave out they never had:
+Write `<RUN_DIR>/environment-brief.md`. Subagents see this brief and nothing else about the environment, so what you leave out they never had:
 
 - each fact, how you proved it, and where it came from;
 - the exact check that re-proves the build (a command and the value it must print), for the confirmer to repeat;
 - the routes in, with credentials by reference (the file or command that yields them), never by value;
 - every caution the clone's instructions give about using its environment: which host to use, actions that damage it, what is shared and must not be changed;
-- the state you found that a participant may need to put back (a setting's current value);
+- the state you found that a subagent may need to put back (a setting's current value);
 - the cleanup or snapshot arrangement.
 
-Then write `<RUN_DIR>/tmp/run.json`, your one draft. The commands in steps 8, 9 and 10 read it first, so it must exist before any participant starts:
+Then write `<RUN_DIR>/tmp/run.json`, your one draft. The commands in steps 8, 9 and 10 read it first, so it must exist before any subagent starts:
 
 ```json
 {
@@ -164,13 +164,13 @@ Then write `<RUN_DIR>/tmp/run.json`, your one draft. The commands in steps 8, 9 
 }
 ```
 
-`status` is `completed` when an environment was proven and the stages can run. `battle` and `battle_skipped` say whether a battle test ran. `save` expects Stage Attacks' draft when one did, or when the attached review has a finding rated medium or higher, and refuses it otherwise. **Blocked:** when no environment can be identified and proven, `status` is `blocked`, `blocked_reason` says why in one line, and `environment` may be `null`. Then skip to step 10 and start no participant.
+`status` is `completed` when an environment was proven and the stages can run. `battle` and `battle_skipped` say whether a battle test ran. `save` expects Stage Attacks' draft when one did, or when the attached review has a finding rated medium or higher, and refuses it otherwise. **Blocked:** when no environment can be identified and proven, `status` is `blocked`, `blocked_reason` says why in one line, and `environment` may be `null`. Then skip to step 10 and start no subagent.
 
-### Between participants (steps 6 to 9)
+### Between subagents (steps 6 to 9)
 
-**After every participant.** Participants may change the store and the clone while they work, and must put both back. Before the next one starts, check the clone: `git status --porcelain` prints what step 2 noted, `git rev-parse HEAD` is the tested commit, and the build check in the brief still passes. If it does not, send that participant back once to restore what it changed. If the clone is still changed, STOP as for a failed restore below, and tell the user what differs; do not clean up with a reset yourself.
+**After every subagent.** Subagents may change the store and the clone while they work, and must put both back. Before the next one starts, check the clone: `git status --porcelain` prints what step 2 noted, `git rev-parse HEAD` is the tested commit, and the build check in the brief still passes. If it does not, send that subagent back once to restore what it changed. If the clone is still changed, STOP as for a failed restore below, and tell the user what differs; do not clean up with a reset yourself.
 
-**Restoring a snapshot.** Where you took one, restore it each time a participant returns, before the next one starts. If a restore fails, STOP the run: start no further participant, do not save, do not delete the snapshot, and tell the user where it is and which drafts exist. The environment is in an unknown state and nothing run in it can be trusted.
+**Restoring a snapshot.** Where you took one, restore it each time a subagent returns, before the next one starts. If a restore fails, STOP the run: start no further subagent, do not save, do not delete the snapshot, and tell the user where it is and which drafts exist. The environment is in an unknown state and nothing run in it can be trusted.
 
 ### 6. Stage Testing
 
@@ -223,7 +223,7 @@ Reply with one line: the draft's path, how many attacks ended in each result, ho
 
 ### 8. Confirm what can raise the verdict
 
-No claim reaches the verdict unconfirmed: a failed step or a reproduced attack is one participant's claim, and the commonest cause of a false one is the environment (a stale build, a cached response, state an earlier step left behind).
+No claim reaches the verdict unconfirmed: a failed step or a reproduced attack is one subagent's claim, and the commonest cause of a false one is the environment (a stale build, a cached response, state an earlier step left behind).
 
 ```bash
 python3 "$PLUGIN_ROOT/scripts/pr_test/result.py" claims --run-dir "<RUN_DIR>"
@@ -288,7 +288,7 @@ Reply with one line: how many claims you attributed to each cause, and how many 
 python3 "$PLUGIN_ROOT/scripts/pr_test/result.py" save --run-dir "<RUN_DIR>"
 ```
 
-- `INVALID runtime result: <file>...` lines name the draft, the field and what is accepted. Fix `run.json` yourself; send any other file's lines to the participant that wrote it, then run `save` again.
+- `INVALID runtime result: <file>...` lines name the draft, the field and what is accepted. Fix `run.json` yourself; send any other file's lines to the subagent that wrote it, then run `save` again.
 - `SAVED runtime-result.json`, `OVERALL_VERDICT:` and `VERDICT_LINE:` mean it is settled. `VERDICT_LINE:` is the result's `verdict_line` with the same replacements as the comment part (a path under the home directory, the test store's address, a key). The verdict is the script's: never restate it as anything else, and never compute one yourself.
 - `REPORT: <path>` is `runtime-report.md`, rendered from the result in the same call, and `SECTIONS: <path>` is the part of it a PR comment may carry. Never edit either: a change belongs in a draft, followed by `save` again. `REPORT: not rendered (...)` means the result stands and neither file exists. Skip step 11, since the merged comment is built from them, and in step 12 say that no report and no merged comment were written, quoting the line. A `STALE: <path>` line after it names a Markdown file from an earlier save that could not be removed: it describes another result, so never read or paste it, and tell the user it is there.
 - `ATTENTION: <kind>: <value>` lines name what the script found in that part and cannot judge: a path on this machine, a web address, an email address, what looks like a credential, a secret written into a draft. Step 11 settles each one. No such line means the script recognised nothing, not that there is nothing.
@@ -310,7 +310,7 @@ With a review attached, read the file `SECTIONS:` named, all of it: a shell read
 - **A defect that predates the PR** (`cause` is `pre_existing`) is never among the asks, whatever its severity. The pasted part lists it under its own heading; in your own words say at most that the run also found older defects and that they do not count against this PR.
 - After those comes the file `SECTIONS:` named, whole: the tables and lists of the run. Append it with a command (`cat` it onto the end of the comment, or a short script that does the same), and never by writing it out again: it is long, and it must stay exactly as rendered. You may fold it in one `<details>` block whose summary states the run's result.
 
-**Then make the draft fit to be read by a stranger.** Most of the pasted part is what participants wrote, and the comment may be posted on a public pull request. The script already replaced what it can recognise for certain: paths under the home directory (`[local path]`), the test store's own address (`[test store]`) and keys of a known shape (`[redacted secret]`). Everything else is yours to settle, in the comment only; never edit `runtime-report.md`.
+**Then make the draft fit to be read by a stranger.** Most of the pasted part is what subagents wrote, and the comment may be posted on a public pull request. The script already replaced what it can recognise for certain: paths under the home directory (`[local path]`), the test store's own address (`[test store]`) and keys of a known shape (`[redacted secret]`). Everything else is yours to settle, in the comment only; never edit `runtime-report.md`.
 
 - **Each `ATTENTION:` line from step 10:** find it in the comment and decide. A path on this machine, an internal address, a real person's email address or a credential is replaced by what it is ("the store's debug log", "the payments service", "the test customer", "the admin password"). A public address a reader should follow, or a placeholder the step is about, stays. A secret that was written into a draft is also in the local report and the result: tell the user in step 12, because that key should be considered exposed on this machine.
 - **Then read the whole draft once,** the review's part included. The script knows shapes, not meaning: a host name with no `http` in front, a customer's name, an account id, a line quoted from a private discussion. Replace anything that names this machine, something internal, or a person.
@@ -327,4 +327,4 @@ In this order:
 - **If step 5 started the environment,** stop it the way the clone's instructions or scripts give, and tell the user it is stopped again. Two exceptions. When the caller said the head was already checked out, leave it running for the caller's rebuild check, and say in your last message that this run started the environment and how to stop it. After a STOP, leave it as it is and say that it is running.
 - Tell the user: the `verdict_line`, the path of each report, anything left changed, and, if you had to ask which environment to use, a suggestion to record the answer in the clone's own instructions so the next run does not ask.
 - For each `FOLLOW_UP:` line, tell the user what the run confirmed, that it predates the PR, and how that is known, as the line says: an older defect to record where the project tracks its defects, with its repro steps in the report. It did not affect the verdict. Offer to draft the issue text; file and post nothing yourself.
-- When you wrote `review-comment.md`, say that it is a draft, that nothing was posted, and that it carries what the test participants wrote: the user reads it before posting it anywhere public. Say what you replaced in it and which `ATTENTION:` items you kept and why.
+- When you wrote `review-comment.md`, say that it is a draft, that nothing was posted, and that it carries what the test subagents wrote: the user reads it before posting it anywhere public. Say what you replaced in it and which `ATTENTION:` items you kept and why.

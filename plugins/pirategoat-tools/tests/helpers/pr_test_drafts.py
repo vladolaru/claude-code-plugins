@@ -1,4 +1,4 @@
-"""Draft builders for `/pr-test` tests: what each participant would write.
+"""Draft builders for `/pr-test` tests: what each subagent would write.
 
 `review_run()` builds the three files of an attached review that `save`
 reads, and `reconciliation()` the reconciler's draft.

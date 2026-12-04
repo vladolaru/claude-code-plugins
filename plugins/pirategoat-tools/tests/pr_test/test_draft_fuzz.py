@@ -1,6 +1,6 @@
 """No draft, however malformed, may crash `save`.
 
-A participant that gets a field's type wrong must be told which field and
+A subagent that gets a field's type wrong must be told which field and
 what is accepted. A traceback tells it nothing, and it has ended long runs:
 a list where an id belongs raised on a dictionary lookup, a number where a
 list belongs raised while iterating, a left-out field raised where the

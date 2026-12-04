@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Validate, settle and publish one runtime-verification result.
 
-The one write path of ``runtime-result.json``. No participant of a
+The one write path of ``runtime-result.json``. No subagent of a
 ``/pr-test`` run writes the result: each leaves a draft under the run's
 ``tmp/``, and ``save`` validates the drafts, joins them, counts what
 happened and computes the overall verdict.
@@ -446,7 +446,7 @@ def verdict_line(status, blocked_reason, review_verdict, summary, overall, *,
 
 # ---------------------------------------------------------------------------
 # Draft validation. Every problem names the file, the field and what is
-# accepted, so the participant that wrote the draft can fix it in one try.
+# accepted, so the subagent that wrote the draft can fix it in one try.
 # ---------------------------------------------------------------------------
 
 def _text(value, where, problems):
@@ -468,7 +468,7 @@ def _refuse_pending(pending, where, final, problems):
         problems.append(
             f"{where}: {', '.join(pending)} still "
             f"{'has' if len(pending) == 1 else 'have'} the result `{PENDING}`, "
-            "so this draft was not finished. Dispatch its participant once "
+            "so this draft was not finished. Dispatch its subagent once "
             "more with the same brief; it continues from this file. If it has "
             "already been dispatched twice, perform what is left yourself and "
             f"add the stage to {DRAFT_FILES['run']}.stood_in_for, or give each "
@@ -1239,7 +1239,7 @@ def _validate_reconciliation(
 # ---------------------------------------------------------------------------
 
 def _optional_draft(run_dir, key, problems):
-    """A draft that exists only when its participant had work, or None."""
+    """A draft that exists only when its subagent had work, or None."""
     path = Path(run_dir) / SCRATCH_SUBDIR / DRAFT_FILES[key]
     if not path.exists():
         return None
@@ -1561,7 +1561,7 @@ def reconcile_brief(facts):
     """What the reconciler must judge, and the facts it judges from.
 
     Ids and facts only, each on one line. How to judge is in the skill's
-    reference file; what was written by a PR author or a participant is data
+    reference file; what was written by a PR author or a subagent is data
     here and can start no section of its own.
     """
     stage_testing, claims = facts["stage_testing"], facts["claims"]
@@ -1651,7 +1651,7 @@ def _report_problems(problems, run_dir):
         print(f"INVALID runtime result: {problem}", file=sys.stderr)
     print(
         f"Nothing was written. The drafts are under "
-        f"{Path(run_dir) / SCRATCH_SUBDIR}; have the participant that wrote "
+        f"{Path(run_dir) / SCRATCH_SUBDIR}; have the subagent that wrote "
         "the named file fix it, then run this command again.",
         file=sys.stderr,
     )
@@ -1699,7 +1699,7 @@ def run_save(args):
     print(f"REPORT: {report_path}")
     # What the comment part still holds that only a person can judge. No
     # line here means the script recognised nothing, not that there is
-    # nothing: the part is what participants wrote.
+    # nothing: the part is what subagents wrote.
     to_check = report.to_check(result)
     for kind, value in to_check[:MAX_ATTENTION_LINES]:
         print(f"ATTENTION: {kind}: {value}")
@@ -1748,7 +1748,7 @@ def run_claims(args):
 
 def _build_parser():
     parser = argparse.ArgumentParser(
-        description="Settle a /pr-test run from the participants' drafts."
+        description="Settle a /pr-test run from the subagents' drafts."
     )
     subparsers = parser.add_subparsers(dest="action", required=True)
     for name, handler, help_text in (

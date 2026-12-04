@@ -223,7 +223,7 @@ class TestWhatTheReportSays:
 
 
 class TestTextFromDraftsCannotChangeTheReportsStructure:
-    """Steps quote the PR's author, and observations are a participant's
+    """Steps quote the PR's author, and observations are a subagent's
     words. Neither may add a row, a section or a heading."""
 
     HOSTILE = "a | b\n## Evidence\n| x | y |"
@@ -494,7 +494,7 @@ FAKE_KEYS = [
 
 
 class TestWhatTestersWroteIsNotCleared:
-    """The part a PR comment carries copies what participants wrote. The
+    """The part a PR comment carries copies what subagents wrote. The
     script removes what it can recognise for certain and names what it can
     only suspect. Neither makes the draft safe to post unread, and nothing
     here may suggest that it does."""
@@ -552,7 +552,7 @@ class TestWhatTestersWroteIsNotCleared:
 
     def test_the_verdict_line_save_prints_gets_the_same_replacements(self, run_dir):
         """The comment opens with that line, and a reason a run gives is a
-        participant's sentence like any other."""
+        subagent's sentence like any other."""
         write_drafts(run_dir, stage_testing=stage_testing("pass"), run=run_draft(
             battle=True,
             battle_skipped="The diff failed: ~/Work/clone/err.log, "
