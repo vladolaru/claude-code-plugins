@@ -13,32 +13,19 @@ from pathlib import Path
 
 import pytest
 
+from analysis import review_metrics as _mod
+from analysis.review_metrics import cli, contracts, load, measure, render, sanitize
+from helpers.pipeline_process import init_bare_repo
+from review import run_paths, telemetry_share
 
 TESTS_DIR = Path(__file__).resolve().parent.parent
 PLUGIN_ROOT = TESTS_DIR.parent
-SCRIPT_PATH = PLUGIN_ROOT / "scripts" / "analysis" / "review_run_metrics.py"
 TELEMETRY_SCRIPT_PATH = PLUGIN_ROOT / "scripts" / "review" / "telemetry.py"
 DISPATCH_STATUS_SCRIPT_PATH = (
     PLUGIN_ROOT / "scripts" / "review" / "dispatch_status.py"
 )
 MANIFEST_SECTIONS_SCRIPT_PATH = (
     PLUGIN_ROOT / "scripts" / "review" / "manifest_sections.py"
-)
-
-sys.path.insert(0, str(PLUGIN_ROOT / "scripts" / "analysis"))
-sys.path.insert(0, str(PLUGIN_ROOT / "scripts"))
-sys.path.insert(0, str(TESTS_DIR))
-
-import review_metrics as _mod  # noqa: E402
-from review import run_paths, telemetry_share  # noqa: E402
-from helpers.pipeline_process import init_bare_repo  # noqa: E402
-from review_metrics import (  # noqa: E402
-    cli,
-    contracts,
-    load,
-    measure,
-    render,
-    sanitize,
 )
 
 load_runs = _mod.load_runs

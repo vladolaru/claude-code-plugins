@@ -1,13 +1,6 @@
 """Tests for review command files — shared structural tests + review commands."""
 
-import sys
-from pathlib import Path
-
 import pytest
-
-TESTS_DIR = Path(__file__).resolve().parent.parent  # commands/ -> tests/
-
-sys.path.insert(0, str(TESTS_DIR))
 
 from helpers.command_helpers import (
     read_command,

@@ -18,20 +18,13 @@ from tempfile import TemporaryDirectory
 
 import pytest
 
-TESTS_DIR = Path(__file__).resolve().parent.parent  # grading/ -> tests/
-PLUGIN_ROOT = TESTS_DIR.parent
-EVAL_SCRIPT = TESTS_DIR / "grading" / "eval_agent_compliance.py"
-
-sys.path.insert(0, str(PLUGIN_ROOT / "scripts"))
+from helpers.graders import GradeResult, grade_review_markdown
+from helpers.review_fixtures import canonical_assignment
 from review.agent.output import ReviewOutputBuilder, finalize_review
 from review.reviewer_lifecycle import reviewer_markdown_path, review_paths
 
-# Same precedent as grading/test_graders.py: add tests/ to sys.path so the
-# `helpers` package resolves, then import graders directly from their real
-# source rather than through the eval module's re-export.
-sys.path.insert(0, str(TESTS_DIR))
-from helpers.graders import GradeResult, grade_review_markdown
-from helpers.review_fixtures import canonical_assignment
+TESTS_DIR = Path(__file__).resolve().parent.parent  # grading/ -> tests/
+EVAL_SCRIPT = TESTS_DIR / "grading" / "eval_agent_compliance.py"
 
 # The runner is mostly exercised as a subprocess (see _run_eval), but
 # run_grade_only is also called directly to inspect its GradeResults.
@@ -40,7 +33,9 @@ _eval_spec = importlib.util.spec_from_file_location(
     "_eval_agent_compliance_under_test", str(EVAL_SCRIPT),
 )
 _eval_mod = importlib.util.module_from_spec(_eval_spec)
-_eval_spec.loader.exec_module(_eval_mod)
+with pytest.MonkeyPatch.context() as mp:
+    mp.setattr(sys, "path", sys.path.copy())
+    _eval_spec.loader.exec_module(_eval_mod)
 run_grade_only = _eval_mod.run_grade_only
 
 

@@ -2,17 +2,12 @@
 
 import json
 import subprocess
-import sys
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
 import pytest
 
-TESTS_DIR = Path(__file__).resolve().parent.parent  # iterative_review/ -> tests/
-PLUGIN_ROOT = TESTS_DIR.parent
-SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
-sys.path.insert(0, str(SCRIPTS_DIR))
-
+from iterative_review.backends import codex
 from iterative_review.backends.codex import (
     invoke_review,
     parse_output,
@@ -53,18 +48,34 @@ SAMPLE_JSON_OUTPUT = json.dumps({
 })
 
 
+@pytest.fixture
+def repo_root(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    subprocess.run(["git", "init", "-q", str(root)], check=True)
+    monkeypatch.chdir(root)
+    # Register restoration even if this case is the first to populate the cache.
+    monkeypatch.setattr(codex._get_repo_root, "_cache", None, raising=False)
+    monkeypatch.delattr(codex._get_repo_root, "_cache")
+    return root
+
+
 class TestParseOutput:
-    def test_parses_structured_json(self):
-        findings, degraded = parse_output(SAMPLE_JSON_OUTPUT, round_num=1)
+    def test_parses_structured_json(self, repo_root):
+        output = json.loads(SAMPLE_JSON_OUTPUT)
+        location = output["findings"][0]["code_location"]
+        location["absolute_file_path"] = str(repo_root / "src/handler.py")
+        findings, degraded = parse_output(json.dumps(output), round_num=1)
         assert len(findings) == 2
         assert findings[0]["id"] == "r1_f1"
         assert findings[0]["severity"] == "P1"
         assert findings[0]["title"] == "Missing null check"
-        assert findings[0]["location"] == "/src/handler.py:42-45"
+        assert findings[0]["location"] == "src/handler.py:42-45"
         assert findings[1]["id"] == "r1_f2"
         assert findings[1]["severity"] == "P3"
+        assert findings[1]["location"] == "/src/utils.py:10"
         assert degraded is False
 
+    @pytest.mark.usefixtures("repo_root")
     def test_assigns_round_prefix_to_ids(self):
         findings, _ = parse_output(SAMPLE_JSON_OUTPUT, round_num=3)
         assert findings[0]["id"] == "r3_f1"

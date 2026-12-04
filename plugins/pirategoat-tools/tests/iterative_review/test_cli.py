@@ -8,21 +8,15 @@ from unittest.mock import patch
 
 import pytest
 
-TESTS_DIR_PARENT = Path(__file__).resolve().parent.parent  # tests/ dir
-PLUGIN_ROOT_FOR_IMPORTS = TESTS_DIR_PARENT.parent
-SCRIPTS_DIR_FOR_IMPORTS = PLUGIN_ROOT_FOR_IMPORTS / "scripts"
-if str(SCRIPTS_DIR_FOR_IMPORTS) not in sys.path:
-    sys.path.insert(0, str(SCRIPTS_DIR_FOR_IMPORTS))
+import iterative_review.__main__ as main_mod
+from iterative_review.__main__ import _preflight_backend
+from iterative_review.backends.codex import get_schema_path
 from iterative_review.loop import MAX_ROUNDS_HARD_LIMIT
 from iterative_review.paths import iterative_artifact_path, round_artifact_path
 
 TESTS_DIR = Path(__file__).resolve().parent.parent  # iterative_review/ -> tests/
 PLUGIN_ROOT = TESTS_DIR.parent
 SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
-MODULE_DIR = SCRIPTS_DIR / "iterative_review"
-
-sys.path.insert(0, str(SCRIPTS_DIR))
-import iterative_review.__main__ as main_mod
 
 
 def _artifact(output_dir, key):
@@ -476,8 +470,6 @@ class TestSchemaFile:
         assert data.get("additionalProperties") is False
 
     def test_get_schema_path_returns_existing_file(self):
-        sys.path.insert(0, str(SCRIPTS_DIR))
-        from iterative_review.backends.codex import get_schema_path
         path = get_schema_path()
         assert Path(path).exists(), f"get_schema_path() returned {path} but file doesn't exist"
 
@@ -485,10 +477,6 @@ class TestSchemaFile:
 # ---------------------------------------------------------------------------
 # Pre-flight check — backend selection, availability and auth
 # ---------------------------------------------------------------------------
-
-sys.path.insert(0, str(SCRIPTS_DIR))
-from iterative_review.__main__ import _preflight_backend
-
 
 class TestPreflightBackend:
     """_preflight_backend selects best backend and verifies availability."""

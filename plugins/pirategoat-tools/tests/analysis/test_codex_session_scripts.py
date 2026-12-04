@@ -29,7 +29,11 @@ STALE_OFFSET = 3600  # comfortably outside the active-rollout window
 def _load(path, name):
     spec = importlib.util.spec_from_file_location(name, str(path))
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    # Each script registers its own rollout dataclasses under this short name.
+    # Restore the prior entry once the script holds its own module reference.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setitem(sys.modules, "codex_rollout", sys.modules.get("codex_rollout"))
+        spec.loader.exec_module(mod)
     return mod
 
 

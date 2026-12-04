@@ -6,17 +6,8 @@ Validates graders work correctly on synthetic inputs.
 
 import json
 import os
-import sys
 import tempfile
 from pathlib import Path
-
-TESTS_DIR = Path(__file__).resolve().parent.parent  # grading/ -> tests/
-PLUGIN_ROOT = TESTS_DIR.parent
-_scripts_dir = str(PLUGIN_ROOT / "scripts")
-
-# Add tests/ and scripts/ to path before importing local modules
-sys.path.insert(0, str(TESTS_DIR))
-sys.path.insert(0, _scripts_dir)
 
 import pytest
 

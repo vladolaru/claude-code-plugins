@@ -1,12 +1,13 @@
 """
 Tests for analysis/session_metrics.py — identify_agent_type() and related functions.
 
-Deterministic, no model calls.  Uses importlib because the module name has hyphens.
+Deterministic, no model calls.
 """
 
 import importlib.util
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -23,7 +24,9 @@ _spec = importlib.util.spec_from_file_location(
     "extract_session_metrics", str(SCRIPT_PATH)
 )
 _mod = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_mod)
+with pytest.MonkeyPatch.context() as mp:
+    mp.setattr(sys, "path", sys.path.copy())
+    _spec.loader.exec_module(_mod)
 
 identify_agent_type = _mod.identify_agent_type
 AGENT_INFERENCE_PATTERNS = _mod.AGENT_INFERENCE_PATTERNS

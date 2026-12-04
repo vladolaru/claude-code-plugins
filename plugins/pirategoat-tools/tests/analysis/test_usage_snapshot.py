@@ -15,10 +15,12 @@ import importlib.util
 import json
 import subprocess
 import sys
-import pytest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
+from review import run_paths
 
 TESTS_DIR = Path(__file__).resolve().parent.parent
 PLUGIN_ROOT = TESTS_DIR.parent
@@ -26,9 +28,9 @@ SCRIPT_PATH = PLUGIN_ROOT / "scripts" / "analysis" / "usage_snapshot.py"
 
 _spec = importlib.util.spec_from_file_location("usage_snapshot", SCRIPT_PATH)
 _mod = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_mod)
-
-from review import run_paths
+with pytest.MonkeyPatch.context() as mp:
+    mp.setattr(sys, "path", sys.path.copy())
+    _spec.loader.exec_module(_mod)
 
 main = _mod.main
 SNAPSHOT_FILENAME = _mod.SNAPSHOT_FILENAME

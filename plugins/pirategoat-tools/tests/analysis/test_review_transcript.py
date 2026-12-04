@@ -6,6 +6,7 @@ import ast
 import importlib.util
 import inspect
 import json
+import sys
 import textwrap
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -20,7 +21,9 @@ BOOTSTRAP_PATH = PLUGIN_ROOT / "scripts" / "review" / "agent" / "bootstrap.py"
 
 _spec = importlib.util.spec_from_file_location("review_transcript", SCRIPT_PATH)
 _mod = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_mod)
+with pytest.MonkeyPatch.context() as mp:
+    mp.setattr(sys, "path", sys.path.copy())
+    _spec.loader.exec_module(_mod)
 
 iter_jsonl = _mod.iter_jsonl
 find_session_file = _mod.find_session_file

@@ -6,26 +6,14 @@ Codex stores each conversation thread as a JSONL rollout under
 than real rollouts so the schema expectations are explicit and readable.
 """
 
-import importlib.util
 import json
 import os
-import sys
 import time
 from datetime import date, timedelta
-from pathlib import Path
 
 import pytest
 
-TESTS_DIR = Path(__file__).resolve().parent.parent  # analysis/ -> tests/
-PLUGIN_ROOT = TESTS_DIR.parent
-SCRIPT_PATH = PLUGIN_ROOT / "scripts" / "analysis" / "codex_rollout.py"
-
-_spec = importlib.util.spec_from_file_location("codex_rollout", str(SCRIPT_PATH))
-codex_rollout = importlib.util.module_from_spec(_spec)
-# Register before exec: @dataclass resolves its module via sys.modules during
-# class creation, and raises AttributeError on None if the entry is missing.
-sys.modules["codex_rollout"] = codex_rollout
-_spec.loader.exec_module(codex_rollout)
+from analysis import codex_rollout
 
 
 def _meta_line(timestamp="2026-08-18T16:00:00.000Z", **overrides):

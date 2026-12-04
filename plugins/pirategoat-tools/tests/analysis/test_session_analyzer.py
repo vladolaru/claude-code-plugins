@@ -16,19 +16,17 @@ from pathlib import Path
 
 import pytest
 
-# Import the module under test (hyphenated filename requires importlib)
+from helpers.review_fixtures import canonical_review_document
+
 TESTS_DIR = Path(__file__).resolve().parent.parent  # analysis/ -> tests/
 PLUGIN_ROOT = TESTS_DIR.parent
 SCRIPT_PATH = PLUGIN_ROOT / "scripts" / "analysis" / "session_analyzer.py"
-SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
-
-sys.path.insert(0, str(SCRIPTS_DIR))
-sys.path.insert(0, str(TESTS_DIR))
-from helpers.review_fixtures import canonical_review_document
 
 _spec = importlib.util.spec_from_file_location("analyze_reviewer_sessions", str(SCRIPT_PATH))
 _mod = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_mod)
+with pytest.MonkeyPatch.context() as mp:
+    mp.setattr(sys, "path", sys.path.copy())
+    _spec.loader.exec_module(_mod)
 
 _bootstrap_spec = importlib.util.spec_from_file_location(
     "review_bootstrap_for_session_test",

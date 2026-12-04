@@ -1,14 +1,9 @@
 """Canonical layout coverage for iterative review run artifacts."""
 
 import json
-import sys
 from pathlib import Path
 
 import pytest
-
-TESTS_DIR = Path(__file__).resolve().parent.parent
-SCRIPTS_DIR = TESTS_DIR.parent / "scripts"
-sys.path.insert(0, str(SCRIPTS_DIR))
 
 from iterative_review import paths
 from iterative_review.__main__ import _write_loop_result

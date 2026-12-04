@@ -16,15 +16,16 @@ from pathlib import Path
 
 import pytest
 
+from helpers.graders import DEFAULT_LINE_TOLERANCE, SEVERITY_RANK, VALID_VERDICTS
+
 TESTS_DIR = Path(__file__).resolve().parent.parent  # grading/ -> tests/
 EVAL_SCRIPT = TESTS_DIR / "grading" / "eval_agent_compliance.py"
 
-sys.path.insert(0, str(TESTS_DIR))
-from helpers.graders import DEFAULT_LINE_TOLERANCE, SEVERITY_RANK, VALID_VERDICTS
-
 _spec = importlib.util.spec_from_file_location("_eval_for_keys", str(EVAL_SCRIPT))
 _mod = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_mod)
+with pytest.MonkeyPatch.context() as mp:
+    mp.setattr(sys, "path", sys.path.copy())
+    _spec.loader.exec_module(_mod)
 SCENARIOS = _mod.SCENARIOS
 ALL_AGENTS = _mod.ALL_AGENTS
 
