@@ -1,6 +1,5 @@
 """Tests for iterative_review.loop — state, convergence, max rounds."""
 
-import json
 import sys
 from pathlib import Path
 

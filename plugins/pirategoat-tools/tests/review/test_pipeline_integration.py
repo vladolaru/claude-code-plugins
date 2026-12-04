@@ -20,7 +20,6 @@ sys.path.insert(0, str(_SCRIPTS_DIR))
 from review import (
     agents_status,
     critic_adjustments,
-    dependency_refresh,
     reviewer_lifecycle,
     run_paths,
 )

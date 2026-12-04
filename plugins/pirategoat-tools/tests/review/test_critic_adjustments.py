@@ -21,7 +21,6 @@ sys.path.insert(0, str(TESTS_DIR))
 
 from helpers.critic_seeds import (
     _adjudicate,
-    _artifact,
     _finding,
     _ledger,
     _publish_and_adjudicate,
@@ -31,6 +30,7 @@ from helpers.critic_seeds import (
     _write_findings,
 )
 from helpers import ts_schema
+from helpers.review_fixtures import artifact_file as _artifact
 from helpers.review_fixtures import (
     apply_schema,
     canonical_findings_ledger,
@@ -1160,7 +1160,6 @@ class TestAssessmentInvalidation:
             "action": "demote", "target": {"kind": "finding", "id": "f1"},
             "fields": {"severity": "low"}, "rationale": "first round",
         }], verified=(0,))
-        findings_path = tmp_path / "review-findings.json"
         data = _ledger(tmp_path)
         first_batch = _applied_ids(data)
         # Simulate a re-reconciliation writing fresh prose.

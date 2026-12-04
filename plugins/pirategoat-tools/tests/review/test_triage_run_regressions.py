@@ -25,8 +25,8 @@ import pytest
 TESTS_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(TESTS_DIR))
 
+from helpers.review_run_fixture import FIXTURE_NAMES
 from helpers.triage_run_fixture import (
-    FIXTURE_NAMES,
     FIXTURE_SCHEMA,
     load,
     replay,

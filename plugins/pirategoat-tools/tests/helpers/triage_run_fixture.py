@@ -42,7 +42,7 @@ from review.triage_sources import (  # noqa: E402
     strip_commit_trailers,
 )
 
-from helpers.review_run_fixture import FIXTURE_NAMES, _SESSION_URL_RE  # noqa: E402
+from helpers.review_run_fixture import _SESSION_URL_RE  # noqa: E402
 
 FIXTURE_SCHEMA = 1
 

@@ -25,7 +25,6 @@ from review.critic_adjustments import (
 )
 from review.verdict_rules import derive_review_state
 
-from helpers.review_fixtures import artifact_file as _artifact
 from helpers.review_fixtures import canonical_findings_ledger
 
 

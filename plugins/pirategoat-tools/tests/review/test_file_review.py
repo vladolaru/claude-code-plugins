@@ -7,7 +7,6 @@ reads the same artifacts over a different population.
 """
 
 import json
-import os
 import sys
 from pathlib import Path
 

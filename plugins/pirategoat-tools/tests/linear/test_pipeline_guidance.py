@@ -10,7 +10,6 @@ checks on plain wording (not a contract) are not pinned here.
 
 import importlib.util
 import json
-import os
 from pathlib import Path
 
 import pytest

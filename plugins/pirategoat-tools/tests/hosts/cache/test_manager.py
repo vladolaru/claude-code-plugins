@@ -213,7 +213,6 @@ def test_update_host_pulls_when_present(tmp_path, monkeypatch):
 
 def test_verify_hosts_flags_stale(tmp_path, monkeypatch):
     """When last-updated marker is older than 30 days, flag stale."""
-    import time
     monkeypatch.setenv("HOME", str(tmp_path))
     d = tmp_path / ".cache" / "pirategoat" / "ecosystem" / "wordpress" / "latest"
     d.mkdir(parents=True)

@@ -14,7 +14,6 @@ import pytest
 # repeating it.
 
 from helpers.critic_seeds import (
-    _artifact,
     _finding,
     _ledger,
     _publish_and_adjudicate,
@@ -22,6 +21,7 @@ from helpers.critic_seeds import (
     _publish_verdict,
     _write_findings,
 )
+from helpers.review_fixtures import artifact_file as _artifact
 from helpers.review_fixtures import failing_findings_renderer
 from review.critic_adjustments import APPLIED_IDS_KEY
 from review import orchestration as orchestration_mod
