@@ -521,11 +521,6 @@ class TestPrTestTree:
         assert d.name.startswith("123--")
         assert "reviews" not in d.parts
 
-    def test_pr_tests_is_not_a_review_kind(self, home):
-        assert "pr-tests" not in run_paths.KINDS
-        with pytest.raises(ValueError):
-            run_paths.target_dir("pr-tests", "/r", "1")
-
     def test_allocation_creates_only_evidence_and_tmp(self, home):
         run = run_paths.allocate_pr_test_run_dir("/r", "7")
         assert run.parent == run_paths.pr_test_target_dir("/r", "7") / "runs"

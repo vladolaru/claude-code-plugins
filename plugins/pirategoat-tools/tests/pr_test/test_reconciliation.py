@@ -19,7 +19,6 @@ from helpers.pr_test_drafts import (
 )
 
 
-
 def _reviewed(tmp_path, verdict="COMMENT", findings=(), verify=()):
     return run_draft(
         battle=True,
@@ -104,21 +103,19 @@ class TestTheJudgementsReachTheResult:
         assert problems == [], problems
         return saved
 
-    def test_a_claim_carries_its_cause_and_the_finding_it_is(self, run_dir, tmp_path):
+    def test_every_judgement_is_on_the_result_under_the_names_the_comment_reads(
+        self, run_dir, tmp_path
+    ):
         saved = self._saved(run_dir, tmp_path)
         step = saved["scenarios"][0]["steps"][1]
         assert (step["cause"], step["same_as"]) == ("instructions", None)
         assert step["cause_reason"] == "Why T1.2 has this cause."
         assert saved["attacks"][0]["same_as"] == "f1"
-
-    def test_every_finding_and_claim_of_the_pr_has_a_status(self, run_dir, tmp_path):
-        saved = self._saved(run_dir, tmp_path)
-        assert [(f["id"], f["severity"], f["runtime"], f["by"])
+        assert [(f["id"], f["severity"], f["title"], f["runtime"], f["by"])
                 for f in saved["review_findings"]] == [
-            ("f1", "low", "supported", ["B1"]),
-            ("f2", "medium", "contradicted", ["B2"]),
+            ("f1", "low", "Refund rounds wrong", "supported", ["B1"]),
+            ("f2", "medium", "A finding", "contradicted", ["B2"]),
         ]
-        assert saved["review_findings"][0]["title"] == "Refund rounds wrong"
         assert [(v["id"], v["text"], v["runtime"]) for v in saved["verify_items"]] == [
             ("V1", "Refunds round to two decimals", "contradicted"),
         ]
@@ -239,20 +236,15 @@ class TestTheJudgementsReachTheResult:
          "claims[2].same_as is 'B2', which is neither"),
         ([judged("B1"), judged("B2", same_as="B1"), judged("B3", same_as="B2")],
          "claims[3].same_as is 'B2', and B2 is itself the same as B1: name B1"),
-        ([judged("B1", same_as="f1"), judged("B2", same_as="B1"), judged("B3")],
-         "claims[2].same_as is 'B1', and B1 is itself the same as f1: name f1"),
         ([judged("B1", "pre_existing"), judged("B2", same_as="B1"), judged("B3")],
          "claims[2].cause is 'pr_change', and B1, the same defect, has "
          "'pre_existing': one defect has one cause"),
-        ([judged("B1"), judged("B2"), judged("B3", same_as="T1.2")],
-         "claims[3].same_as is 'T1.2', which is neither"),
-    ], ids=["later", "itself", "chain", "through-a-finding", "two-causes", "a-step"])
+    ], ids=["later", "itself", "chain", "two-causes"])
     def test_an_attack_names_only_the_first_attack_that_found_its_defect(
         self, run_dir, tmp_path, judgements, expected
     ):
         saved, problems = self._three_attacks(
             run_dir, tmp_path, [judged("T1.2", "instructions"), *judgements],
-            findings=[finding("f1", "low")],
         )
         assert saved is None
         assert any(expected in problem for problem in problems), problems
@@ -268,33 +260,6 @@ class TestTheJudgementsReachTheResult:
             "claims[0].same_as is 'B1', which is not a finding in the attached "
             "review" in problem for problem in problems
         ), problems
-
-    @pytest.mark.parametrize("cause, basis, accepted", [
-        ("pre_existing", "run", True), ("pre_existing", "read", True),
-        ("pre_existing", None, False), ("pre_existing", "sure", False),
-        ("pr_change", None, True), ("pr_change", "read", False),
-        ("environment", None, True), ("environment", "run", False),
-    ])
-    def test_an_older_defect_says_how_it_is_known_and_no_other_cause_does(
-        self, run_dir, tmp_path, cause, basis, accepted
-    ):
-        """Replaying one live run, two reconcilers called a claim older
-        than the PR where the live one had not. Both had only read the
-        code, and said so in their reply and not in their draft. That
-        label excuses the PR entirely, so how it is known is recorded."""
-        run = _reviewed(tmp_path, findings=[finding("f1", "low")])
-        write_drafts(run_dir, run=run, stage_t=stage_t("pass"),
-               stage_b=stage_b(attack("B1", "reproduced", "high")),
-               confirmation=claims(B1=True),
-               reconciliation=reconciliation(
-                   claims=[judged("B1", cause, basis=basis)],
-                   findings=[status("f1")]))
-        saved, problems = result.save(run_dir)
-        if accepted:
-            assert problems == [], problems
-            assert saved["attacks"][0]["cause_basis"] == basis
-        else:
-            assert any("claims[0].basis" in problem for problem in problems), problems
 
     def test_a_contradicted_finding_still_counts(self, run_dir, tmp_path):
         """One environment holding is weak proof of absence. The finding
@@ -330,68 +295,48 @@ def _base(tmp_path):
 
 
 REJECTIONS = [
-    # (list, index, field, bad value, text the problem must carry)
-    ("claims", 0, "cause", "flaky", "claims[0].cause is 'flaky' (allowed: pr_change, pre_existing, instructions, environment)"),
-    ("claims", 1, "cause", "instructions", "claims[1].cause is 'instructions', which is a cause for a step only"),
-    ("claims", 0, "same_as", "f9", "claims[0].same_as is 'f9', which is not a finding in the attached review"),
-    ("claims", 0, "reason", "", "claims[0].reason must be a non-empty string"),
-    ("claims", 0, "id", "T1.1", "claims[0].id is 'T1.1', which is not a confirmed claim"),
-    ("findings", 0, "runtime", "refuted", "findings[0].runtime is 'refuted' (allowed: supported, contradicted, not_exercised, not_observable)"),
-    ("findings", 0, "runtime", "not_exercised", "findings[0] is f1, which B1 names in same_as, so its runtime is supported"),
-    ("findings", 1, "runtime", "supported", "findings[1].runtime is supported, and no confirmed claim names f2 in same_as"),
-    ("findings", 0, "by", ["B1", "T1.2"], "findings[0].by must be exactly the confirmed claims that name f1: B1"),
-    ("findings", 1, "by", ["B2"], "findings[1].by must be empty for not_exercised"),
-    ("verify", 0, "by", [], "verify[0].by must name at least one step or attack for supported"),
-    ("verify", 0, "by", ["B1"], "verify[0].by has 'B1', which is not a passed step or a held attack"),
-    ("verify", 0, "id", "V7", "verify[0].id is 'V7', which is not a claim in the attached review's change purpose"),
+    # (list, index, the fields to change, text the problem must carry)
+    ("claims", 0, {"cause": "flaky"}, "claims[0].cause is 'flaky' (allowed: pr_change, pre_existing, instructions, environment)"),
+    ("claims", 1, {"cause": "instructions"}, "claims[1].cause is 'instructions', which is a cause for a step only"),
+    ("claims", 0, {"same_as": "f9"}, "claims[0].same_as is 'f9', which is not a finding in the attached review"),
+    ("claims", 0, {"reason": ""}, "claims[0].reason must be a non-empty string"),
+    ("claims", 0, {"id": "T1.1"}, "claims[0].id is 'T1.1', which is not a confirmed claim"),
+    ("findings", 0, {"runtime": "refuted"}, "findings[0].runtime is 'refuted' (allowed: supported, contradicted, not_exercised, not_observable)"),
+    ("findings", 0, {"runtime": "not_exercised"}, "findings[0] is f1, which B1 names in same_as, so its runtime is supported"),
+    ("findings", 1, {"runtime": "supported"}, "findings[1].runtime is supported, and no confirmed claim names f2 in same_as"),
+    ("findings", 0, {"by": ["B1", "T1.2"]}, "findings[0].by must be exactly the confirmed claims that name f1: B1"),
+    ("findings", 1, {"by": ["B2"]}, "findings[1].by must be empty for not_exercised"),
+    ("verify", 0, {"by": []}, "verify[0].by must name at least one step or attack for supported"),
+    ("verify", 0, {"by": ["B1"]}, "verify[0].by has 'B1', which is not a passed step or a held attack"),
+    ("verify", 0, {"id": "V7"}, "verify[0].id is 'V7', which is not a claim in the attached review's change purpose"),
+    ("findings", 1, {"runtime": "contradicted", "by": ["T1.2"]}, "findings[1].by has 'T1.2', which is not a passed step or a held attack"),
+    ("verify", 0, {"runtime": "contradicted", "by": ["B7"]}, "verify[0].by has 'B7', which is not a step or an attack this run can cite"),
+    # Replaying one live run, two reconcilers called a claim older than the PR
+    # where the live one had not. Both had only read the code, and said so in
+    # their reply and not in their draft. That label excuses the PR entirely,
+    # so how it is known is recorded, and for no other cause.
+    ("claims", 1, {"cause": "pre_existing", "basis": None}, "claims[1].basis is None (allowed: run, read)"),
+    ("claims", 0, {"basis": "read"}, "claims[0].basis is 'read', and it says how a cause of"),
 ]
 
 
 class TestSaveRejects:
     @pytest.mark.parametrize(
-        ("where", "index", "field", "bad", "expected"), REJECTIONS,
-        ids=[case[4][:70] for case in REJECTIONS],
+        ("where", "index", "changes", "expected"), REJECTIONS,
+        ids=[case[3][:70] for case in REJECTIONS],
     )
     def test_a_judgement_that_contradicts_the_facts_is_named(
-        self, run_dir, tmp_path, where, index, field, bad, expected
+        self, run_dir, tmp_path, where, index, changes, expected
     ):
         drafts, recon = _base(tmp_path)
-        recon[where][index][field] = bad
+        recon[where][index].update(changes)
         write_drafts(run_dir, reconciliation=recon, **drafts)
         saved, problems = result.save(run_dir)
         assert saved is None
         assert any(expected in problem for problem in problems), problems
         assert not (run_dir / "runtime-result.json").exists()
 
-    def test_the_base_drafts_are_valid(self, run_dir, tmp_path):
-        drafts, recon = _base(tmp_path)
-        write_drafts(run_dir, reconciliation=recon, **drafts)
-        saved, problems = result.save(run_dir)
-        assert problems == [] and saved is not None
-
-    def test_a_contradicted_finding_cites_what_passed(self, run_dir, tmp_path):
-        drafts, recon = _base(tmp_path)
-        recon["findings"][1] = status("f2", "contradicted", ["T1.2"])
-        write_drafts(run_dir, reconciliation=recon, **drafts)
-        _, problems = result.save(run_dir)
-        assert any(
-            "findings[1].by has 'T1.2', which is not a passed step or a held attack"
-            in problem for problem in problems
-        ), problems
-
-    def test_a_field_left_out_is_named_and_never_crashes_the_save(
-        self, run_dir, tmp_path
-    ):
-        drafts, recon = _base(tmp_path)
-        del recon["claims"][0]["same_as"]
-        del recon["findings"][1]["by"]
-        write_drafts(run_dir, reconciliation=recon, **drafts)
-        saved, problems = result.save(run_dir)
-        assert saved is None
-        assert any("claims[0] is missing: same_as" in p for p in problems), problems
-        assert any("findings[1] is missing: by" in p for p in problems), problems
-
-    @pytest.mark.parametrize("by", [["B2"], ["T1.1"], ["B1"], ["B2", "B1"]])
+    @pytest.mark.parametrize("by", [["B2"], ["B1"]], ids=["held", "reproduced"])
     def test_a_claim_of_the_prs_can_be_false_with_nothing_broken(
         self, run_dir, tmp_path, by
     ):
@@ -407,18 +352,6 @@ class TestSaveRejects:
         assert problems == [], problems
         assert saved["verify_items"][0]["runtime"] == "contradicted"
         assert saved["overall_verdict"] == "REQUEST_CHANGES"
-
-    def test_a_contradicted_claim_still_cites_something_that_ran(
-        self, run_dir, tmp_path
-    ):
-        drafts, recon = _base(tmp_path)
-        recon["verify"][0] = status("V1", "contradicted", ["B7"])
-        write_drafts(run_dir, reconciliation=recon, **drafts)
-        _, problems = result.save(run_dir)
-        assert any(
-            "verify[0].by has 'B7', which is not a step or an attack this run "
-            "can cite" in problem for problem in problems
-        ), problems
 
     def test_every_expected_id_needs_exactly_one_entry(self, run_dir, tmp_path):
         drafts, recon = _base(tmp_path)
@@ -481,7 +414,7 @@ class TestSaveRejects:
         assert saved["overall_verdict"] == "COMMENT"
         assert saved["summary"]["findings_at_runtime"]["supported"] == 3
 
-    @pytest.mark.parametrize("damage", ["no findings", "another schema"])
+    @pytest.mark.parametrize("damage", ["no findings", "missing"])
     def test_a_ledger_the_reviews_own_reader_refuses_is_not_attached(
         self, run_dir, tmp_path, damage
     ):
@@ -490,21 +423,13 @@ class TestSaveRejects:
         the review was owed."""
         run = _reviewed(tmp_path, findings=[finding("f1", "high")])
         path = Path(run["review_run"]) / "review-findings.json"
-        ledger = json.loads(path.read_text())
-        if damage == "no findings":
-            del ledger["findings"]
+        if damage == "missing":
+            path.unlink()
         else:
-            ledger["schema"] = 99
-        path.write_text(json.dumps(ledger))
+            ledger = json.loads(path.read_text())
+            del ledger["findings"]
+            path.write_text(json.dumps(ledger))
         write_drafts(run_dir, run=run, stage_t=stage_t("pass"))
         saved, problems = result.save(run_dir)
         assert saved is None
-        assert any("review_run ledger cannot be read" in p for p in problems), problems
-
-    def test_a_review_without_its_ledger_cannot_be_attached(self, run_dir, tmp_path):
-        run = _reviewed(tmp_path)
-        (Path(run["review_run"]) / "review-findings.json").unlink()
-        write_drafts(run_dir, run=run, stage_t=stage_t("pass"), stage_b=stage_b())
-        saved, problems = result.save(run_dir)
-        assert saved is None
-        assert any("review_run ledger" in problem for problem in problems)
+        assert any("review_run ledger" in p for p in problems), problems

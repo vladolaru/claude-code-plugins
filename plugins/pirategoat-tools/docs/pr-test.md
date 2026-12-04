@@ -186,4 +186,4 @@ Measured in three live runs (2026-12-03): a participant starts at 53 to 61 thous
 
 `tests/pr_test/` holds eight files: the verdict arithmetic, the save channel, the draft fuzz, the findings pass, the reconciliation, the rendered report, the no-telemetry guard, and the skill contract, which ties the prose participants read (draft filenames, result vocabulary, the JSON examples' fields) to what `result.py` accepts. A rename on one side fails there instead of at the end of a long run.
 
-No draft crashes `save`. `test_draft_fuzz.py` replaces every value of every draft with each of a handful of wrong ones, and deletes it, and requires a named problem each time. Three crashes had been found one at a time before it existed; it found a fourth.
+No draft crashes `save`. `test_draft_fuzz.py` replaces every value of every draft with each of a handful of wrong ones, and deletes it, and requires a named problem each time, or a result the report renders from. Three crashes had been found one at a time before it existed; it found a fourth.

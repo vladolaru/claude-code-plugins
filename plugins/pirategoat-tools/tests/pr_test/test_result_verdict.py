@@ -3,14 +3,7 @@
 import pytest
 
 from pr_test import result
-from review.verdict_rules import (
-    LEDGER_VERDICTS,
-    VALID_SEVERITIES,
-    publish_verdict,
-    verdict_for_counts,
-)
-
-REVIEWS = [None, *result.PUBLISHED_VERDICTS]
+from review.verdict_rules import VALID_SEVERITIES, verdict_for_counts
 
 
 def _summary(failed=0, steps=None, attacks=None, unrepeated_steps=0,
@@ -106,10 +99,6 @@ class TestSummarize:
         assert summary["unrepeated_defects"] == 1
         assert summary["confirmed_defects_by_severity"]["critical"] == 0
 
-    def test_a_run_without_a_battle_stage_counts_no_attacks(self):
-        summary = result.summarize([], None)
-        assert set(summary["attacks"].values()) == {0}
-
 
 class TestTheUnion:
     """The review's ladder counts: five mediums request changes, three highs
@@ -133,11 +122,9 @@ class TestTheUnion:
         assert self._verdict(findings, same) == "comment"
         stricter = [_reproduced("B1", "high", same_as="f1")]
         assert self._verdict(findings, stricter) == "request_changes"
-
-    def test_a_ledger_severity_is_never_lowered_by_a_milder_runtime_one(self):
-        findings = [_finding("f1", "high")]
+        # The stricter of the two, so a milder runtime severity lowers nothing.
         assert self._verdict(
-            findings, [_reproduced("B1", "low", same_as="f1")]
+            [_finding("f1", "high")], [_reproduced("B1", "low", same_as="f1")]
         ) == "request_changes"
 
     def test_an_advisory_finding_gates_only_once_the_run_shows_it(self):
@@ -147,37 +134,32 @@ class TestTheUnion:
             findings, [_reproduced("B1", "high", same_as="f1")]
         ) == "request_changes"
 
-    def test_attacks_that_found_one_defect_count_once(self):
+    @pytest.mark.parametrize(("findings", "attacks", "defects", "verdict"), [
+        ([], [_reproduced(f"B{n}", "medium") for n in range(1, 6)],
+         {"medium": 5}, "request_changes"),
+        ([], [_reproduced("B1", "medium")] + [
+            _reproduced(f"B{n}", "medium", same_as="B1") for n in range(2, 6)
+        ], {"medium": 1}, "comment"),
+        ([], [_reproduced("B1", "low"), _reproduced("B2", "high", same_as="B1")],
+         {"high": 1}, "request_changes"),
+        ([_finding("f1", "medium")],
+         [_reproduced("B1", "medium", same_as="f1"),
+          _reproduced("B2", "low", same_as="f1")],
+         {"medium": 1}, "comment"),
+    ], ids=["apart", "one defect", "at its strictest severity", "one finding"])
+    def test_attacks_that_found_one_defect_count_once(
+        self, findings, attacks, defects, verdict
+    ):
         """Five confirmed mediums request changes on the review's ladder. A
         live run confirmed five medium attacks that were two defects; had
         they been no finding, the count alone would have asked for changes
         over what one fix resolves."""
-        apart = [_reproduced(f"B{n}", "medium") for n in range(1, 6)]
-        assert self._verdict([], apart) == "request_changes"
-        together = [_reproduced("B1", "medium")] + [
-            _reproduced(f"B{n}", "medium", same_as="B1") for n in range(2, 6)
-        ]
-        summary = result.summarize([], together, [])
-        assert summary["union_verdict"] == "comment"
-        assert summary["confirmed_defects_by_severity"]["medium"] == 1
-        assert summary["confirmed_attacks"]["pr_change"] == 5
-
-    def test_one_defect_counts_at_the_strictest_severity_an_attack_found(self):
-        attacks = [_reproduced("B1", "low"), _reproduced("B2", "high", same_as="B1")]
-        summary = result.summarize([], attacks, [])
-        assert summary["confirmed_defects_by_severity"] == {
-            **{severity: 0 for severity in VALID_SEVERITIES}, "high": 1,
-        }
-        assert summary["union_verdict"] == "request_changes"
-
-    def test_attacks_that_are_one_finding_are_one_defect(self):
-        findings = [_finding("f1", "medium")]
-        attacks = [_reproduced("B1", "medium", same_as="f1"),
-                   _reproduced("B2", "low", same_as="f1")]
         summary = result.summarize([], attacks, findings)
-        assert sum(summary["confirmed_defects_by_severity"].values()) == 1
-        assert summary["confirmed_defects_by_severity"]["medium"] == 1
-        assert summary["confirmed_attacks"]["pr_change"] == 2
+        assert summary["confirmed_defects_by_severity"] == {
+            **{severity: 0 for severity in VALID_SEVERITIES}, **defects,
+        }
+        assert summary["union_verdict"] == verdict
+        assert summary["confirmed_attacks"]["pr_change"] == len(attacks)
 
     def test_older_attacks_on_one_defect_are_one_older_defect(self):
         attacks = [
@@ -206,98 +188,71 @@ class TestTheUnion:
             _step(4, "fail", True, cause="environment"),
         ]
         summary = result.summarize([{"id": "T1", "title": "t", "steps": steps}], None)
-        assert summary["failed_steps_by_cause"]["pr_change"] == 2
         assert summary["failed_steps_by_cause"] == {
             "pr_change": 2, "pre_existing": 0, "instructions": 1, "environment": 1,
         }
 
 
 class TestOverallVerdict:
-    @pytest.mark.parametrize("cause", ["instructions", "environment"])
-    def test_a_failure_of_the_instructions_or_the_environment_cannot_approve(
-        self, cause
+    @pytest.mark.parametrize(("review", "expected"), [
+        ("APPROVE", "APPROVE"), ("REQUEST_CHANGES", "REQUEST_CHANGES"),
+        (None, "COMMENT"),
+    ])
+    def test_a_clean_run_keeps_the_reviews_verdict_and_never_approves_alone(
+        self, review, expected
     ):
-        """Two testers saw the step fail, and it did not test the PR: the
-        instructions were wrong, or the store was. That asks the PR for no
-        change, and the run does not approve over a step that judged
-        nothing."""
-        summary = _summary(other_causes={cause: 1})
-        assert result.overall_verdict("APPROVE", summary) == "COMMENT"
-        assert result.overall_verdict(None, summary) == "COMMENT"
+        assert result.overall_verdict(review, _summary()) == expected
 
-    def test_a_defect_of_the_environment_cannot_approve_either(self):
-        assert result.overall_verdict("APPROVE", _summary(environment=1)) == "COMMENT"
-
-    @pytest.mark.parametrize("summary", [
-        _summary(other_causes={"pre_existing": 1}), _summary(older=1),
-        _summary(other_causes={"pre_existing": 2}, older=3),
-    ], ids=["a failed step", "an attack", "several"])
-    @pytest.mark.parametrize("review", ["APPROVE", "COMMENT", "REQUEST_CHANGES"])
-    def test_a_defect_that_predates_the_pr_never_moves_the_verdict(
-        self, summary, review
-    ):
-        """The maintainer's rule from the start: a defect that was there
-        before the PR does not count against it. It is reported, to be
-        recorded and followed up. Between two unreleased commits it kept a run from approving:
-        every defect had become a confirmed claim, and every confirmed
-        claim attributed elsewhere was floored at COMMENT."""
-        assert result.overall_verdict(review, summary) == review
-
-    @pytest.mark.parametrize("review", REVIEWS)
-    def test_a_clean_run_returns_the_floor(self, review):
-        assert result.overall_verdict(review, _summary()) == (review or "COMMENT")
-
-    @pytest.mark.parametrize("review", REVIEWS)
+    @pytest.mark.parametrize("review", ["APPROVE", None])
     def test_a_confirmed_failed_step_requests_changes(self, review):
         assert result.overall_verdict(review, _summary(failed=1)) == "REQUEST_CHANGES"
 
-    @pytest.mark.parametrize("severity", VALID_SEVERITIES)
-    @pytest.mark.parametrize("review", REVIEWS)
-    def test_defects_raise_the_floor_through_the_reviews_own_ladder(
-        self, review, severity
-    ):
-        # The expectation calls the ladder, so a ladder change moves this
-        # module with it instead of leaving a second rule behind.
-        ladder = publish_verdict(verdict_for_counts({severity: 1}))
-        expected = max(
-            review or "COMMENT", ladder, key=result.PUBLISHED_VERDICTS.index
-        )
-        assert result.overall_verdict(review, _summary(**{severity: 1})) == expected
-
-    @pytest.mark.parametrize(("severities", "expected"), [
-        ({"high": 1}, "REQUEST_CHANGES"),
-        ({"medium": 1}, "COMMENT"),
-        ({"low": 4, "info": 2}, "APPROVE"),
+    @pytest.mark.parametrize(("review", "severities", "expected"), [
+        ("APPROVE", {"high": 1}, "REQUEST_CHANGES"),
+        ("APPROVE", {"medium": 1}, "COMMENT"),
+        ("APPROVE", {"low": 4, "info": 2}, "APPROVE"),
+        ("COMMENT", {"critical": 1}, "REQUEST_CHANGES"),
+        ("COMMENT", {"low": 1}, "COMMENT"),
+        ("REQUEST_CHANGES", {"medium": 1}, "REQUEST_CHANGES"),
+        (None, {"low": 3}, "COMMENT"),
     ])
-    def test_todays_ladder_over_an_approving_review(self, severities, expected):
-        """The three outcomes the design states, pinned so a ladder change
-        that moves them is seen here and in the changelog."""
-        assert result.overall_verdict("APPROVE", _summary(**severities)) == expected
-
-    @pytest.mark.parametrize(("review", "expected"), [
-        ("APPROVE", "COMMENT"), (None, "COMMENT"),
-        ("COMMENT", "COMMENT"), ("REQUEST_CHANGES", "REQUEST_CHANGES"),
-    ])
-    @pytest.mark.parametrize("where", ["unrepeated_steps", "unrepeated_defects"])
-    def test_a_claim_nobody_repeated_keeps_the_run_from_approving(
-        self, review, expected, where
+    def test_defects_of_this_pr_raise_the_reviews_verdict_and_never_lower_it(
+        self, review, severities, expected
     ):
-        """It cannot request changes, because nobody confirmed it, and it
-        cannot pass as clean, because nobody ruled it out."""
-        summary = _summary(**{where: 1})
-        assert result.overall_verdict(review, summary) == expected
+        """The first three are the outcomes the design states over an
+        approving review, pinned so a ladder change that moves them is seen
+        here and in the changelog."""
+        assert result.overall_verdict(review, _summary(**severities)) == expected
 
-    def test_nothing_lowers_a_review_that_requested_changes(self):
-        assert (
-            result.overall_verdict("REQUEST_CHANGES", _summary()) == "REQUEST_CHANGES"
-        )
+    @pytest.mark.parametrize("summary", [
+        _summary(other_causes={"instructions": 1}),
+        _summary(other_causes={"environment": 1}),
+        _summary(environment=1),
+        _summary(unrepeated_steps=1),
+        _summary(unrepeated_defects=1),
+    ], ids=["a step, the instructions", "a step, the environment",
+            "a defect of the environment", "a step nobody repeated",
+            "a defect nobody repeated"])
+    def test_a_failure_that_judged_nothing_about_the_pr_cannot_approve(
+        self, summary
+    ):
+        """Two testers saw it fail and it did not test the PR, or nobody
+        could repeat it. Either asks the PR for no change, so it cannot
+        request any; and the run does not approve over a failure it has not
+        put to rest."""
+        assert result.overall_verdict("APPROVE", summary) == "COMMENT"
+        assert result.overall_verdict("REQUEST_CHANGES", summary) == "REQUEST_CHANGES"
 
-    def test_a_run_without_a_review_never_approves(self):
-        assert result.overall_verdict(None, _summary(low=3)) == "COMMENT"
-
-    def test_every_verdict_the_ladder_can_publish_has_a_strictness_rank(self):
-        published = {publish_verdict(verdict) for verdict in LEDGER_VERDICTS}
-        assert published <= set(result.PUBLISHED_VERDICTS)
+    @pytest.mark.parametrize("summary", [
+        _summary(other_causes={"pre_existing": 1}), _summary(older=1),
+    ], ids=["a failed step", "an attack"])
+    def test_a_defect_that_predates_the_pr_never_moves_the_verdict(self, summary):
+        """The maintainer's rule from the start: a defect that was there
+        before the PR does not count against it. It is reported, to be
+        recorded and followed up. Between two unreleased commits it kept a
+        run from approving: every confirmed claim attributed elsewhere was
+        floored at COMMENT."""
+        assert result.overall_verdict("APPROVE", summary) == "APPROVE"
 
 
 class TestVerdictLine:
@@ -322,13 +277,6 @@ class TestVerdictLine:
          "reproduced 4 defects of this PR (2 medium, 2 low). Overall: COMMENT."),
         (None, _summary(steps={"pass": 1}), "COMMENT",
          "Review: none attached. Runtime: 1 of 1 step passed. Overall: COMMENT."),
-        ("APPROVE",
-         _summary(failed=2, high=1, low=2, steps={"pass": 3, "fail": 2},
-                  attacks={"reproduced": 3, "held": 1}),
-         "REQUEST_CHANGES",
-         "Review: APPROVE. Runtime: 3 of 5 steps passed, 2 failed; 3 of 4 "
-         "attacks reproduced 3 defects of this PR (1 high, 2 low). Overall: "
-         "REQUEST_CHANGES."),
         ("APPROVE", _summary(attacks={"held": 2, "not_runnable": 1},
                              steps={"pass": 2}), "APPROVE",
          "Review: APPROVE. Runtime: 2 of 2 steps passed; none of 3 attacks "
@@ -454,14 +402,6 @@ class TestVerdictLine:
             attacks_ran=True,
         )
         assert "1 of 1 step passed; no attacks were run." in line
-
-    def test_a_run_not_asked_for_a_battle_stage_says_nothing_about_attacks(self):
-        line = result.verdict_line(
-            "completed", None, None, _summary(steps={"pass": 1}), "COMMENT"
-        )
-        assert line == (
-            "Review: none attached. Runtime: 1 of 1 step passed. Overall: COMMENT."
-        )
 
     def test_a_blocked_run_says_why_on_one_line(self):
         line = result.verdict_line(

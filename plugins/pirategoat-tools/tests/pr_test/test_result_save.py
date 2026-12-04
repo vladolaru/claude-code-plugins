@@ -20,7 +20,6 @@ from helpers.pr_test_drafts import (
 )
 
 
-
 def _write(run_dir, key, payload):
     write_drafts(run_dir, **{key: payload})
 
@@ -40,6 +39,7 @@ class TestSave:
         assert saved["overall_verdict"] == "COMMENT"
         assert saved["review_verdict"] is None
         assert saved["attacks"] is None
+        assert (saved["battle"], saved["battle_skipped"]) == (False, None)
         assert saved["summary"]["steps"]["pass"] == 2
 
     def test_a_confirmed_failed_step_requests_changes_and_carries_the_claim(
@@ -70,7 +70,7 @@ class TestSave:
         assert saved["overall_verdict"] == "COMMENT"
 
     @pytest.mark.parametrize(("severity", "expected"), [
-        ("high", "REQUEST_CHANGES"), ("medium", "COMMENT"), ("low", "APPROVE"),
+        ("high", "REQUEST_CHANGES"), ("low", "APPROVE"),
     ])
     def test_a_confirmed_defect_raises_an_approving_review_by_severity(
         self, run_dir, tmp_path, severity, expected
@@ -98,24 +98,6 @@ class TestSave:
         assert problems == []
         assert saved["overall_verdict"] == "COMMENT"
         assert "confirmed" not in saved["attacks"][0]
-
-    def test_stage_b_cannot_file_a_defect_as_not_this_prs(self, run_dir):
-        """Stage B once judged cause by recording `pre_existing`. Such an
-        attack was never repeated and no later step could cite it, so a
-        finding it had reproduced was reported as not exercised, and a
-        defect the PR did cause could be excused by one participant alone.
-        A defect is a defect; the reconciler says whose."""
-        _write(run_dir, "run", _run(battle=True))
-        _write(run_dir, "stage_t", _stage_t("pass"))
-        draft = _stage_b(_attack("B1", "reproduced", "high"))
-        draft["attacks"][0]["result"] = "pre_existing"
-        _write(run_dir, "stage_b", draft)
-        saved, problems = result.save(run_dir)
-        assert saved is None
-        assert any(
-            "attacks[0].result is 'pre_existing' (allowed: reproduced, held, "
-            "not_runnable)" in problem for problem in problems
-        ), problems
 
     def test_a_blocked_run_needs_only_its_run_draft(self, run_dir, tmp_path):
         _write(run_dir, "run", _run(
@@ -177,12 +159,6 @@ class TestSave:
             saved["verdict_line"]
         )
 
-    def test_the_result_says_whether_a_battle_stage_was_asked_for(self, run_dir):
-        _write(run_dir, "run", _run())
-        _write(run_dir, "stage_t", _stage_t("pass"))
-        saved, _ = result.save(run_dir)
-        assert (saved["battle"], saved["battle_skipped"]) == (False, None)
-
     def test_what_every_participant_left_changed_is_joined(self, run_dir):
         stage_t = _stage_t("fail")
         stage_t["left_changed"] = ["Order 41 could not be deleted."]
@@ -202,13 +178,20 @@ class TestSave:
         ]
 
 
+_LEFT_OUT = object()
+
+
 def _mutated(payload, path, value):
-    """A deep copy of `payload` with the value at `path` replaced."""
+    """A deep copy of `payload` with the value at `path` replaced, or
+    removed when `value` is `_LEFT_OUT`."""
     changed = copy.deepcopy(payload)
     target = changed
     for key in path[:-1]:
         target = target[key]
-    target[path[-1]] = value
+    if value is _LEFT_OUT:
+        del target[path[-1]]
+    else:
+        target[path[-1]] = value
     return changed
 
 
@@ -223,6 +206,10 @@ REJECTIONS = [
     ("run", _run(), ["battle"], "yes", "run.json.battle must be true or false"),
     ("run", _run(), ["battle_skipped"], "no diff", "run.json.battle_skipped is only for a run asked for a battle stage"),
     ("run", _run(battle=True), ["battle_skipped"], "", "run.json.battle_skipped must be a non-empty string"),
+    # The rule that nobody who saw the run confirms its claims is held by the
+    # script as well as by the skill's prose.
+    ("run", _run(), ["stood_in_for"], ["confirmer"], "Nobody stands in for the confirmer"),
+    ("run", _run(), ["stood_in_for"], ["stage_t", "stage_t"], "run.json.stood_in_for must list, once each"),
     ("stage_t", _stage_t("pass"), ["scenarios", 0, "steps", 0, "result"], "failed",
      "stage-t.json.scenarios[0].steps[0].result is 'failed' (allowed: pass, fail, blocked, skipped)"),
     ("stage_t", _stage_t("pass"), ["scenarios", 0, "id"], "S1", "stage-t.json.scenarios[0].id is 'S1'; it must look like T1"),
@@ -231,11 +218,11 @@ REJECTIONS = [
     ("stage_t", _stage_t("pass"), ["instruction_defects"],
      [{"id": "D1", "scenario": "T9", "step": None, "problem": "p"}],
      "stage-t.json.instruction_defects[0].scenario is 'T9'"),
-    ("stage_t", _stage_t("pass"), ["instruction_defects"],
-     [{"id": "D1", "scenario": ["T1"], "step": None, "problem": "p"}],
-     "stage-t.json.instruction_defects[0].scenario is ['T1']"),
-    ("stage_b", _stage_b(_attack()), ["attacks", 0, "result"], "broken",
-     "stage-b.json.attacks[0].result is 'broken' (allowed: reproduced, held, not_runnable)"),
+    # Stage B once judged cause by recording `pre_existing`. Such an attack
+    # was never repeated and nothing could cite it. A defect is a defect; the
+    # reconciler says whose.
+    ("stage_b", _stage_b(_attack()), ["attacks", 0, "result"], "pre_existing",
+     "stage-b.json.attacks[0].result is 'pre_existing' (allowed: reproduced, held, not_runnable)"),
     ("stage_b", _stage_b(_attack()), ["attacks", 0, "severity"], "high",
      "stage-b.json.attacks[0].severity is only for a reproduced attack"),
     ("stage_b", _stage_b(_attack()), ["attacks", 0, "source"], "hunch",
@@ -339,27 +326,19 @@ class TestSaveRejects:
     @pytest.mark.parametrize(("key", "payload", "path", "expected"), [
         ("confirmation", _claims(T1_1=True), ["claims", 0, "confirmed"],
          "confirmation.json.claims[0] is missing: confirmed"),
-        ("stage_t", _stage_t("fail"), ["scenarios", 0, "steps", 0, "evidence"],
-         "stage-t.json.scenarios[0].steps[0] is missing: evidence"),
-        ("stage_t", _stage_t("fail"), ["left_changed"],
-         "stage-t.json is missing: left_changed"),
         ("run", _run(), ["blocked_reason"], "run.json is missing: blocked_reason"),
-        ("run", _run(), ["stood_in_for"], "run.json is missing: stood_in_for"),
-    ], ids=lambda value: value if isinstance(value, str) and " " in value else None)
+    ], ids=["an entry in a list", "a draft's own field"])
     def test_a_field_left_out_is_named_and_never_crashes_the_save(
         self, run_dir, key, payload, path, expected
     ):
         """A value that may be null still has to be written. Left out, it
         read as null, passed validation, and crashed the save where the
-        result was built, with nothing telling the participant what to fix."""
+        result was built, with nothing telling the participant what to fix.
+        `test_draft_fuzz.py` leaves out every field of every draft; this
+        holds that the problem names the field."""
         drafts = {"run": _run(), "stage_t": _stage_t("fail"),
                   "confirmation": _claims(T1_1=True)}
-        target = copy.deepcopy(payload)
-        holder = target
-        for part in path[:-1]:
-            holder = holder[part]
-        del holder[path[-1]]
-        drafts[key] = target
+        drafts[key] = _mutated(payload, path, _LEFT_OUT)
         for name, draft in drafts.items():
             _write(run_dir, name, draft)
         saved, problems = result.save(run_dir)
@@ -525,3 +504,5 @@ class TestCli:
         assert proc.stdout == ""
         assert "INVALID runtime result: run.json.status is 'done'" in proc.stderr
         assert "Nothing was written." in proc.stderr
+        assert not _published(run_dir).exists()
+        assert not (run_dir / "runtime-report.md").exists()

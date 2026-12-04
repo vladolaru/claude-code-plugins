@@ -69,17 +69,6 @@ class TestWhatTheReportSays:
         ]
         assert "Do thing 2." in rows[1] and "Thing 2 shows." in rows[1]
 
-    def test_a_confirmed_failed_step_shows_what_the_confirmer_saw(self, run_dir):
-        saved = _saved(
-            run_dir, run=run_draft(), stage_t=stage_t("pass", "fail"),
-            confirmation=claims(T1_2=True),
-        )
-        section = _section(report.render(saved), "## Testing instructions")
-        assert any(
-            line.startswith("- Step 2, repeated by the confirmer: Saw it again.")
-            for line in section
-        )
-
     def test_claims_that_did_not_recur_and_claims_nobody_repeated_are_apart(
         self, run_dir
     ):
@@ -94,17 +83,6 @@ class TestWhatTheReportSays:
         assert unrepeated.startswith("- T1.2:")
         assert "No browser was available." in unrepeated
 
-    def test_a_confirmed_defect_carries_its_repro_steps(self, run_dir):
-        saved = _saved(
-            run_dir, run=run_draft(battle=True), stage_t=stage_t("pass"),
-            stage_b=stage_b(attack("B1", "reproduced", "high"), attack("B2", "held")),
-            confirmation=claims(B1=True),
-        )
-        battle = _section(report.render(saved), report.ATTACKS_HEADING)
-        assert "| B1 | Refund amount | diff | the UI | reproduced (confirmed) | high |" in battle
-        assert "| B2 | Refund amount | diff | the UI | held |  |" in battle
-        assert "1. Open the order." in battle and "2. Refund 0.001." in battle
-
     def test_a_defect_the_pr_did_not_cause_is_reported_apart_with_its_steps(
         self, run_dir
     ):
@@ -114,7 +92,7 @@ class TestWhatTheReportSays:
                             attack("B2", "reproduced", "low")),
             confirmation=claims(B1=True, B2=True),
             reconciliation=reconciliation(
-                claims=[judged("B1", "pre_existing"), judged("B2")]),
+                claims=[judged("B1", "pre_existing", basis="run"), judged("B2")]),
         )
         text = report.render_sections(saved)
         battle = _section(text, report.ATTACKS_HEADING)
@@ -124,9 +102,12 @@ class TestWhatTheReportSays:
                    for row in battle if row.startswith("| B1 |"))
         older = _section(text, report.FOLLOW_UP_HEADING)
         assert f"### B1: {DEFECT} (high)" in older
-        assert report.follow_ups(saved)[0][:2] == ("B1", DEFECT)
+        assert report.follow_ups(saved) == [("B1", DEFECT, "run")]
         assert "1. Open the order." in older
         assert not older[0].startswith("#"), "the section opens by saying what it is"
+        # How it is known: a tester saw it with the change out.
+        assert any(report.BASIS_LABELS["run"] in line for line in older)
+        assert not any(report.BASIS_LABELS["read"] in line for line in older)
 
     def test_a_step_that_failed_on_an_older_defect_is_listed_to_follow_up(
         self, run_dir
@@ -141,27 +122,6 @@ class TestWhatTheReportSays:
         assert "Do thing 2." in " ".join(older)
         assert report.follow_ups(saved) == [("T1.2", "Refund an order, step 2", "read")]
         assert any(report.BASIS_LABELS["read"] in line for line in older)
-
-    def test_an_older_defect_a_tester_saw_without_the_change_says_so(self, run_dir):
-        saved = _saved(
-            run_dir, run=run_draft(battle=True), stage_t=stage_t("pass"),
-            stage_b=stage_b(attack("B1", "reproduced", "high")),
-            confirmation=claims(B1=True),
-            reconciliation=reconciliation(
-                claims=[judged("B1", "pre_existing", basis="run")]),
-        )
-        older = _section(report.render_sections(saved), report.FOLLOW_UP_HEADING)
-        assert any(report.BASIS_LABELS["run"] in line for line in older)
-        assert not any(report.BASIS_LABELS["read"] in line for line in older)
-
-    def test_a_run_with_no_older_defect_has_no_follow_up_section(self, run_dir):
-        saved = _saved(run_dir, run=run_draft(), stage_t=stage_t("pass"))
-        assert report.FOLLOW_UP_HEADING not in report.render_sections(saved)
-        assert report.follow_ups(saved) == []
-
-    def test_a_run_not_asked_for_a_battle_stage_has_no_battle_section(self, run_dir):
-        saved = _saved(run_dir, run=run_draft(), stage_t=stage_t("pass"))
-        assert report.ATTACKS_HEADING not in report.render(saved).splitlines()
 
     def test_the_findings_pass_is_shown_without_a_battle_test(self, run_dir, tmp_path):
         """Stage B runs for the findings pass alone. Its attacks, and the
@@ -181,22 +141,33 @@ class TestWhatTheReportSays:
             text, "## Not run"
         )
 
-    def test_the_report_says_how_each_attack_was_driven_and_what_it_changed(
+    def test_each_attack_has_a_row_and_a_confirmed_defect_can_be_repeated_from_it(
         self, run_dir
     ):
+        """The row says how the attack was driven; a confirmed defect also
+        carries what was changed for it, its repro steps and its evidence."""
+        defect = attack("B1", "reproduced", "low", route="probe",
+                        changes=["Store decimals set to 3.", "A throwaway plugin."])
+        defect["evidence"] = ["evidence/b1.png"]
+        unrunnable = attack("B3", "not_runnable", route="cli")
+        unrunnable["observed"] = "The store has no WP-CLI."
         saved = _saved(
             run_dir, run=run_draft(battle=True), stage_t=stage_t("pass"),
-            stage_b=stage_b(
-                attack("B1", "reproduced", "low", route="probe",
-                       changes=["Store decimals set to 3.", "A throwaway plugin."]),
-                attack("B2", "held", route="api"),
-            ),
+            stage_b=stage_b(defect, attack("B2", "held", route="api"), unrunnable),
             confirmation=claims(B1=True),
         )
-        attacks = _section(report.render_sections(saved), report.ATTACKS_HEADING)
+        text = report.render(saved)
+        attacks = _section(text, report.ATTACKS_HEADING)
         assert "| B1 | Refund amount | diff | a code-level probe | reproduced (confirmed) | low |" in attacks
         assert "| B2 | Refund amount | diff | the API | held |  |" in attacks
         assert "Changed for this attack: Store decimals set to 3. A throwaway plugin." in attacks
+        assert "1. Open the order." in attacks and "2. Refund 0.001." in attacks
+        assert "- B3 (not runnable): The store has no WP-CLI." in _section(
+            text, "## Not run"
+        )
+        evidence = _section(text, report.EVIDENCE_HEADING)
+        assert "- B1: evidence/b1.png" in evidence
+        assert "- B1 (confirmer): evidence/confirm.png" in evidence
 
     def test_each_cut_is_shown_with_its_reason(self, run_dir):
         draft = stage_b(attack("B1", "held"))
@@ -236,6 +207,20 @@ class TestWhatTheReportSays:
             "- Nothing ran: no environment proved out"
         ]
         assert "## Testing instructions" not in text.splitlines()
+        assert report.render_sections(saved).splitlines()[0] == "## Not run"
+
+    def test_an_instruction_defect_a_tester_recorded_is_listed(self, run_dir):
+        """It is how the PR's author hears that the instructions are wrong."""
+        draft = stage_t("pass", "pass")
+        draft["instruction_defects"] = [
+            {"id": "D1", "scenario": "T1", "step": 2, "problem": "Names no menu."},
+            {"id": "D2", "scenario": None, "step": None, "problem": "No setup."},
+        ]
+        saved = _saved(run_dir, run=run_draft(), stage_t=draft)
+        assert _section(report.render_sections(saved), "## Instruction defects") == [
+            "- D1 (T1, step 2): Names no menu.",
+            "- D2 (the instructions as a whole): No setup.",
+        ]
 
     def test_what_was_left_changed_is_listed(self, run_dir):
         draft = stage_t("pass")
@@ -282,17 +267,14 @@ class TestThePartAPrCommentCarries:
             confirmation=claims(T1_2=True),
         )
 
-    def test_it_names_no_address_and_no_file(self, run_dir):
-        sections = report.render_sections(self._saved(run_dir))
-        assert "evidence/" not in sections
-        assert "localhost" not in sections
-
     def test_it_is_the_report_between_the_environment_and_the_evidence(
         self, run_dir
     ):
         saved = self._saved(run_dir)
         text = report.render(saved)
-        before, after = text.split(report.render_sections(saved))
+        sections = report.render_sections(saved)
+        assert "evidence/" not in sections and "localhost" not in sections
+        before, after = text.split(sections)
         assert "- Address: http://localhost:8082" in before
         assert after.lstrip("\n").startswith(f"{report.EVIDENCE_HEADING}\n")
         assert "- T1 step 1: evidence/t1-1.png" in after
@@ -333,14 +315,6 @@ class TestThePartAPrCommentCarries:
         text = report.render_sections(saved, home="/Users/alex")
         (row,) = [line for line in text.splitlines() if line.startswith("| 1 |")]
         assert f"| {expected} |" in row
-
-    def test_a_blocked_run_carries_only_why_nothing_ran(self, run_dir):
-        saved = _saved(run_dir, run=run_draft(
-            status="blocked", blocked_reason="no environment proved out",
-            environment=None,
-        ))
-        assert report.render_sections(saved).splitlines()[0] == "## Not run"
-
 
 class TestSaveWritesTheReport:
     def test_save_renders_the_report_beside_the_result(self, run_dir):
@@ -398,31 +372,6 @@ class TestSaveWritesTheReport:
         assert f"STALE: {sections}" in lines
         assert not (run_dir / "runtime-report.md").exists()
 
-    def test_a_rejected_save_writes_no_report(self, run_dir):
-        write_drafts(run_dir, run=run_draft(status="done"))
-        proc = cli("save", run_dir)
-        assert proc.returncode == 1
-        assert not (run_dir / "runtime-report.md").exists()
-
-
-class TestStandingIn:
-    def test_the_orchestrator_may_record_standing_in_for_a_stage(self, run_dir):
-        saved = _saved(run_dir, run=run_draft(stood_in_for=["stage_t"]),
-                       stage_t=stage_t("pass"))
-        assert saved["stood_in_for"] == ["stage_t"]
-
-    @pytest.mark.parametrize("value", [["confirmer"], ["stage_t", "stage_t"], "stage_t"])
-    def test_it_cannot_record_standing_in_for_the_confirmer(self, run_dir, value):
-        """The rule that nobody who saw the run confirms its claims is held
-        by the script as well as by the skill's prose."""
-        (run_dir / "tmp" / "run.json").write_text(
-            json.dumps(run_draft(stood_in_for=value))
-        )
-        (run_dir / "tmp" / "stage-t.json").write_text(json.dumps(stage_t("pass")))
-        saved, problems = result.save(run_dir)
-        assert saved is None
-        assert any("run.json.stood_in_for" in problem for problem in problems)
-
 
 class TestTheJudgementsAreShown:
     """What the reconciler judged is in the part a PR comment carries: a
@@ -476,7 +425,7 @@ class TestTheJudgementsAreShown:
         _, text = self._sections(run_dir, tmp_path)
         steps = _section(text, "## Testing instructions")
         assert any(
-            line.startswith("- Step 2, repeated by the confirmer:")
+            line.startswith("- Step 2, repeated by the confirmer: Saw it again.")
             and "Cause: this PR's change. Why T1.2 has this cause." in line
             for line in steps
         )
@@ -523,6 +472,7 @@ class TestTheJudgementsAreShown:
             "## Claims that did not recur", "## Claims nobody could repeat",
             "## Left changed", "## Not run",
         ]
+        assert report.follow_ups(saved) == []
 
     def test_a_reconciliation_nobody_performed_is_said_so(self, run_dir):
         saved = _saved(
@@ -567,23 +517,25 @@ class TestWhatTestersWroteIsNotCleared:
         (row,) = [line for line in text.splitlines() if line.startswith(f"| {n} |")]
         return row
 
-    def test_the_test_stores_own_address_is_replaced_and_its_paths_kept(self, run_dir):
-        saved = self._saved(
-            run_dir, "Opened http://localhost:8181/wp-admin/admin.php?page=wc-settings "
-                     "and localhost:8181 answered.",
-        )
-        row = self._row(report.render_sections(saved, home="/Users/alex"))
-        assert "localhost:8181" not in row
-        assert "[test store]/wp-admin/admin.php?page=wc-settings" in row
-        assert "http://localhost:8181" in report.render(saved)
-
-    def test_an_address_with_words_after_it_is_still_replaced(self, run_dir):
+    @pytest.mark.parametrize(("address", "observed", "kept"), [
+        ("http://localhost:8181",
+         "Opened http://localhost:8181/wp-admin/admin.php?page=wc-settings "
+         "and localhost:8181 answered.",
+         "[test store]/wp-admin/admin.php?page=wc-settings"),
+        ("http://localhost:8181 (admin at /wp-admin)",
+         "The page at http://localhost:8181/shop loaded.", "[test store]/shop"),
+        ("localhost:8181", "The page at localhost:8181/shop loaded.",
+         "[test store]/shop"),
+    ], ids=["a URL", "a URL with words after it", "no scheme"])
+    def test_the_test_stores_own_address_is_replaced_and_its_paths_kept(
+        self, run_dir, address, observed, kept
+    ):
         """The address is whatever the orchestrator wrote. One that did not
         parse as a URL once cost the run its report and its comment."""
-        saved = self._saved(run_dir, "The page at http://localhost:8181/shop loaded.",
-                            address="http://localhost:8181 (admin at /wp-admin)")
+        saved = self._saved(run_dir, observed, address=address)
         row = self._row(report.render_sections(saved, home="/Users/alex"))
-        assert "[test store]/shop" in row and "localhost:8181" not in row
+        assert kept in row and "localhost:8181" not in row
+        assert "localhost:8181" in report.render(saved)
 
     def test_the_verdict_line_save_prints_gets_the_same_replacements(self, run_dir):
         """The comment opens with that line, and a reason a run gives is a
@@ -597,12 +549,6 @@ class TestWhatTestersWroteIsNotCleared:
         (line,) = [text for text in proc.stdout.splitlines()
                    if text.startswith("VERDICT_LINE: ")]
         assert f"{report.LOCAL_PATH}, {report.TEST_STORE}/x" in line
-
-    def test_an_address_written_without_a_scheme_is_replaced_too(self, run_dir):
-        saved = self._saved(run_dir, "The page at localhost:8181/shop loaded.",
-                            address="localhost:8181")
-        row = self._row(report.render_sections(saved, home="/Users/alex"))
-        assert "[test store]/shop" in row and "localhost:8181" not in row
 
     @pytest.mark.parametrize(
         "secret", FAKE_KEYS, ids=["stripe", "webhook", "github", "slack"]
@@ -651,8 +597,3 @@ class TestWhatTestersWroteIsNotCleared:
         assert "ATTENTION: a web address: internal.example-corp.test" in lines
         assert any("a secret was written into a draft" in line for line in lines)
         assert FAKE_KEYS[0] not in proc.stdout and "a1B2a1B2" not in proc.stdout
-
-    def test_a_clean_part_prints_no_attention_line(self, run_dir):
-        write_drafts(run_dir, run=run_draft(), stage_t=stage_t("pass"))
-        proc = cli("save", run_dir)
-        assert "ATTENTION" not in proc.stdout

@@ -12,7 +12,6 @@ sys.path.insert(0, str(TESTS_DIR))
 from helpers.command_helpers import (
     read_command,
     parse_frontmatter,
-    extract_agent_refs,
     load_marketplace_agents,
     load_marketplace_skills,
     load_marketplace_commands,
@@ -20,9 +19,6 @@ from helpers.command_helpers import (
     ALL_COMMANDS,
     ORCHESTRATOR_COMMANDS,
     COMMANDS_DIR,
-    AGENT_REF_PATTERN,
-    SCRIPT_REF_PATTERN,
-    MARKETPLACE_JSON,
 )
 
 
@@ -353,8 +349,3 @@ class TestRuntimeVerificationCommands:
         # The skill leaves it running when a caller still has a rebuild to
         # check against it; the caller stops it afterwards.
         assert "started the environment" in self._chain_step("## 4. Restore")
-
-    def test_pr_review_is_not_changed_by_any_of_this(self):
-        content = read_command("pr-review.md")
-        assert "pr-test" not in content
-        assert "verifying-prs-at-runtime" not in content

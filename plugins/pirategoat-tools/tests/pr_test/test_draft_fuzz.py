@@ -13,14 +13,21 @@ import json
 
 import pytest
 
-from pr_test import result
+from pr_test import report, result
 from helpers.pr_test_drafts import (
     attack, claims, cut, finding, judged, reconciliation, review_run,
     run_draft, stage_b, stage_t, status, write_drafts,
 )
 from review.run_paths import SCRATCH_SUBDIR
 
-WRONG = ([], {}, 1, None, "x", [1, "x"], [[]], [{}], True)
+# One value per way a wrong type has gone wrong: a container where a name
+# belongs cannot be looked up, a number cannot be walked, null cannot be
+# compared, a string walks as its letters, and true passes for a number.
+WRONG = ([], {}, 1, None, "x", True)
+# Where a list belongs, a list of the wrong things as well: names where
+# objects belong, entries that cannot be looked up, objects with no fields.
+# In place of anything else these fail exactly as `[]` does.
+WRONG_IN_A_LIST = ([1, "x"], [[]], [{}])
 DELETE = object()
 
 
@@ -54,45 +61,41 @@ def _drafts(tmp_path):
     }
 
 
-def _paths(node, prefix=()):
-    """The path of every value in a draft, containers and leaves alike."""
-    yield prefix
-    if isinstance(node, dict):
-        for key, value in node.items():
-            yield from _paths(value, prefix + (key,))
-    elif isinstance(node, list):
-        for index, value in enumerate(node):
-            yield from _paths(value, prefix + (index,))
+def _cases(node, prefix=()):
+    """(path, wrong value) for every value in a draft, containers and
+    leaves alike."""
+    if prefix:
+        wrongs = WRONG + (DELETE,)
+        if isinstance(node, list):
+            wrongs += WRONG_IN_A_LIST
+        for wrong in wrongs:
+            yield prefix, wrong
+    children = (
+        node.items() if isinstance(node, dict)
+        else enumerate(node) if isinstance(node, list) else ()
+    )
+    for key, value in children:
+        yield from _cases(value, prefix + (key,))
 
 
-def _cases():
-    import pathlib
-    import tempfile
-
-    with tempfile.TemporaryDirectory() as scratch:
-        drafts = _drafts(pathlib.Path(scratch))
-    for key, draft in drafts.items():
-        for path in _paths(draft):
-            if not path:
-                continue
-            for wrong in WRONG + (DELETE,):
-                yield key, path, wrong
-
-
-def _label(case):
-    key, path, wrong = case
-    shown = "<deleted>" if wrong is DELETE else json.dumps(wrong)
-    return f"{key}:{'.'.join(map(str, path))}={shown}"
+def _settle(run_dir):
+    """What `save` and the report must do with any drafts at all: name the
+    problems, or save a result the report can be rendered from."""
+    saved, problems = result.save(run_dir)
+    if saved is None:
+        assert problems and all(isinstance(p, str) and p for p in problems)
+        return
+    # Some replacements are still valid (a reason replaced by "x").
+    assert problems == []
+    report.render(saved)
+    report.render_sections(saved, home="/Users/alex")
+    report.to_check(saved, home="/Users/alex")
 
 
 @pytest.fixture(scope="module")
 def start(tmp_path_factory):
-    """(run directory, the valid drafts), built once for the module.
-
-    A case writes all five drafts again, so nothing an earlier case wrote
-    is left, and the attached review is only read. Building both afresh for
-    each of some 1,400 cases took most of this file's time.
-    """
+    """(run directory, the valid drafts), built once for the module: the
+    attached review is only read, and every case writes its draft again."""
     root = tmp_path_factory.mktemp("fuzz")
     run_dir = root / "run"
     (run_dir / SCRATCH_SUBDIR).mkdir(parents=True)
@@ -100,6 +103,8 @@ def start(tmp_path_factory):
 
 
 def test_the_drafts_the_fuzz_starts_from_are_valid(start):
+    """Were they not, every case below would end in a named problem and
+    show nothing."""
     run_dir, drafts = start
     write_drafts(run_dir, **drafts)
     saved, problems = result.save(run_dir)
@@ -107,22 +112,29 @@ def test_the_drafts_the_fuzz_starts_from_are_valid(start):
     assert saved["overall_verdict"] == "REQUEST_CHANGES"
 
 
-@pytest.mark.parametrize("case", list(_cases()), ids=_label)
-def test_a_wrong_value_anywhere_is_a_named_problem_or_a_valid_draft(start, case):
+@pytest.mark.parametrize("key", sorted(result.DRAFT_FILES))
+def test_a_wrong_value_anywhere_is_a_named_problem_or_a_valid_draft(start, key):
+    """One test for each draft, and every case in it is tried: a failure
+    lists each place and value that broke, with what was raised."""
     run_dir, valid = start
-    key, path, wrong = case
-    drafts = copy.deepcopy(valid)
-    target = drafts[key]
-    for part in path[:-1]:
-        target = target[part]
-    if wrong is DELETE:
-        del target[path[-1]]
-    else:
-        target[path[-1]] = copy.deepcopy(wrong)
-    write_drafts(run_dir, **drafts)
-    saved, problems = result.save(run_dir)
-    if saved is None:
-        assert problems and all(isinstance(p, str) and p for p in problems)
-    else:
-        # Some replacements are still valid (a reason replaced by "x").
-        assert problems == []
+    write_drafts(run_dir, **valid)
+    broke = []
+    for path, wrong in _cases(valid[key]):
+        draft = copy.deepcopy(valid[key])
+        target = draft
+        for part in path[:-1]:
+            target = target[part]
+        if wrong is DELETE:
+            del target[path[-1]]
+        else:
+            target[path[-1]] = copy.deepcopy(wrong)
+        write_drafts(run_dir, **{key: draft})
+        try:
+            _settle(run_dir)
+        except Exception as error:  # noqa: BLE001 - any crash is the finding
+            shown = "<deleted>" if wrong is DELETE else json.dumps(wrong)
+            broke.append(
+                f"{'.'.join(map(str, path))}={shown}: "
+                f"{type(error).__name__}: {error}"
+            )
+    assert not broke, f"{result.DRAFT_FILES[key]}:\n" + "\n".join(broke)

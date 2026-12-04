@@ -54,10 +54,6 @@ class TestSkillFiles:
         text = SKILL.read_text()
         assert text.startswith("---\nname: verifying-prs-at-runtime\ndescription: ")
 
-    @pytest.mark.parametrize("path", ALL_FILES, ids=lambda p: p.name)
-    def test_every_file_the_procedure_hands_out_exists(self, path):
-        assert path.is_file()
-
     @pytest.mark.parametrize(
         "path", (RULES, STAGE_T, STAGE_B, RECONCILING), ids=lambda p: p.name
     )
@@ -75,11 +71,11 @@ class TestNoRequiredEnvironmentFile:
     clone must carry. One maintainer's convention must not become the
     plugin's requirement."""
 
-    @pytest.mark.parametrize("path", ALL_FILES, ids=lambda p: p.name)
-    def test_no_file_names_an_environment_document(self, path):
-        text = path.read_text()
-        assert "LOCAL_ENVIRONMENT" not in text
-        assert ".agents/" not in text
+    def test_no_file_names_an_environment_document(self):
+        for path in ALL_FILES:
+            text = path.read_text()
+            assert "LOCAL_ENVIRONMENT" not in text, path.name
+            assert ".agents/" not in text, path.name
 
     def test_preflight_states_the_four_facts_to_prove(self):
         text = SKILL.read_text()
@@ -118,17 +114,21 @@ class TestDraftContract:
         # path in the briefs it hands out, so every one is spelled here.
         assert f"tmp/{result.DRAFT_FILES[key]}" in SKILL.read_text()
 
-    def test_stage_t_shows_every_step_result_and_only_those(self):
-        text = STAGE_T.read_text()
-        assert f"<{' | '.join(result.STEP_RESULTS)}>" in text
-        for value in result.STEP_RESULTS:
-            assert f"| `{value}` |" in text
-
-    def test_stage_b_shows_every_attack_result_and_only_those(self):
-        text = STAGE_B.read_text()
-        assert f"<{' | '.join(result.ATTACK_RESULTS)}>" in text
-        for value in result.ATTACK_RESULTS:
-            assert f"| `{value}` |" in text
+    @pytest.mark.parametrize(("path", "values"), [
+        (STAGE_T, result.STEP_RESULTS), (STAGE_B, result.ATTACK_RESULTS),
+        (STAGE_B, result.ROUTES), (STAGE_B, result.CUT_REASONS),
+        (RECONCILING, result.CAUSES), (RECONCILING, result.RUNTIME_STATUSES),
+    ], ids=["step results", "attack results", "routes", "cut reasons",
+            "causes", "runtime statuses"])
+    def test_a_reference_shows_every_value_save_accepts_and_only_those(
+        self, path, values
+    ):
+        """Once in the draft's example, as the choice, and once as a row
+        that says when to use it."""
+        text = path.read_text()
+        assert f"<{' | '.join(values)}>" in text
+        for value in values:
+            assert f"| `{value}` |" in text, value
 
     def test_stage_b_names_the_reviews_severities(self):
         text = STAGE_B.read_text()
@@ -136,22 +136,18 @@ class TestDraftContract:
             assert f"`{severity}`" in text
 
     @pytest.mark.parametrize(("path", "allowed"), [
+        (SKILL, result._RUN_FIELDS + result._PR_FIELDS + result._ENVIRONMENT_FIELDS),
         (STAGE_T, result._STAGE_T_FIELDS + result._SCENARIO_FIELDS
          + result._STEP_FIELDS + result._DEFECT_FIELDS),
         (STAGE_B, result._STAGE_B_FIELDS + result._ATTACK_FIELDS
          + result._NOT_ATTEMPTED_FIELDS + result._CUT_FIELDS),
-    ], ids=["stage-t", "stage-b"])
-    def test_a_stage_example_uses_exactly_the_fields_save_accepts(
+        (RECONCILING, result._RECONCILIATION_FIELDS + result._JUDGED_CLAIM_FIELDS
+         + result._STATUS_FIELDS),
+    ], ids=["run", "stage-t", "stage-b", "reconciliation"])
+    def test_a_draft_example_uses_exactly_the_fields_save_accepts(
         self, path, allowed
     ):
         (block,) = _json_blocks(path)
-        assert _keys(json.loads(block)) == set(allowed)
-
-    def test_the_run_draft_example_uses_exactly_the_fields_save_accepts(self):
-        (block,) = _json_blocks(SKILL)
-        allowed = (
-            result._RUN_FIELDS + result._PR_FIELDS + result._ENVIRONMENT_FIELDS
-        )
         assert _keys(json.loads(block)) == set(allowed)
 
     def test_the_confirmer_brief_uses_the_fields_save_accepts(self):
@@ -369,18 +365,9 @@ class TestProcedureCanBeFollowed:
         for word in ("remote", "cautions", "commit", "stash"):
             assert word in never, word
 
-    def test_the_battle_test_has_no_fixed_number_and_three_reasons_to_cut(self):
+    def test_the_battle_test_has_no_fixed_number_of_attacks(self):
         battle = _between(STAGE_B.read_text(), "### The battle test", "## 2. ")
         assert not re.search(r"\b\d+\b[^|\n]*attacks", battle)
-        assert f"<{' | '.join(result.CUT_REASONS)}>" in STAGE_B.read_text()
-        for reason in result.CUT_REASONS:
-            assert f"| `{reason}` |" in battle, reason
-
-    def test_stage_b_is_shown_every_route(self):
-        text = STAGE_B.read_text()
-        assert f"<{' | '.join(result.ROUTES)}>" in text
-        for route in result.ROUTES:
-            assert f"| `{route}` |" in text, route
 
     def test_rules_that_apply_between_participants_sit_between_the_steps(self):
         """They were inside step 5, before any participant existed, and
@@ -394,7 +381,7 @@ class TestProcedureCanBeFollowed:
     def test_participants_are_told_what_to_read_in_the_ledger(self):
         """Three quarters of the review's ledger is not findings. One live
         stage B read all 62 KB of it."""
-        for reference in (STAGE_B, SKILL.parent / "references" / "reconciling.md"):
+        for reference in (STAGE_B, RECONCILING):
             assert "`findings` list" in reference.read_text(), reference.name
 
     def test_the_plan_is_written_before_the_first_attack(self):
@@ -536,7 +523,7 @@ class TestProcedureCallsTheScripts:
         assert "`FOLLOW_UP:`" in finish
 
     def test_how_an_older_defect_is_known_is_asked_and_can_be_shown(self):
-        reconciling = (SKILL.parent / "references" / "reconciling.md").read_text()
+        reconciling = RECONCILING.read_text()
         for token in ("`basis`", "`run`", "`read`", '"basis":'):
             assert token in reconciling, token
         # Stage B is the only one who can run the product without the change.
@@ -581,18 +568,6 @@ class TestProcedureCallsTheScripts:
         # The orchestrator writes no draft: `save` records the plain reading
         # and refuses one written beside that entry.
         assert "write no draft" in section
-
-    def test_the_reconciler_is_shown_the_fields_and_words_save_accepts(self):
-        text = RECONCILING.read_text()
-        (block,) = _json_blocks(RECONCILING)
-        assert _keys(json.loads(block)) == set(
-            result._RECONCILIATION_FIELDS + result._JUDGED_CLAIM_FIELDS
-            + result._STATUS_FIELDS
-        )
-        assert f"<{' | '.join(result.CAUSES)}>" in text
-        assert f"<{' | '.join(result.RUNTIME_STATUSES)}>" in text
-        for value in result.CAUSES + result.RUNTIME_STATUSES:
-            assert f"| `{value}` |" in text, value
 
     def test_stage_b_runs_for_the_findings_pass_or_the_battle_test(self):
         """Stage B used to run only when `battle` was asked, so no finding

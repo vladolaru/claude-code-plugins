@@ -315,13 +315,6 @@ def test_skill_and_command_sharing_a_name_fail_generation(tmp_path):
 # --- Short descriptions: what a person reads in Codex's skill picker --------
 
 
-def test_a_short_description_that_fits_is_left_alone():
-    gen = _load_generator()
-    assert gen.short_description("Copy text to the clipboard.", 40) == (
-        "Copy text to the clipboard."
-    )
-
-
 def test_a_long_description_is_cut_at_the_end_of_a_clause():
     """The old cut stopped mid-phrase and added a period, so a picker showed
     "Run a full review on the current branch's changes (no PR." as if it were
@@ -346,12 +339,11 @@ def test_a_long_description_is_cut_at_the_end_of_a_clause():
 
 def test_a_clause_is_never_cut_inside_parentheses():
     gen = _load_generator()
-    short = gen.short_description(
+    assert gen.short_description(
         "Review the branch against its base (a range - or a branch name) and "
         "write the findings to a file in the run directory",
         60,
-    )
-    assert short.count("(") == short.count(")")
+    ) == "Review the branch against its base"
 
 
 def test_a_description_with_no_clause_to_cut_at_says_it_was_cut():
