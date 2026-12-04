@@ -30,7 +30,7 @@ For `pre_existing`, also say how it is known, in `basis`. For every other cause 
 
 | `basis` | When |
 |---|---|
-| `run` | A tester's observation shows the same failure with this PR's change out of the way: Stage Battle Testing reverted the PR's hunk, repeated the steps, and says so. |
+| `run` | A tester's observation shows the same failure with this PR's change out of the way: Stage Attacks reverted the PR's hunk, repeated the steps, and says so. |
 | `read` | You reasoned it from the diff and the code. Nobody ran the product without the change. |
 
 Most are `read`, and saying so costs the claim nothing: the reader of the follow-up list is told which it was and decides how far to trust it.
@@ -77,9 +77,9 @@ Write it to the path in your brief:
 {
   "claims": [
     {
-      "id": "<a confirmed claim's id: T1.3 or B2>",
+      "id": "<a confirmed claim's id: T1.3 or A2>",
       "cause": "<pr_change | pre_existing | instructions | environment>",
-      "same_as": "<a finding's id (f3), an earlier confirmed attack's id (B1), or null>",
+      "same_as": "<a finding's id (f3), an earlier confirmed attack's id (A1), or null>",
       "basis": "<run | read when the cause is pre_existing; otherwise null>",
       "reason": "<what you looked at, and what it showed>"
     }

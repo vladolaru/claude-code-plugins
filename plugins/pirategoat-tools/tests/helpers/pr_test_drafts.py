@@ -94,9 +94,9 @@ def stage_testing(*outcomes):
 DEFECT = "A refund of 0.001 makes the order total negative."
 
 
-def attack(attack_id="B1", outcome="held", severity=None, source="diff",
+def attack(attack_id="A1", outcome="held", severity=None, source="diff",
            route="ui", changes=(), defect="default"):
-    """One attack of Stage Battle Testing. A reproduced one states its defect in one
+    """One attack of Stage Attacks. A reproduced one states its defect in one
     sentence; left to the default, that is `DEFECT`."""
     if defect == "default":
         defect = DEFECT if outcome == "reproduced" else None
@@ -111,7 +111,7 @@ def attack(attack_id="B1", outcome="held", severity=None, source="diff",
     }
 
 
-def stage_battle_testing(*attacks):
+def stage_attacks(*attacks):
     return {"attacks": list(attacks), "cut": [], "findings_not_attempted": [],
             "left_changed": []}
 

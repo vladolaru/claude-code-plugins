@@ -24,9 +24,9 @@ SKILL_DIR = PLUGIN_ROOT / "skills" / "verifying-prs-at-runtime"
 SKILL = SKILL_DIR / "SKILL.md"
 RULES = SKILL_DIR / "references" / "environment-rules.md"
 STAGE_TESTING = SKILL_DIR / "references" / "testing-instructions.md"
-STAGE_BATTLE_TESTING = SKILL_DIR / "references" / "battle-testing.md"
+STAGE_ATTACKS = SKILL_DIR / "references" / "attacks.md"
 RECONCILING = SKILL_DIR / "references" / "reconciling.md"
-ALL_FILES = (SKILL, RULES, STAGE_TESTING, STAGE_BATTLE_TESTING, RECONCILING)
+ALL_FILES = (SKILL, RULES, STAGE_TESTING, STAGE_ATTACKS, RECONCILING)
 
 
 def _json_blocks(path):
@@ -55,7 +55,7 @@ class TestSkillFiles:
         assert text.startswith("---\nname: verifying-prs-at-runtime\ndescription: ")
 
     @pytest.mark.parametrize(
-        "path", (RULES, STAGE_TESTING, STAGE_BATTLE_TESTING, RECONCILING), ids=lambda p: p.name
+        "path", (RULES, STAGE_TESTING, STAGE_ATTACKS, RECONCILING), ids=lambda p: p.name
     )
     def test_the_procedure_names_each_reference_by_its_path(self, path):
         assert f"references/{path.name}" in SKILL.read_text()
@@ -115,8 +115,8 @@ class TestDraftContract:
         assert f"tmp/{result.DRAFT_FILES[key]}" in SKILL.read_text()
 
     @pytest.mark.parametrize(("path", "values"), [
-        (STAGE_TESTING, result.STEP_RESULTS), (STAGE_BATTLE_TESTING, result.ATTACK_RESULTS),
-        (STAGE_BATTLE_TESTING, result.ROUTES), (STAGE_BATTLE_TESTING, result.CUT_REASONS),
+        (STAGE_TESTING, result.STEP_RESULTS), (STAGE_ATTACKS, result.ATTACK_RESULTS),
+        (STAGE_ATTACKS, result.ROUTES), (STAGE_ATTACKS, result.CUT_REASONS),
         (RECONCILING, result.CAUSES), (RECONCILING, result.RUNTIME_STATUSES),
     ], ids=["step results", "attack results", "routes", "cut reasons",
             "causes", "runtime statuses"])
@@ -130,8 +130,8 @@ class TestDraftContract:
         for value in values:
             assert f"| `{value}` |" in text, value
 
-    def test_stage_battle_testing_names_the_reviews_severities(self):
-        text = STAGE_BATTLE_TESTING.read_text()
+    def test_stage_attacks_names_the_reviews_severities(self):
+        text = STAGE_ATTACKS.read_text()
         for severity in result.VALID_SEVERITIES:
             assert f"`{severity}`" in text
 
@@ -139,11 +139,11 @@ class TestDraftContract:
         (SKILL, result._RUN_FIELDS + result._PR_FIELDS + result._ENVIRONMENT_FIELDS),
         (STAGE_TESTING, result._STAGE_TESTING_FIELDS + result._SCENARIO_FIELDS
          + result._STEP_FIELDS + result._DEFECT_FIELDS),
-        (STAGE_BATTLE_TESTING, result._STAGE_BATTLE_TESTING_FIELDS + result._ATTACK_FIELDS
+        (STAGE_ATTACKS, result._STAGE_ATTACKS_FIELDS + result._ATTACK_FIELDS
          + result._NOT_ATTEMPTED_FIELDS + result._CUT_FIELDS),
         (RECONCILING, result._RECONCILIATION_FIELDS + result._JUDGED_CLAIM_FIELDS
          + result._STATUS_FIELDS),
-    ], ids=["run", "stage-testing", "stage-battle-testing", "reconciliation"])
+    ], ids=["run", "stage-testing", "stage-attacks", "reconciliation"])
     def test_a_draft_example_uses_exactly_the_fields_save_accepts(
         self, path, allowed
     ):
@@ -212,7 +212,7 @@ class TestProcedureCanBeFollowed:
 
     def test_the_diff_is_never_computed_from_a_local_base(self):
         # A merge base against a stale or wrong remote adds commits the PR
-        # never made to what Stage Battle Testing attacks.
+        # never made to what Stage Attacks attacks.
         assert "git merge-base" not in SKILL.read_text()
 
     def test_the_diff_is_asked_for_by_the_tested_commits_id(self):
@@ -318,11 +318,11 @@ class TestProcedureCanBeFollowed:
     def test_the_confirmer_judges_the_claim_line_and_not_the_account(self):
         """The brief `claims` renders puts the claim on a `Claim:` line and
         the first tester's observation after the steps. The dispatch has to
-        name the same line, and Stage Battle Testing has to be asked for the sentence."""
+        name the same line, and Stage Attacks has to be asked for the sentence."""
         brief = _between(SKILL.read_text(), "### 8. ", "### 9. ")
         assert "`Claim:`" in brief
         assert "account" in brief
-        rules = STAGE_BATTLE_TESTING.read_text()
+        rules = STAGE_ATTACKS.read_text()
         assert "`defect`" in rules
         assert rules.index("`defect`") < rules.index("## 3. ")
 
@@ -366,7 +366,7 @@ class TestProcedureCanBeFollowed:
             assert word in never, word
 
     def test_the_battle_test_has_no_fixed_number_of_attacks(self):
-        battle = _between(STAGE_BATTLE_TESTING.read_text(), "### The battle test", "## 2. ")
+        battle = _between(STAGE_ATTACKS.read_text(), "### The battle test", "## 2. ")
         assert not re.search(r"\b\d+\b[^|\n]*attacks", battle)
 
     def test_rules_that_apply_between_participants_sit_between_the_steps(self):
@@ -380,18 +380,18 @@ class TestProcedureCanBeFollowed:
 
     def test_participants_are_told_what_to_read_in_the_ledger(self):
         """Three quarters of the review's ledger is not findings. One live
-        Stage Battle Testing read all 62 KB of it."""
-        for reference in (STAGE_BATTLE_TESTING, RECONCILING):
+        Stage Attacks read all 62 KB of it."""
+        for reference in (STAGE_ATTACKS, RECONCILING):
             assert "`findings` list" in reference.read_text(), reference.name
 
     def test_the_plan_is_written_before_the_first_attack(self):
         """Every live stage wrote its draft in its last calls, so a plan
         that was to be written first was written nowhere."""
-        plan = _between(STAGE_BATTLE_TESTING.read_text(), "## 1. ", "## 2. ")
+        plan = _between(STAGE_ATTACKS.read_text(), "## 1. ", "## 2. ")
         assert "first version of your draft" in plan
 
     def test_every_tester_writes_its_draft_before_it_starts(self):
-        """Stage Battle Testing was told to and did, three runs of three. Stage Testing and the
+        """Stage Attacks was told to and did, three runs of three. Stage Testing and the
         confirmer were told only to "write early", and five of six wrote
         their one draft in their last calls."""
         scenarios = _between(STAGE_TESTING.read_text(), "## 2. ", "## 3. ")
@@ -408,7 +408,7 @@ class TestProcedureCanBeFollowed:
         again = _between(text, "## When a participant cannot do its work", "### ")
         for where in (
             _between(STAGE_TESTING.read_text(), "## 2. ", "## 3. "),
-            _between(STAGE_BATTLE_TESTING.read_text(), "## 1. ", "## 2. "),
+            _between(STAGE_ATTACKS.read_text(), "## 1. ", "## 2. "),
             again,
         ):
             assert pending in where
@@ -526,8 +526,8 @@ class TestProcedureCallsTheScripts:
         reconciling = RECONCILING.read_text()
         for token in ("`basis`", "`run`", "`read`", '"basis":'):
             assert token in reconciling, token
-        # Stage Battle Testing is the only one who can run the product without the change.
-        whose = _between(STAGE_BATTLE_TESTING.read_text(), "**Whose defect it is", "\n\n")
+        # Stage Attacks is the only one who can run the product without the change.
+        whose = _between(STAGE_ATTACKS.read_text(), "**Whose defect it is", "\n\n")
         assert "revert" in whose
 
     def test_the_merge_reads_the_reconcilers_fields(self):
@@ -546,7 +546,7 @@ class TestProcedureCallsTheScripts:
         text = RECONCILING.read_text()
         (example,) = _json_blocks(RECONCILING)
         same_as = json.loads(example)["claims"][0]["same_as"]
-        assert "B1" in same_as and "f3" in same_as and "null" in same_as
+        assert "A1" in same_as and "f3" in same_as and "null" in same_as
         assert "earlier attack" in text
         merged = _between(SKILL.read_text(), "### 11. ", "### 12. ")
         assert "`same_as` is another attack" in merged
@@ -569,8 +569,8 @@ class TestProcedureCallsTheScripts:
         # and refuses one written beside that entry.
         assert "write no draft" in section
 
-    def test_stage_battle_testing_runs_for_the_findings_pass_or_the_battle_test(self):
-        """Stage Battle Testing used to run only when `battle` was asked, so no finding
+    def test_stage_attacks_runs_for_the_findings_pass_or_the_battle_test(self):
+        """Stage Attacks used to run only when `battle` was asked, so no finding
         was tried by running in an ordinary review-and-test."""
         step = _between(SKILL.read_text(), "### 7. ", "### 8. ")
         assert "review-findings.json" in step
@@ -580,8 +580,8 @@ class TestProcedureCallsTheScripts:
         assert "`battle`" in step and "`battle_skipped`" in step
         assert "Battle test: <asked | not asked | asked, and not possible:" in step
 
-    def test_stage_battle_testing_is_told_what_the_findings_pass_covers(self):
-        text = STAGE_BATTLE_TESTING.read_text()
+    def test_stage_attacks_is_told_what_the_findings_pass_covers(self):
+        text = STAGE_ATTACKS.read_text()
         covered = _between(text, "### The findings pass", "### The battle test")
         for severity in result.FINDINGS_PASS_SEVERITIES:
             assert f"`{severity}`" in covered, severity

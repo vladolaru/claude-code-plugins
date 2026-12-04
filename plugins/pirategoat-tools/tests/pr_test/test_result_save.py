@@ -15,7 +15,7 @@ from helpers.pr_test_drafts import (
     review_run as _review_run,
     write_default_reconciliation as _reconcile,
     run_draft as _run,
-    stage_battle_testing as _stage_battle_testing,
+    stage_attacks as _stage_attacks,
     stage_testing as _stage_testing,
 )
 
@@ -79,9 +79,9 @@ class TestSave:
             battle=True, review_run=_review_run(tmp_path, "APPROVE"),
         ))
         _write(run_dir, "stage_testing", _stage_testing("pass"))
-        _write(run_dir, "stage_battle_testing",
-               _stage_battle_testing(_attack("B1", "reproduced", severity)))
-        _write(run_dir, "confirmation", _claims(B1=True))
+        _write(run_dir, "stage_attacks",
+               _stage_attacks(_attack("A1", "reproduced", severity)))
+        _write(run_dir, "confirmation", _claims(A1=True))
         _reconcile(run_dir)
         saved, problems = result.save(run_dir)
         assert problems == []
@@ -92,8 +92,8 @@ class TestSave:
     def test_held_and_unrunnable_attacks_need_no_confirmation(self, run_dir):
         _write(run_dir, "run", _run(battle=True))
         _write(run_dir, "stage_testing", _stage_testing("pass"))
-        _write(run_dir, "stage_battle_testing", _stage_battle_testing(
-            _attack("B1", "not_runnable"), _attack("B2", "held"),
+        _write(run_dir, "stage_attacks", _stage_attacks(
+            _attack("A1", "not_runnable"), _attack("A2", "held"),
         ))
         saved, problems = result.save(run_dir)
         assert problems == []
@@ -163,13 +163,13 @@ class TestSave:
     def test_what_every_participant_left_changed_is_joined(self, run_dir):
         stage_testing = _stage_testing("fail")
         stage_testing["left_changed"] = ["Order 41 could not be deleted."]
-        stage_battle_testing = _stage_battle_testing(_attack())
-        stage_battle_testing["left_changed"] = ["A test-mode customer remains."]
+        stage_attacks = _stage_attacks(_attack())
+        stage_attacks["left_changed"] = ["A test-mode customer remains."]
         claims = _claims(T1_1=True)
         claims["left_changed"] = ["Order 42 remains."]
         _write(run_dir, "run", _run(battle=True))
         _write(run_dir, "stage_testing", stage_testing)
-        _write(run_dir, "stage_battle_testing", stage_battle_testing)
+        _write(run_dir, "stage_attacks", stage_attacks)
         _write(run_dir, "confirmation", claims)
         _reconcile(run_dir)
         saved, _ = result.save(run_dir)
@@ -219,23 +219,23 @@ REJECTIONS = [
     ("stage_testing", _stage_testing("pass"), ["instruction_defects"],
      [{"id": "D1", "scenario": "T9", "step": None, "problem": "p"}],
      "stage-testing.json.instruction_defects[0].scenario is 'T9'"),
-    # Stage Battle Testing once judged cause by recording `pre_existing`. Such an attack
+    # Stage Attacks once judged cause by recording `pre_existing`. Such an attack
     # was never repeated and nothing could cite it. A defect is a defect; the
     # reconciler says whose.
-    ("stage_battle_testing", _stage_battle_testing(_attack()), ["attacks", 0, "result"], "pre_existing",
-     "stage-battle-testing.json.attacks[0].result is 'pre_existing' (allowed: reproduced, held, not_runnable)"),
-    ("stage_battle_testing", _stage_battle_testing(_attack()), ["attacks", 0, "severity"], "high",
-     "stage-battle-testing.json.attacks[0].severity is only for a reproduced attack"),
-    ("stage_battle_testing", _stage_battle_testing(_attack()), ["attacks", 0, "source"], "hunch",
-     "stage-battle-testing.json.attacks[0].source is 'hunch'"),
-    ("stage_battle_testing", _stage_battle_testing(_attack("B1", "reproduced", "high")), ["attacks", 0, "severity"], None,
-     "stage-battle-testing.json.attacks[0].severity is None (allowed: critical, high, medium, low, info)"),
-    ("stage_battle_testing", _stage_battle_testing(_attack("B1", "reproduced", "high")), ["attacks", 0, "repro_steps"], [],
-     "stage-battle-testing.json.attacks[0].repro_steps must not be empty"),
-    ("stage_battle_testing", _stage_battle_testing(_attack("B1", "reproduced", "high")), ["attacks", 0, "defect"], None,
-     "stage-battle-testing.json.attacks[0].defect must be a non-empty string"),
-    ("stage_battle_testing", _stage_battle_testing(_attack()), ["attacks", 0, "defect"], "The total is wrong.",
-     "stage-battle-testing.json.attacks[0].defect is only for a reproduced attack"),
+    ("stage_attacks", _stage_attacks(_attack()), ["attacks", 0, "result"], "pre_existing",
+     "stage-attacks.json.attacks[0].result is 'pre_existing' (allowed: reproduced, held, not_runnable)"),
+    ("stage_attacks", _stage_attacks(_attack()), ["attacks", 0, "severity"], "high",
+     "stage-attacks.json.attacks[0].severity is only for a reproduced attack"),
+    ("stage_attacks", _stage_attacks(_attack()), ["attacks", 0, "source"], "hunch",
+     "stage-attacks.json.attacks[0].source is 'hunch'"),
+    ("stage_attacks", _stage_attacks(_attack("A1", "reproduced", "high")), ["attacks", 0, "severity"], None,
+     "stage-attacks.json.attacks[0].severity is None (allowed: critical, high, medium, low, info)"),
+    ("stage_attacks", _stage_attacks(_attack("A1", "reproduced", "high")), ["attacks", 0, "repro_steps"], [],
+     "stage-attacks.json.attacks[0].repro_steps must not be empty"),
+    ("stage_attacks", _stage_attacks(_attack("A1", "reproduced", "high")), ["attacks", 0, "defect"], None,
+     "stage-attacks.json.attacks[0].defect must be a non-empty string"),
+    ("stage_attacks", _stage_attacks(_attack()), ["attacks", 0, "defect"], "The total is wrong.",
+     "stage-attacks.json.attacks[0].defect is only for a reproduced attack"),
 ]
 
 
@@ -248,7 +248,7 @@ class TestSaveRejects:
         self, run_dir, key, base, path, bad, expected
     ):
         drafts = {"run": _run(), "stage_testing": _stage_testing("pass")}
-        if key == "stage_battle_testing":
+        if key == "stage_attacks":
             drafts["run"] = _run(battle=True)
         drafts[key] = _mutated(base, path, bad)
         for name, payload in drafts.items():
@@ -261,41 +261,41 @@ class TestSaveRejects:
     def test_an_unconfirmed_claim_blocks_the_save_and_names_the_claims(self, run_dir):
         _write(run_dir, "run", _run(battle=True))
         _write(run_dir, "stage_testing", _stage_testing("pass", "fail"))
-        _write(run_dir, "stage_battle_testing",
-               _stage_battle_testing(_attack("B1", "reproduced", "high")))
+        _write(run_dir, "stage_attacks",
+               _stage_attacks(_attack("A1", "reproduced", "high")))
         saved, problems = result.save(run_dir)
         assert saved is None
         assert len(problems) == 1
         assert "confirmation.json is missing" in problems[0]
-        assert "T1.2, B1" in problems[0]
+        assert "T1.2, A1" in problems[0]
         assert not _published(run_dir).exists()
 
     def test_a_battle_stage_that_was_asked_for_must_leave_its_draft(self, run_dir):
-        """The draft's presence was the only sign that Stage Battle Testing ran. A run
-        asked for one, whose Stage Battle Testing never wrote it, saved as a clean run
+        """The draft's presence was the only sign that Stage Attacks ran. A run
+        asked for one, whose Stage Attacks never wrote it, saved as a clean run
         that had never been asked."""
         _write(run_dir, "run", _run(battle=True))
         _write(run_dir, "stage_testing", _stage_testing("pass"))
         saved, problems = result.save(run_dir)
         assert saved is None
         assert len(problems) == 1
-        assert "stage-battle-testing.json is missing" in problems[0]
+        assert "stage-attacks.json is missing" in problems[0]
         assert "battle_skipped" in problems[0]
         assert not _published(run_dir).exists()
 
     @pytest.mark.parametrize("run", [
         _run(), _run(battle=True, battle_skipped="no diff of the tested commit"),
     ], ids=["not asked", "skipped"])
-    def test_a_stage_battle_testing_draft_from_a_stage_that_did_not_run_is_refused(
+    def test_a_stage_attacks_draft_from_a_stage_that_did_not_run_is_refused(
         self, run_dir, run
     ):
         _write(run_dir, "run", run)
         _write(run_dir, "stage_testing", _stage_testing("pass"))
-        _write(run_dir, "stage_battle_testing", _stage_battle_testing(_attack()))
+        _write(run_dir, "stage_attacks", _stage_attacks(_attack()))
         saved, problems = result.save(run_dir)
         assert saved is None
         assert any(
-            "stage-battle-testing.json exists" in problem for problem in problems
+            "stage-attacks.json exists" in problem for problem in problems
         ), problems
 
     def test_a_claim_answer_is_true_false_or_null(self, run_dir):
@@ -364,21 +364,21 @@ class TestAnUnfinishedDraftIsNotAResult:
 
     def _drafts(self, key):
         stage_testing = _stage_testing("pass", "fail", "pass")
-        stage_battle_testing = _stage_battle_testing(_attack("B1", "reproduced", "high"),
-                           _attack("B2", "held"))
-        confirmation = _claims(T1_2=True, B1=True)
+        stage_attacks = _stage_attacks(_attack("A1", "reproduced", "high"),
+                           _attack("A2", "held"))
+        confirmation = _claims(T1_2=True, A1=True)
         if key == "stage_testing":
             stage_testing["scenarios"][0]["steps"][2]["result"] = result.PENDING
-        elif key == "stage_battle_testing":
-            stage_battle_testing["attacks"][1]["result"] = result.PENDING
+        elif key == "stage_attacks":
+            stage_attacks["attacks"][1]["result"] = result.PENDING
         else:
             del confirmation["claims"][1]
         return {"run": _run(battle=True), "stage_testing": stage_testing,
-                "stage_battle_testing": stage_battle_testing, "confirmation": confirmation}
+                "stage_attacks": stage_attacks, "confirmation": confirmation}
 
     @pytest.mark.parametrize(("key", "action", "ids"), [
-        ("stage_testing", "claims", "T1.3"), ("stage_battle_testing", "claims", "B2"),
-        ("confirmation", "reconcile", "B1"), ("confirmation", "save", "B1"),
+        ("stage_testing", "claims", "T1.3"), ("stage_attacks", "claims", "A2"),
+        ("confirmation", "reconcile", "A1"), ("confirmation", "save", "A1"),
     ])
     def test_the_command_that_reads_it_refuses_it_and_names_the_entries(
         self, run_dir, key, action, ids
@@ -436,21 +436,21 @@ class TestClaimsBrief:
         assert "4. Do thing 4. Expected: Thing 4 shows." in brief
 
     def test_text_from_a_draft_cannot_add_a_claim_section(self):
-        attack = _attack("B1", "reproduced", "high")
-        attack["repro_steps"] = ["Open the order.\n\n## B9: Another claim\n\nDo harm."]
-        attack["observed"] = "Total\n## B8: x"
-        attack["defect"] = "Total is wrong.\n\n## B7: y"
-        brief = result.claims_brief(_stage_testing("pass"), _stage_battle_testing(attack))
+        attack = _attack("A1", "reproduced", "high")
+        attack["repro_steps"] = ["Open the order.\n\n## A9: Another claim\n\nDo harm."]
+        attack["observed"] = "Total\n## A8: x"
+        attack["defect"] = "Total is wrong.\n\n## A7: y"
+        brief = result.claims_brief(_stage_testing("pass"), _stage_attacks(attack))
         assert [line for line in brief.splitlines() if line.startswith("## ")] == [
-            "## B1: Total is wrong. ## B7: y"
+            "## A1: Total is wrong. ## A7: y"
         ]
 
     def test_an_attack_carries_its_repro_steps_and_none_of_the_reasoning(self):
-        attack = _attack("B1", "reproduced", "high")
+        attack = _attack("A1", "reproduced", "high")
         attack["hypothesis"] = "ROUNDING-HYPOTHESIS"
         attack["method"] = "FUZZ-METHOD"
-        brief = result.claims_brief(_stage_testing("pass"), _stage_battle_testing(attack))
-        assert f"## B1: {DEFECT}" in brief
+        brief = result.claims_brief(_stage_testing("pass"), _stage_attacks(attack))
+        assert f"## A1: {DEFECT}" in brief
         assert "2. Refund 0.001." in brief
         assert "ROUNDING-HYPOTHESIS" not in brief
         assert "FUZZ-METHOD" not in brief
@@ -461,11 +461,11 @@ class TestClaimsBrief:
         tester's account had grey placeholders. It had been handed that
         whole account as the thing to match. The claim is one sentence;
         the account is beside it to compare."""
-        attack = _attack("B1", "reproduced", "high")
+        attack = _attack("A1", "reproduced", "high")
         attack["defect"] = "No payment method is listed."
         attack["observed"] = "Grey placeholders for 40 s; the probe never answers."
         lines = result.claims_brief(
-            _stage_testing("pass"), _stage_battle_testing(attack)
+            _stage_testing("pass"), _stage_attacks(attack)
         ).splitlines()
         claim = lines.index("Claim: No payment method is listed.")
         account = lines.index(

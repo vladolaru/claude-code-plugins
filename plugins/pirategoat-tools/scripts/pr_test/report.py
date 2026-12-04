@@ -36,7 +36,7 @@ ATTACKS_HEADING = "## Attacks"
 # it records that nobody judged.
 STAGE_LABELS = {
     "stage_testing": "Stage Testing",
-    "stage_battle_testing": "Stage Battle Testing",
+    "stage_attacks": "Stage Attacks",
 }
 RECONCILER = "reconciler"
 STOOD_IN = (*STAGE_LABELS, RECONCILER)
@@ -101,7 +101,7 @@ def _pr_caused(entry):
     return cause_of(entry) == PR_CAUSED
 
 
-ATTACK_ID_RE = re.compile(r"B[1-9][0-9]*")
+ATTACK_ID_RE = re.compile(r"A[1-9][0-9]*")
 SAME_DEFECT = "The same defect as {first}, and counted once with it."
 
 
@@ -134,7 +134,7 @@ def _numbered(items):
 
 
 def step_id(scenario_id, number):
-    """`T1.3` is step 3 of scenario T1. An attack's id (`B2`) has no dot."""
+    """`T1.3` is step 3 of scenario T1. An attack's id (`A2`) has no dot."""
     return f"{scenario_id}.{number}"
 
 
@@ -251,9 +251,9 @@ def _cut(entry):
 
 
 def _attacks(result):
-    """Stage Battle Testing: the findings pass, and the battle test when one was asked.
+    """Stage Attacks: the findings pass, and the battle test when one was asked.
 
-    Shown whenever Stage Battle Testing ran, and also when a battle test was asked for
+    Shown whenever Stage Attacks ran, and also when a battle test was asked for
     and could not run, so that its absence is stated.
     """
     if result["attacks"] is None and not result["battle_skipped"]:

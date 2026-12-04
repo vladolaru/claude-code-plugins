@@ -65,10 +65,10 @@ class TestSummarize:
             _step(3, "fail", False), _step(4, "skipped"),
         ]}]
         attacks = [
-            _attack("B1", "reproduced", "high", True),
-            _attack("B2", "reproduced", "medium", False),
-            _attack("B3", "held"),
-            _attack("B4", "not_runnable"),
+            _attack("A1", "reproduced", "high", True),
+            _attack("A2", "reproduced", "medium", False),
+            _attack("A3", "held"),
+            _attack("A4", "not_runnable"),
         ]
         summary = result.summarize(scenarios, attacks)
         assert summary["steps"] == {"pass": 1, "fail": 2, "blocked": 0, "skipped": 1}
@@ -89,9 +89,9 @@ class TestSummarize:
             _step(1, "fail", True), _step(2, "fail", False), _step(3, "fail"),
         ]}]
         attacks = [
-            _attack("B1", "reproduced", "high", True),
-            _attack("B2", "reproduced", "high", False),
-            _attack("B3", "reproduced", "critical"),
+            _attack("A1", "reproduced", "high", True),
+            _attack("A2", "reproduced", "high", False),
+            _attack("A3", "reproduced", "critical"),
         ]
         summary = result.summarize(scenarios, attacks)
         assert summary["failed_steps_by_cause"]["pr_change"] == 1
@@ -111,40 +111,40 @@ class TestTheUnion:
 
     def test_review_findings_and_new_runtime_defects_are_counted_together(self):
         findings = [_finding(f"f{n}", "medium") for n in (1, 2, 3)]
-        attacks = [_reproduced("B1", "medium"), _reproduced("B2", "medium")]
+        attacks = [_reproduced("A1", "medium"), _reproduced("A2", "medium")]
         assert self._verdict(findings, []) == "comment"
         assert self._verdict([], attacks) == "comment"
         assert self._verdict(findings, attacks) == "request_changes"
 
     def test_a_defect_that_is_a_finding_counts_once_at_the_stricter_severity(self):
         findings = [_finding(f"f{n}", "medium") for n in (1, 2, 3, 4)]
-        same = [_reproduced("B1", "medium", same_as="f1")]
+        same = [_reproduced("A1", "medium", same_as="f1")]
         assert self._verdict(findings, same) == "comment"
-        stricter = [_reproduced("B1", "high", same_as="f1")]
+        stricter = [_reproduced("A1", "high", same_as="f1")]
         assert self._verdict(findings, stricter) == "request_changes"
         # The stricter of the two, so a milder runtime severity lowers nothing.
         assert self._verdict(
-            [_finding("f1", "high")], [_reproduced("B1", "low", same_as="f1")]
+            [_finding("f1", "high")], [_reproduced("A1", "low", same_as="f1")]
         ) == "request_changes"
 
     def test_an_advisory_finding_gates_only_once_the_run_shows_it(self):
         findings = [_finding("f1", "high", channel="advisory")]
         assert self._verdict(findings, []) == "approve"
         assert self._verdict(
-            findings, [_reproduced("B1", "high", same_as="f1")]
+            findings, [_reproduced("A1", "high", same_as="f1")]
         ) == "request_changes"
 
     @pytest.mark.parametrize(("findings", "attacks", "defects", "verdict"), [
-        ([], [_reproduced(f"B{n}", "medium") for n in range(1, 6)],
+        ([], [_reproduced(f"A{n}", "medium") for n in range(1, 6)],
          {"medium": 5}, "request_changes"),
-        ([], [_reproduced("B1", "medium")] + [
-            _reproduced(f"B{n}", "medium", same_as="B1") for n in range(2, 6)
+        ([], [_reproduced("A1", "medium")] + [
+            _reproduced(f"A{n}", "medium", same_as="A1") for n in range(2, 6)
         ], {"medium": 1}, "comment"),
-        ([], [_reproduced("B1", "low"), _reproduced("B2", "high", same_as="B1")],
+        ([], [_reproduced("A1", "low"), _reproduced("A2", "high", same_as="A1")],
          {"high": 1}, "request_changes"),
         ([_finding("f1", "medium")],
-         [_reproduced("B1", "medium", same_as="f1"),
-          _reproduced("B2", "low", same_as="f1")],
+         [_reproduced("A1", "medium", same_as="f1"),
+          _reproduced("A2", "low", same_as="f1")],
          {"medium": 1}, "comment"),
     ], ids=["apart", "one defect", "at its strictest severity", "one finding"])
     def test_attacks_that_found_one_defect_count_once(
@@ -163,9 +163,9 @@ class TestTheUnion:
 
     def test_older_attacks_on_one_defect_are_one_older_defect(self):
         attacks = [
-            _reproduced("B1", "high", cause="pre_existing"),
-            _reproduced("B2", "high", cause="pre_existing", same_as="B1"),
-            _reproduced("B3", "low", cause="pre_existing"),
+            _reproduced("A1", "high", cause="pre_existing"),
+            _reproduced("A2", "high", cause="pre_existing", same_as="A1"),
+            _reproduced("A3", "low", cause="pre_existing"),
         ]
         summary = result.summarize([], attacks, [])
         assert summary["defects_by_other_cause"]["pre_existing"] == 2
@@ -174,7 +174,7 @@ class TestTheUnion:
 
     @pytest.mark.parametrize("cause", ["pre_existing", "environment"])
     def test_a_defect_the_pr_did_not_cause_is_counted_apart(self, cause):
-        attacks = [_reproduced("B1", "critical", cause=cause)]
+        attacks = [_reproduced("A1", "critical", cause=cause)]
         summary = result.summarize([], attacks, [])
         assert summary["union_verdict"] == "approve"
         assert summary["defects_by_other_cause"][cause] == 1

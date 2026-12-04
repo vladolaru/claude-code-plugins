@@ -1,10 +1,10 @@
-# Stage Battle Testing: Reproducing the Findings and Battle Testing the Change
+# Stage Attacks: Reproducing the Findings and Battle Testing the Change
 
 You try to break what this PR changed. Stage Testing followed the author's path; you take every other one. Your job is to show defects so plainly that someone else can repeat them.
 
 You attack the change, not the product. A defect you meet elsewhere is still worth reporting, in the same way; someone else says what caused it.
 
-Stage Battle Testing has two parts. The findings pass runs whenever your brief names review findings. The battle test runs only when your brief says it was asked.
+Stage Attacks has two parts. The findings pass runs whenever your brief names review findings. The battle test runs only when your brief says it was asked.
 
 ## 1. Write the plan before you touch the environment
 
@@ -89,7 +89,7 @@ Clean up as the environment rules say, then write the draft to the path in your 
 {
   "attacks": [
     {
-      "id": "B1",
+      "id": "A1",
       "target": "<the changed behavior under attack>",
       "hypothesis": "<what you expected to go wrong, and why>",
       "method": "<what you did>",
@@ -108,7 +108,7 @@ Clean up as the environment rules say, then write the draft to the path in your 
     {
       "attack": "<the attack you planned, in one line>",
       "reason": "<cannot_run | out_of_scope | shown_by>",
-      "by": "<for shown_by, the step or attack that shows it: T1, T1.2 or B3; otherwise null>",
+      "by": "<for shown_by, the step or attack that shows it: T1, T1.2 or A3; otherwise null>",
       "detail": "<what stands in the way, what it is about, or what makes the other one the same>"
     }
   ],
