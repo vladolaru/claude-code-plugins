@@ -1518,7 +1518,12 @@ class TestStep7SaveReviewBaseline:
             action for action in g["actions"] if action.startswith(recovery_prefix)
         )
         directive = recovery.removeprefix(recovery_prefix)
-        assert re.match(r"(?:re-?)?dispatch\b.*\bre-?check\b", directive, re.IGNORECASE), recovery
+        reviewer = re.escape(missing_reviewer["name"])
+        target = rf"them|the missing (?:agents|reviewers)|`{reviewer}`|{reviewer}"
+        assert re.match(
+            rf"(?:re-?)?dispatch\s+(?:{target})(?=[\s,.;]|$)", directive, re.IGNORECASE
+        ), recovery
+        assert re.search(r"\bre-?check\b", directive, re.IGNORECASE), recovery
 
     @pytest.mark.parametrize("host", ["claude", "codex"])
     def test_a_failed_bootstrap_is_never_dispatched_again(self, mod, tmp_path, host):
