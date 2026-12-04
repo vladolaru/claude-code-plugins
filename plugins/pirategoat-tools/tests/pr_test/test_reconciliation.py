@@ -3,7 +3,7 @@
 A review-and-test run used to end in two results side by side. The
 reconciler judges what neither half could: what caused each confirmed
 failure, which runtime defect is which review finding, and what the run
-showed about every finding and every claim the PR makes about itself.
+showed about every finding and every claim the review rests on.
 `save` checks those judgements against the facts and settles one verdict.
 """
 
@@ -45,7 +45,7 @@ class TestWhatMustBeJudged:
         brief = run_dir / "tmp" / result.RECONCILE_BRIEF
         assert proc.stdout.splitlines() == ["RECONCILE: T1.1", f"BRIEF: {brief}"]
 
-    def test_with_a_review_every_finding_and_every_claim_of_the_pr_is_asked(
+    def test_with_a_review_every_finding_and_every_claim_it_rests_on_is_asked(
         self, run_dir, tmp_path
     ):
         """And the brief puts each under its own heading, with what may be
@@ -65,7 +65,8 @@ class TestWhatMustBeJudged:
         assert proc.stdout.splitlines()[0] == "RECONCILE: T1.2 A1 f1 f2 V1"
         brief = (run_dir / "tmp" / result.RECONCILE_BRIEF).read_text()
         assert [line for line in brief.splitlines() if line.startswith("## ")] == [
-            "## Confirmed claims", "## Review findings", "## The PR's claims",
+            "## Confirmed claims", "## Review findings",
+            "## The claims the review rests on",
             "## Evidence you may cite",
         ]
         claimed = [line.split(" ")[1] for line in section(brief, "## Confirmed claims")
@@ -74,8 +75,8 @@ class TestWhatMustBeJudged:
         assert section(brief, "## Review findings") == [
             "- f1 (high): Refund rounds wrong", "- f2 (low): A finding",
         ]
-        assert section(brief, "## The PR's claims") == [
-            "- V1: Refunds round to two decimals",
+        assert section(brief, "## The claims the review rests on") == [
+            "- V1: Refunds round to two decimals (source: PR description)",
         ]
         confirmed, *citable = section(brief, "## Evidence you may cite")
         assert confirmed.endswith(": T1.2, A1")
@@ -305,7 +306,7 @@ class TestTheJudgementsReachTheResult:
 
 def _base(tmp_path):
     """Drafts with one confirmed failed step, one confirmed defect, one held
-    attack, two findings and one claim of the PR's, and a valid reconciliation."""
+    attack, two findings and one claim the review rests on, and a valid reconciliation."""
     drafts = {
         "run": _reviewed(tmp_path, findings=[finding("f1"), finding("f2")],
                          verify=[("V1", "Refunds round")]),

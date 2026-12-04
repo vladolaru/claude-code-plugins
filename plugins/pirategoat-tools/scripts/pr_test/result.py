@@ -18,7 +18,7 @@ happened and computes the overall verdict.
                            reproduced attack
     tmp/reconciliation.json  the reconciler: the cause of each confirmed
                            claim, and what the run showed about every review
-                           finding and every claim the PR makes about itself
+                           finding and every claim the review rests on
 
 Agents judge the facts (did the step fail, is the defect real, how severe).
 This module does only the arithmetic, and only on confirmed facts. It holds
@@ -122,8 +122,8 @@ CAUSES = tuple(report.CAUSE_LABELS)
 # failure with the PR's change out of the way or the reconciler read the code.
 BASES = tuple(report.BASIS_LABELS)
 PR_CAUSED = report.PR_CAUSED
-# What the run showed about a review finding or a claim the PR makes about
-# itself. One vocabulary for both: for a finding, `supported` means the run
+# What the run showed about a review finding or a claim the review rests
+# on. One vocabulary for both: for a finding, `supported` means the run
 # showed the defect; for a claim, that it showed the claimed behavior.
 RUNTIME_STATUSES = tuple(report.STATUS_LABELS)
 # A finding rated one of these gets an attempt to reproduce it by running,
@@ -959,7 +959,9 @@ def _review_ledger(review_run, problems):
 
 
 def _verify_items(review_run):
-    """The claims the PR makes about itself, from the review's change purpose.
+    """The claims the review rests on, from its change purpose: the Verify
+    items. Some are the author's and some the review's own; `source` is
+    what the review wrote of where each came from.
 
     Empty with no review, and with a purpose that has no Verify tier: those
     are facts about the review, not faults in this run.
@@ -973,7 +975,7 @@ def _verify_items(review_run):
     except (OSError, UnicodeDecodeError):
         return []
     return [
-        {"id": item["id"], "text": item["text"]}
+        {"id": item["id"], "text": item["text"], "source": item["source"]}
         for item in parse_change_purpose(text)["verify"]
     ]
 
@@ -1246,7 +1248,7 @@ def _validate_reconciliation(
         "a claim in the attached review's change purpose", problems,
     )
     # A claim can be false with nothing broken: a held attack may show that
-    # the product changed where the PR said it would not, for the better.
+    # the product changed where the claim said it would not, for the better.
     # So anything that ran may contradict a claim, not only a defect.
     _validate_statuses(
         verify, passing, passing + expected["claims"],
@@ -1639,9 +1641,11 @@ def reconcile_brief(facts):
             for finding in facts["ledger"]
         ] + [""]
     if expected["verify"]:
-        lines += ["## The PR's claims", ""]
+        lines += ["## The claims the review rests on", ""]
         lines += [
-            f"- {item['id']}: {_one_line(item['text'])}" for item in facts["verify"]
+            f"- {item['id']}: {_one_line(item['text'])} "
+            f"(source: {_one_line(item['source'] or 'not stated')})"
+            for item in facts["verify"]
         ] + [""]
     lines += ["## Evidence you may cite", ""]
     lines.append(

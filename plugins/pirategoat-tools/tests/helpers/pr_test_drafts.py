@@ -188,7 +188,7 @@ def reconciliation(claims=(), findings=(), verify=()):
 def write_default_reconciliation(run_dir):
     """Judge everything the drafts in `run_dir` need judged, the plain way:
     every confirmed claim is the PR's and is no finding, and the run
-    exercised no finding and no claim of the PR's. Writes nothing when
+    exercised no finding and no claim the review rests on. Writes nothing when
     there is nothing to judge, or when the run draft says no reconciler
     judged: `save` records that reading itself then."""
     problems = []

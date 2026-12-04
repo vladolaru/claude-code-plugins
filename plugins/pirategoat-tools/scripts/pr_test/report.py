@@ -350,11 +350,12 @@ def _verify_items(result):
     if not result["verify_items"]:
         return []
     return _statuses(
-        "## The PR's claims at runtime",
-        ("Claim", "Text", "At runtime", "Shown by", "Why"),
+        "## The claims the review rests on, at runtime",
+        ("Claim", "Text", "Source", "At runtime", "Shown by", "Why"),
         [
-            (item["id"], item["text"], STATUS_LABELS[item["runtime"]],
-             ", ".join(item["by"]), item["reason"])
+            (item["id"], item["text"], item["source"] or "not stated",
+             STATUS_LABELS[item["runtime"]], ", ".join(item["by"]),
+             item["reason"])
             for item in result["verify_items"]
         ],
     )

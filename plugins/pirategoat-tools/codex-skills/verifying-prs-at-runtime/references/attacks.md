@@ -41,7 +41,7 @@ For **every finding rated `critical`, `high` or `medium`** in the review finding
 Plan every attack worth making, ranked by how much damage each would do if it worked, and run them in that order. There is no fixed number: a small change may deserve five, a change to how money moves may deserve thirty. Mine these in order:
 
 1. **Findings rated lower** whose failure can be seen at runtime. These are not owed: listing one you leave alone under `findings_not_attempted` is allowed and never required.
-2. **Verify items** from the change purpose: the claims the PR makes about itself.
+2. **Verify items** from the change purpose: the claims the review rests on, the author's and its own.
 3. **The edges of what Stage Testing exercised:** empty, huge, malformed, duplicate, concurrent, out of order, the wrong role, a different configuration, interrupted halfway, done twice.
 4. **Code paths the diff changed that Stage Testing never reached.**
 

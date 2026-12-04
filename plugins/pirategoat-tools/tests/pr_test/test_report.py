@@ -369,7 +369,7 @@ class TestSaveWritesTheReport:
 
 class TestTheJudgementsAreShown:
     """What the reconciler judged is in the part a PR comment carries: a
-    status for every finding and every claim of the PR's, and the cause of
+    status for every finding and every claim the review rests on, and the cause of
     every confirmed failure."""
 
     def _sections(self, run_dir, tmp_path, title="Refund rounds wrong"):
@@ -405,11 +405,13 @@ class TestTheJudgementsAreShown:
         assert any(row.startswith("| f2 | A finding | medium | contradicted | A2 |")
                    for row in rows)
 
-    def test_every_claim_of_the_prs_has_a_status(self, run_dir, tmp_path):
+    def test_every_claim_the_review_rests_on_has_a_status_and_its_source(self, run_dir, tmp_path):
         _, text = self._sections(run_dir, tmp_path)
-        rows = _section(text, "## The PR's claims at runtime")
+        rows = _section(text, "## The claims the review rests on, at runtime")
         assert any(
-            row.startswith("| V1 | Refunds round to two decimals | supported | T1.1 |")
+            row.startswith(
+                "| V1 | Refunds round to two decimals | PR description | supported | T1.1 |"
+            )
             for row in rows
         )
 

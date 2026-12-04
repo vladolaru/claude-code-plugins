@@ -56,14 +56,14 @@ Then say whether the claim is the same issue as something already listed. `same_
 
 `contradicted` is the strong word here. Use it only when the step or attack did what the finding describes: the same input, the same state, the same role. An attack near the finding that held is `not_exercised`. A contradicted finding is not withdrawn. It keeps its place and its severity, and the reader sees your evidence beside it.
 
-## 3. What the run showed about each claim the PR makes
+## 3. What the run showed about each claim the review rests on
 
-The change purpose lists what the PR claims about itself. For these the same four words read the other way round, because a claim is something that should hold:
+The change purpose lists the claims the review's verdict rests on. Some are what the author says about the PR, some are the review's own, and each names its source. For these the same four words read the other way round, because a claim is something that should hold:
 
 | `runtime` | When | `by` |
 |---|---|---|
 | `supported` | A passed step or a held attack exercised the claim and it held. | Those passed steps and held attacks. |
-| `contradicted` | A step or an attack shows it does not hold. A claim can be false with nothing broken: the product changed where the PR said it would not, and the change is fine. | Those steps and attacks: confirmed claims, passed steps or held attacks. |
+| `contradicted` | A step or an attack shows it does not hold. A claim can be false with nothing broken: the product changed where the claim said it would not, and the change is fine. | Those steps and attacks: confirmed claims, passed steps or held attacks. |
 | `not_exercised` | The run could have shown it and did not go there. | Empty. |
 | `not_observable` | Running the product cannot show it. | Empty. |
 
