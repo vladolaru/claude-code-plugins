@@ -416,9 +416,11 @@ class TestProcedureCanBeFollowed:
 
     def test_a_screenshot_the_browser_will_not_save_in_place_is_moved(self):
         """Seven of seven subagents that saved a screenshot were first
-        refused the path under `evidence/`."""
+        refused the path under `evidence/`. Said after "save it under
+        `evidence/`", the rule still lost two of three; it now comes with
+        where a browser tool does save."""
         evidence = _between(RULES.read_text(), "## Evidence", "## Driving")
-        assert "screenshot outside" in evidence and "`evidence/`" in evidence
+        assert "saves only inside the clone" in evidence and "`evidence/`" in evidence
 
     def test_the_diff_range_ends_at_the_tested_commit(self):
         """The review records its range with a branch name on the right in

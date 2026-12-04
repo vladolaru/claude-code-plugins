@@ -65,9 +65,9 @@ The words in your draft are copied into a report, and part of that report is pas
 
 ## Evidence
 
-Each claim you make needs evidence someone else can open: a screenshot, a request with its response, a command with its output. Save it under `evidence/` and name its path, relative to the run directory, in your draft. Say what you observed in words with exact values ("Shipping shows $15, expected $5"); a file alone is not an observation.
+Each claim you make needs evidence someone else can open: a screenshot, a request with its response, a command with its output. Say what you observed in words with exact values ("Shipping shows $15, expected $5"); a file alone is not an observation.
 
-A browser tool may refuse to save a screenshot outside its own folder. Save it where the tool allows, then move the file under `evidence/`, and leave no copy in the clone.
+Evidence goes under `evidence/`, and your draft names each file by its path relative to the run directory. A screenshot gets there in two moves. A browser tool saves only inside the clone, and refuses a path under the run directory or a temporary folder. So save the screenshot in the clone first, then move the file under `evidence/`, and leave no copy in the clone.
 
 ## Driving the environment
 
