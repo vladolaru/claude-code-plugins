@@ -193,7 +193,7 @@ def _stricter(first, second):
     return first if SEVERITY_RANK[first] >= SEVERITY_RANK[second] else second
 
 
-def summarize(scenarios, attacks, findings=None):
+def summarize(scenarios, attacks, findings=None, review_verdict=None):
     """Count what happened, and settle the union the verdict is read from.
 
     Only confirmed claims the PR's change caused reach the verdict counts
@@ -214,6 +214,12 @@ def summarize(scenarios, attacks, findings=None):
     is the same issue, plus every confirmed defect that is no finding. A
     finding the run showed stops being advisory: the advisory channel holds
     what a reviewer could not show, and the run showed it.
+
+    `review_verdict` is what that review published. A review whose critic
+    escalated publishes COMMENT over a stricter ledger: it set its findings
+    aside. The union then holds only the findings the run showed, so that
+    nothing but what the run confirmed makes the overall verdict stricter
+    than the review's.
     """
     steps = {result: 0 for result in STEP_RESULTS}
     failed_by_cause = {cause: 0 for cause in CAUSES}
@@ -256,12 +262,19 @@ def summarize(scenarios, attacks, findings=None):
                 shown[key] = severity
             else:
                 union.append({"id": key, "severity": severity})
+    ledger_verdict = publish_verdict(derive_review_state(findings or [])["verdict"])
+    set_aside = review_verdict is not None and (
+        PUBLISHED_VERDICTS.index(ledger_verdict)
+        > PUBLISHED_VERDICTS.index(review_verdict)
+    )
     for finding in findings or []:
         entry = {"id": finding["id"], "severity": finding["severity"],
                  "channel": finding.get("channel")}
         if finding["id"] in shown:
             entry["severity"] = _stricter(entry["severity"], shown[finding["id"]])
             entry["channel"] = None
+        elif set_aside:
+            continue
         union.append(entry)
     return {
         "steps": steps,
@@ -1418,7 +1431,7 @@ def build_result(facts, judgements):
         verify_items = [
             _with_status(item, verify_status[item["id"]]) for item in facts["verify"]
         ]
-    summary = summarize(scenarios, attacks, review_findings)
+    summary = summarize(scenarios, attacks, review_findings, review_verdict)
     overall = overall_verdict(review_verdict, summary)
     return {
         "schema": RESULT_SCHEMA,

@@ -134,6 +134,23 @@ class TestTheUnion:
             findings, [_reproduced("A1", "high", same_as="f1")]
         ) == "request_changes"
 
+    @pytest.mark.parametrize(("findings", "attacks", "overall"), [
+        ([_finding("f1", "high")], [], "COMMENT"),
+        ([_finding("f1", "high")], [_reproduced("A1", "high", same_as="f1")],
+         "REQUEST_CHANGES"),
+        ([_finding(f"f{n}", "medium") for n in (1, 2, 3, 4)],
+         [_reproduced("A1", "medium")], "REQUEST_CHANGES"),
+    ], ids=["set aside, nothing confirmed", "set aside, then shown", "not set aside"])
+    def test_findings_the_review_set_aside_count_only_once_the_run_shows_them(
+        self, findings, attacks, overall
+    ):
+        """A critic's ESCALATE publishes COMMENT over a ledger that asks for
+        changes. Laddered again here, that ledger made the overall verdict
+        REQUEST_CHANGES with every step passed and nothing reproduced. A
+        review that published what its ledger says keeps every finding."""
+        summary = result.summarize([], attacks, findings, "COMMENT")
+        assert result.overall_verdict("COMMENT", summary) == overall
+
     @pytest.mark.parametrize(("findings", "attacks", "defects", "verdict"), [
         ([], [_reproduced(f"A{n}", "medium") for n in range(1, 6)],
          {"medium": 5}, "request_changes"),
