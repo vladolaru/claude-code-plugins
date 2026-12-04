@@ -405,7 +405,7 @@ class TestTheJudgementsAreShown:
         assert any(row.startswith("| f2 | A finding | medium | contradicted | A2 |")
                    for row in rows)
 
-    def test_every_claim_the_review_rests_on_has_a_status_and_its_source(self, run_dir, tmp_path):
+    def test_every_claim_the_review_rests_on_has_a_status_and_where_it_came_from(self, run_dir, tmp_path):
         _, text = self._sections(run_dir, tmp_path)
         rows = _section(text, "## The claims the review rests on, at runtime")
         assert any(

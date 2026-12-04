@@ -960,8 +960,10 @@ def _review_ledger(review_run, problems):
 
 def _verify_items(review_run):
     """The claims the review rests on, from its change purpose: the Verify
-    items. Some are the author's and some the review's own; `source` is
-    what the review wrote of where each came from.
+    items. Some are the author's and some the review's own; `came_from` is
+    what the review wrote of where it took each from. The review calls that
+    the item's source. Here `source` is already an attack's field, what the
+    attack was aimed at, so the claim's field has a name of its own.
 
     Empty with no review, and with a purpose that has no Verify tier: those
     are facts about the review, not faults in this run.
@@ -975,7 +977,7 @@ def _verify_items(review_run):
     except (OSError, UnicodeDecodeError):
         return []
     return [
-        {"id": item["id"], "text": item["text"], "source": item["source"]}
+        {"id": item["id"], "text": item["text"], "came_from": item["source"]}
         for item in parse_change_purpose(text)["verify"]
     ]
 
@@ -1644,7 +1646,7 @@ def reconcile_brief(facts):
         lines += ["## The claims the review rests on", ""]
         lines += [
             f"- {item['id']}: {_one_line(item['text'])} "
-            f"(source: {_one_line(item['source'] or 'not stated')})"
+            f"(came from: {_one_line(item['came_from'] or 'not stated')})"
             for item in facts["verify"]
         ] + [""]
     lines += ["## Evidence you may cite", ""]

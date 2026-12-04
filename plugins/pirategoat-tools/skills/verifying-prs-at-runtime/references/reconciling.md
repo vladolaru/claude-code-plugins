@@ -58,7 +58,7 @@ Then say whether the claim is the same issue as something already listed. `same_
 
 ## 3. What the run showed about each claim the review rests on
 
-The change purpose lists the claims the review's verdict rests on. Some are what the author says about the PR, some are the review's own, and each names its source. For these the same four words read the other way round, because a claim is something that should hold:
+The change purpose lists the claims the review's verdict rests on. Some are what the author says about the PR, some are the review's own, and each says where it came from. For these the same four words read the other way round, because a claim is something that should hold:
 
 | `runtime` | When | `by` |
 |---|---|---|

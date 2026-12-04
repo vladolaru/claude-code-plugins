@@ -76,7 +76,7 @@ class TestWhatMustBeJudged:
             "- f1 (high): Refund rounds wrong", "- f2 (low): A finding",
         ]
         assert section(brief, "## The claims the review rests on") == [
-            "- V1: Refunds round to two decimals (source: PR description)",
+            "- V1: Refunds round to two decimals (came from: PR description)",
         ]
         confirmed, *citable = section(brief, "## Evidence you may cite")
         assert confirmed.endswith(": T1.2, A1")

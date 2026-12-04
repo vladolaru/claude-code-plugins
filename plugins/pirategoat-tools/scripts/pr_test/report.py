@@ -351,9 +351,9 @@ def _verify_items(result):
         return []
     return _statuses(
         "## The claims the review rests on, at runtime",
-        ("Claim", "Text", "Source", "At runtime", "Shown by", "Why"),
+        ("Claim", "Text", "Came from", "At runtime", "Shown by", "Why"),
         [
-            (item["id"], item["text"], item["source"] or "not stated",
+            (item["id"], item["text"], item["came_from"] or "not stated",
              STATUS_LABELS[item["runtime"]], ", ".join(item["by"]),
              item["reason"])
             for item in result["verify_items"]
