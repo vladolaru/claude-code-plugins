@@ -11,7 +11,6 @@ Output: JSON to stdout with original_branch, stash_ref, was_dirty, checkout_ok.
 import argparse
 import json
 import subprocess
-import sys
 
 
 # ---------------------------------------------------------------------------
@@ -96,7 +95,12 @@ def setup_workspace(pr_number, gh_cmd="gh"):
 
     # 1. Record current branch
     branch = _run_cmd(["git", "branch", "--show-current"])
-    if branch is not None:
+    if branch == "":
+        # No branch is checked out (a detached HEAD). The commit is what to
+        # go back to; left empty, step 12 would report nothing to restore
+        # and the stash below would never be popped.
+        branch = _run_cmd(["git", "rev-parse", "HEAD"])
+    if branch:
         result["original_branch"] = branch
 
     # 2. Check for dirty state

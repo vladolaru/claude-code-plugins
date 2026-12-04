@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Every command now shows the arguments it takes while you type it: after its name in Claude Code, and at the start of its line in Codex's skill picker.
 
+### Fixed
+
+- `/pr-review` started with no branch checked out (a detached commit) now offers to go back to that commit and pop its stash when it ends. It used to report nothing to restore.
+
 ## [1.124.3] - 2026-11-30
 
 ### Fixed
