@@ -46,4 +46,4 @@ A build outlives the checkout. When `/pr-test` built the PR, its last message na
 
 When `/pr-test` says this run started the environment, stop it the way that message names, after the rebuild and its check, and tell the user it is stopped again.
 
-End by giving the user the review's verdict, the runtime verdict line, and the paths of the review report, the runtime report and the merged comment draft.
+End by giving the user the review's verdict, the runtime verdict line word for word, and the paths of the review report, the runtime report and the merged comment draft.
