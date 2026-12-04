@@ -1,5 +1,6 @@
 """Tests for ecosystem cache manager."""
 
+import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -145,14 +146,26 @@ def test_slot_identity_reads_a_version_file_with_invalid_utf8(tmp_path, monkeypa
     assert slot_identity("wordpress")["version"] == "6.9"
 
 
-def test_slot_identity_reports_no_refresh_without_a_readable_marker(wordpress_slot):
-    """Refresh time is unknown when the marker is missing or unreadable."""
+def test_slot_identity_reports_no_refresh_without_a_readable_marker(wordpress_slot, cache_clock):
+    """Identity needs a marker, while the freshness check can use the slot's mtime."""
     wordpress_slot.mkdir(parents=True)
     assert manager.slot_identity("wordpress")["refreshed"] is None
 
     # Reading a directory as a file fails even for a privileged runner.
-    (wordpress_slot / ".last_updated").mkdir()
+    marker = wordpress_slot / ".last_updated"
+    marker.mkdir()
     assert manager.slot_identity("wordpress")["refreshed"] is None
+
+    slot_mtime = cache_clock - 1800
+    marker_mtime = cache_clock - 2 * 86400
+    os.utime(wordpress_slot, (slot_mtime, slot_mtime))
+    os.utime(marker, (marker_mtime, marker_mtime))
+    with mock.patch("hosts.cache.manager.subprocess.run") as git:
+        result = manager.ensure_fresh("wordpress")
+
+    assert result["action"] == "fresh"
+    assert result["ok"] is True
+    git.assert_not_called()
 
 
 def test_slot_identity_survives_a_missing_git_binary(tmp_path, monkeypatch):
