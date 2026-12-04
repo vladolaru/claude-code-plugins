@@ -5,9 +5,6 @@ from pathlib import Path
 
 BENCH = Path(__file__).resolve().parents[1] / "bench"
 ENTRY = BENCH / "imgbench.py"
-sys.path.insert(0, str(BENCH))
-
-from imgbench import manifest as MF, paths as P  # noqa: E402
 
 
 def test_build_edge_and_synthetic_categories_twice_gives_identical_bytes(tmp_path):
@@ -33,6 +30,10 @@ def test_an_unknown_category_is_a_usage_error(tmp_path):
 
 
 def test_categories_without_downloads_are_skipped_and_the_rest_are_kept(tmp_path, factory, monkeypatch):
+    with monkeypatch.context() as imports:
+        imports.syspath_prepend(str(BENCH))
+        from imgbench import manifest as MF, paths as P
+
     monkeypatch.setenv("IMGOPT_CACHE", str(tmp_path / "c"))
     corpus = P.corpus_dir()
     icon = corpus / "icon" / "kept.png"
@@ -46,9 +47,11 @@ def test_categories_without_downloads_are_skipped_and_the_rest_are_kept(tmp_path
     result = run(tmp_path, "--only", "gpl-asset,photo-camera")
 
     assert result.returncode == 0, result.stderr
-    skipped = [line.split()[0] for line in result.stdout.splitlines() if line.endswith("skipped: run fetch first")]
-    assert sorted(skipped) == [
+    skip_note = "skipped: run fetch first"
+    assert result.stdout.count(skip_note) == 7
+    skipped = {line.split()[0] for line in result.stdout.splitlines() if skip_note in line}
+    assert skipped == {
         "gpl-asset", "jpeg-recompressed", "phone-upload", "photo-camera", "photo-small", "png-master", "product-plain",
-    ]
+    }
     assert MF.read(corpus) == [entry]
     assert icon.read_bytes() == original
