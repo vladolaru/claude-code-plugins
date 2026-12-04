@@ -308,10 +308,13 @@ class TestThePartAPrCommentCarries:
 
 class TestSaveWritesTheReport:
     def test_save_renders_the_report_beside_the_result(self, run_dir):
+        """The one test that runs the file itself, from a directory that is
+        no checkout: the skill runs it from the clone under test, never from
+        this repository."""
         write_drafts(run_dir, run=run_draft(), stage_t=stage_t("pass"))
         proc = subprocess.run(
             [sys.executable, str(SCRIPT), "save", "--run-dir", str(run_dir)],
-            capture_output=True, text=True,
+            capture_output=True, text=True, cwd=run_dir.parent,
         )
         written = run_dir / "runtime-report.md"
         saved = json.loads((run_dir / "runtime-result.json").read_text())
