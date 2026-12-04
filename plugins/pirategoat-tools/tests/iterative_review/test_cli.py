@@ -37,8 +37,24 @@ def _round_artifact(output_dir, round_num, key):
     return path
 
 
+@pytest.fixture
+def authenticated_codex(tmp_path, monkeypatch):
+    """Keep the CLI's preflight real and allow only an inert status command."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    codex = bin_dir / "codex"
+    codex.write_text(
+        '#!/bin/sh\n[ "$#" -eq 2 ] && [ "$1" = login ] && [ "$2" = status ]\n'
+    )
+    codex.chmod(0o700)
+    monkeypatch.setenv("PATH", str(bin_dir))
+    monkeypatch.chdir(tmp_path)
+
+
 class TestCLIParsing:
-    def test_review_action_requires_merge_base_on_round_1(self, tmp_path, monkeypatch, capsys):
+    def test_review_action_requires_merge_base_on_round_1(
+        self, tmp_path, monkeypatch, capsys, authenticated_codex,
+    ):
         """Round 1 requires --merge-base."""
         monkeypatch.setattr(sys, "argv", [
             "__main__.py", "--action", "review", "--round", "1",
@@ -46,11 +62,12 @@ class TestCLIParsing:
         ])
         with pytest.raises(SystemExit) as exc:
             main_mod.main()
-        assert exc.value.code != 0
-        stderr = capsys.readouterr().err.lower()
-        assert "merge-base" in stderr or "required" in stderr
+        assert exc.value.code == 2
+        assert "--merge-base is required" in capsys.readouterr().err
 
-    def test_review_round2_rejects_missing_state(self, tmp_path, monkeypatch, capsys):
+    def test_review_round2_rejects_missing_state(
+        self, tmp_path, monkeypatch, capsys, authenticated_codex,
+    ):
         """Round 2+ fails fast when no persisted state exists."""
         d = tmp_path / "code-review"
         d.mkdir()
@@ -60,7 +77,7 @@ class TestCLIParsing:
         ])
         with pytest.raises(SystemExit) as exc:
             main_mod.main()
-        assert exc.value.code != 0
+        assert exc.value.code == 2
         assert "round 1 must run first" in capsys.readouterr().err.lower()
 
     def test_advance_action_requires_output_dir(self, monkeypatch, capsys):

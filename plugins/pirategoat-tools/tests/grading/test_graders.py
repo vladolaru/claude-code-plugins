@@ -168,10 +168,11 @@ class TestGradeReviewJson:
         assert not result.passed
         assert result.failures == ["review verdict does not match its findings"]
 
-    def test_missing_file_fails(self):
-        result = grade_review_json("/nonexistent/path.json")
+    def test_missing_file_fails(self, tmp_path):
+        path = tmp_path / "review.json"
+        result = grade_review_json(str(path))
         assert not result.passed
-        assert any("does not exist" in f for f in result.failures)
+        assert result.failures == [f"File does not exist: {path}"]
 
     def test_invalid_json_fails(self, tmp_dir):
         path = os.path.join(tmp_dir, "bad.json")
@@ -241,9 +242,11 @@ class TestGradeReviewMarkdown:
         result = grade_review_markdown(path)
         assert result.passed, f"Failures: {result.failures}"
 
-    def test_missing_file_fails(self):
-        result = grade_review_markdown("/nonexistent/review.md")
+    def test_missing_file_fails(self, tmp_path):
+        path = tmp_path / "review.md"
+        result = grade_review_markdown(str(path))
         assert not result.passed
+        assert result.failures == [f"File does not exist: {path}"]
 
     def test_missing_header_fails(self, tmp_dir):
         path = os.path.join(tmp_dir, "no-header.md")

@@ -14,6 +14,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 
@@ -472,7 +473,7 @@ class TestDispatchIdentity:
         assert "python3 /x/bootstrap.py --agent security-reviewer" in prompt
         assert "scope and output contract" in prompt
 
-    def test_dispatch_cmd_runs_the_session_as_the_plugin_agent(self):
+    def test_dispatch_cmd_runs_the_session_as_the_plugin_agent(self, tmp_path, monkeypatch):
         # --agent makes the session BE the reviewer (no orchestrating parent
         # whose artifacts could be misattributed); the shim --plugin-dir
         # resolves the namespaced agent to the WORKTREE definitions (the
@@ -480,20 +481,24 @@ class TestDispatchIdentity:
         # nothing and the installed user-scope copy would answer instead);
         # --setting-sources project excludes that installed copy plus user
         # hooks/memory; JSON output carries per-run model-usage evidence.
-        cmd = _eval_mod.build_dispatch_cmd("/bin/claude", "security-reviewer", "P")
-        assert cmd[0] == "/bin/claude"
-        agent_flag = cmd.index("--agent")
-        assert cmd[agent_flag + 1] == "pirategoat-tools:security-reviewer"
-        sources_flag = cmd.index("--setting-sources")
-        assert cmd[sources_flag + 1] == "project"
-        fmt_flag = cmd.index("--output-format")
-        assert cmd[fmt_flag + 1] == "json"
-        assert cmd[-1] == "P"
-        shim = Path(cmd[cmd.index("--plugin-dir") + 1])
-        manifest = json.loads((shim / ".claude-plugin" / "plugin.json").read_text())
-        assert manifest["name"] == "pirategoat-tools"
-        agents_link = shim / "agents"
-        assert agents_link.resolve() == (_eval_mod.PLUGIN_ROOT / "agents").resolve()
+        with TemporaryDirectory(dir=tmp_path) as shim_root, monkeypatch.context() as scoped:
+            scoped.setattr(_eval_mod, "_PLUGIN_SHIM_DIR", None)
+            scoped.setattr(_eval_mod.tempfile, "tempdir", shim_root)
+            cmd = _eval_mod.build_dispatch_cmd("/bin/claude", "security-reviewer", "P")
+            assert cmd[0] == "/bin/claude"
+            agent_flag = cmd.index("--agent")
+            assert cmd[agent_flag + 1] == "pirategoat-tools:security-reviewer"
+            sources_flag = cmd.index("--setting-sources")
+            assert cmd[sources_flag + 1] == "project"
+            fmt_flag = cmd.index("--output-format")
+            assert cmd[fmt_flag + 1] == "json"
+            assert cmd[-1] == "P"
+            shim = Path(cmd[cmd.index("--plugin-dir") + 1])
+            assert shim.parent == Path(shim_root)
+            manifest = json.loads((shim / ".claude-plugin" / "plugin.json").read_text())
+            assert manifest["name"] == "pirategoat-tools"
+            agents_link = shim / "agents"
+            assert agents_link.resolve() == (_eval_mod.PLUGIN_ROOT / "agents").resolve()
 
     @pytest.mark.parametrize(
         "returncode,is_error",

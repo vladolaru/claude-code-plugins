@@ -126,12 +126,16 @@ class TestEmitterHelpers:
 
 
 class TestErrorResilience:
-    def test_never_throws_on_bad_path(self, mod):
-        emitter = mod.PipelineEventEmitter("/nonexistent/path/that/does/not/exist")
-        # Should not raise
+    def test_never_throws_on_bad_path(self, mod, tmp_path):
+        output_dir = tmp_path / "blocked"
+        output_dir.write_text("existing file")
+        emitter = mod.PipelineEventEmitter(str(output_dir))
+
         emitter.emit("test", {})
         emitter.milestone("test", step=1)
         emitter.deliverable("test")
+
+        assert output_dir.read_text() == "existing file"
 
     def test_never_throws_on_unserializable_data(self, mod, tmp_path):
         emitter = mod.PipelineEventEmitter(str(tmp_path))

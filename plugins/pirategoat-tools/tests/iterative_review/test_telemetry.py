@@ -37,8 +37,12 @@ class TestProgressLog:
         assert e2["diff_lines"] == 500
 
     def test_progress_never_raises(self, tmp_path):
-        t = ReviewTelemetry("/nonexistent/path/unlikely")
-        t.progress("should_not_crash", round=1)  # best-effort
+        progress_path = iterative_artifact_path(tmp_path, "progress")
+        progress_path.mkdir(parents=True)
+
+        ReviewTelemetry(tmp_path).progress("should_not_crash", round=1)
+
+        assert list(progress_path.iterdir()) == []
 
 
 class TestPipelineEvents:
