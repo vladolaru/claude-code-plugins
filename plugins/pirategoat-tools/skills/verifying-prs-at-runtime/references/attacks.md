@@ -71,6 +71,8 @@ Perform each attack from the state the environment was in when you started, and 
 | `held` | You performed the attack and the product behaved correctly. |
 | `not_runnable` | You could not perform the attack. Say why in `observed`. |
 
+**An attack on a finding answers the finding.** When the product does what the finding says it does, the outcome it predicts included, the result is `reproduced`, even where no harm follows: a finding may say only that a check is missing or that a request is let through, and predict nothing worse. Then the `defect` sentence says what the product does and that you saw nothing worse follow, and the severity is yours to rate (`info` when nobody is harmed). `held` on a finding means the product did not do what the finding says. A finding you showed to be true and recorded as `held`, because the outcome was harmless, is reported as never exercised: nobody repeats a `held` attack, and nothing can cite it as support.
+
 For every attack, record what you observed with exact values.
 
 A `reproduced` attack also carries:
