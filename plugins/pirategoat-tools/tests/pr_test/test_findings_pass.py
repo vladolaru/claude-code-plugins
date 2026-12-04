@@ -148,13 +148,15 @@ class TestACutNeedsAReason:
     number fits neither. There is none now; a cut has to say why."""
 
     def _save(self, run_dir, *cuts):
-        draft = stage_attacks(attack("A1", "held"), attack("A2", "held"))
+        draft = stage_attacks(attack("A1", "held"), attack("A2", "held"),
+                              attack("A3", "not_runnable"))
         draft["cut"] = list(cuts)
         return _save(run_dir, run=run_draft(battle=True),
-                     stage_testing=stage_testing("pass", "pass"), stage_attacks=draft)
+                     stage_testing=stage_testing("pass", "pass", "skipped"),
+                     stage_attacks=draft)
 
     @pytest.mark.parametrize("by", ["A2", "T1", "T1.2"])
-    def test_a_cut_shown_by_another_names_a_step_or_attack_that_exists(
+    def test_a_cut_shown_by_another_names_a_step_or_attack_that_ran(
         self, run_dir, by
     ):
         saved, problems = self._save(
@@ -172,7 +174,10 @@ class TestACutNeedsAReason:
         (cut(reason="shown_by", by=None),
          "cut[0].by must name the step or attack that shows it"),
         (cut(reason="shown_by", by="A9"),
-         "cut[0].by is 'A9', which is not a step or an attack in this run"),
+         "cut[0].by is 'A9', which is not a step or an attack that ran in this run"),
+        # An attack that could not run and a skipped step show nothing.
+        (cut(reason="shown_by", by="A3"), "cut[0].by is 'A3', which is not"),
+        (cut(reason="shown_by", by="T1.3"), "cut[0].by is 'T1.3', which is not"),
         (cut(reason="cannot_run", by="A1"), "cut[0].by is only for shown_by; use null"),
         (cut(detail=""), "cut[0].detail must be a non-empty string"),
         ("Skipped for time.", "cut[0] must be an object"),

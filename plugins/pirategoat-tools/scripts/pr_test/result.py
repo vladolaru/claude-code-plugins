@@ -791,18 +791,27 @@ def _validate_findings_pass(stage, ledger, battle_ran, problems):
 
 def _validate_cuts(stage_attacks, stage_testing, problems):
     """A cut that says another step or attack shows the same thing names one
-    that exists. Called only on drafts with no problem of their own."""
-    known = {attack["id"] for attack in stage_attacks["attacks"]}
+    that ran: a step that passed or failed, an attack that held or was
+    reproduced, or a scenario with such a step. One that was skipped, blocked
+    or not runnable shows nothing. Called only on drafts with no problem of
+    their own."""
+    ran = {
+        attack["id"] for attack in stage_attacks["attacks"]
+        if attack["result"] in ("held", "reproduced")
+    }
     for scenario in stage_testing["scenarios"]:
-        known.add(scenario["id"])
-        known.update(
-            report.step_id(scenario["id"], step["n"]) for step in scenario["steps"]
-        )
+        steps = {
+            report.step_id(scenario["id"], step["n"])
+            for step in scenario["steps"] if step["result"] in ("pass", "fail")
+        }
+        if steps:
+            ran |= steps | {scenario["id"]}
     for index, entry in enumerate(stage_attacks["cut"]):
-        if entry["reason"] == "shown_by" and entry["by"] not in known:
+        if entry["reason"] == "shown_by" and entry["by"] not in ran:
             problems.append(
                 f"{DRAFT_FILES['stage_attacks']}.cut[{index}].by is "
-                f"{entry['by']!r}, which is not a step or an attack in this run"
+                f"{entry['by']!r}, which is not a step or an attack that ran "
+                "in this run"
             )
 
 
