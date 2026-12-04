@@ -3,7 +3,11 @@ import subprocess
 import sys
 from pathlib import Path
 
-ENTRY = Path(__file__).resolve().parents[1] / "bench" / "imgbench.py"
+BENCH = Path(__file__).resolve().parents[1] / "bench"
+ENTRY = BENCH / "imgbench.py"
+sys.path.insert(0, str(BENCH))
+
+from imgbench import manifest as MF, paths as P  # noqa: E402
 
 
 def test_build_edge_and_synthetic_categories_twice_gives_identical_bytes(tmp_path):
@@ -28,11 +32,23 @@ def test_an_unknown_category_is_a_usage_error(tmp_path):
     assert result.returncode == 2 and "nope" in result.stdout
 
 
-def test_categories_without_downloads_are_skipped_and_the_rest_are_kept(tmp_path):
-    first = run(tmp_path, "--only", "icon")
-    assert first.returncode == 0, first.stderr
-    second = run(tmp_path, "--only", "gpl-asset,photo-camera")
-    assert second.returncode == 0, second.stderr
-    assert second.stdout.count("skipped: run fetch first") == 7  # gpl-asset and the six photo categories
-    corpus = next((tmp_path / "c" / "bench").glob("corpus-v*"))
-    assert {e["category"] for e in json.loads((corpus / "corpus.json").read_text())} == {"icon"}
+def test_categories_without_downloads_are_skipped_and_the_rest_are_kept(tmp_path, factory, monkeypatch):
+    monkeypatch.setenv("IMGOPT_CACHE", str(tmp_path / "c"))
+    corpus = P.corpus_dir()
+    icon = corpus / "icon" / "kept.png"
+    icon.parent.mkdir(parents=True)
+    factory.logo(size=(16, 16)).rename(icon)
+    original = icon.read_bytes()
+    entry = MF.entry_for(icon, corpus, category="icon", origin="synthetic", transform="16 px test icon",
+                         license="MIT (generated)")
+    MF.write([entry], corpus)
+
+    result = run(tmp_path, "--only", "gpl-asset,photo-camera")
+
+    assert result.returncode == 0, result.stderr
+    skipped = [line.split()[0] for line in result.stdout.splitlines() if line.endswith("skipped: run fetch first")]
+    assert sorted(skipped) == [
+        "gpl-asset", "jpeg-recompressed", "phone-upload", "photo-camera", "photo-small", "png-master", "product-plain",
+    ]
+    assert MF.read(corpus) == [entry]
+    assert icon.read_bytes() == original
