@@ -158,6 +158,15 @@ class TestSetupWorkspace:
         assert result["checkout_ok"] is True
         assert [c for c in seen if "pr checkout" in c] == ["ghe pr checkout 42"]
 
+    def test_with_no_branch_checked_out_the_commit_is_what_to_go_back_to(self, mod):
+        """On a detached HEAD `git branch --show-current` prints nothing. An
+        empty original branch read as "nothing to restore" at step 12, so
+        the stash was never popped and the clone stayed on the PR."""
+        result = _setup(mod, {
+            **CLEAN, "branch --show-current": "", "rev-parse HEAD": "0a1b2c3d",
+        })
+        assert result["original_branch"] == "0a1b2c3d"
+
     def test_branch_detection_failure(self, mod):
         """If branch detection fails, falls back to 'unknown'."""
         result = _setup(mod, {**CLEAN, "branch --show-current": None})

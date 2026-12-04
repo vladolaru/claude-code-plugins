@@ -7,8 +7,6 @@ Deterministic, no model calls.  Uses importlib because the module name has hyphe
 import importlib.util
 import json
 import os
-import sys
-import tempfile
 from pathlib import Path
 
 import pytest

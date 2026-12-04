@@ -28,20 +28,15 @@ PROFILE = "pirategoat-tools-dev"
 USER_CONFIG = 'model = "the-users-own"\n'
 
 
-@pytest.fixture
-def codex_home(tmp_path):
-    home = tmp_path / "codex-home"
-    home.mkdir()
-    (home / "config.toml").write_text(USER_CONFIG)
-    return home
-
-
-@pytest.fixture
-def run_wrapper(tmp_path, codex_home):
-    """Run the wrapper with a stand-in `codex` that writes its argv to a file."""
-    bin_dir = tmp_path / "bin"
+def _harness(root):
+    """A Codex home under `root`, and a function that runs the wrapper
+    against it with a stand-in `codex` that writes its argv to a file."""
+    codex_home = root / "codex-home"
+    codex_home.mkdir()
+    (codex_home / "config.toml").write_text(USER_CONFIG)
+    bin_dir = root / "bin"
     bin_dir.mkdir()
-    argv_file = tmp_path / "codex-argv.json"
+    argv_file = root / "codex-argv.json"
     fake = bin_dir / "codex"
     fake.write_text(
         "#!/usr/bin/env python3\n"
@@ -53,7 +48,7 @@ def run_wrapper(tmp_path, codex_home):
     def run(*args):
         result = subprocess.run(
             [str(WRAPPER), *args],
-            cwd=tmp_path,
+            cwd=root,
             env={
                 **os.environ,
                 "CODEX_HOME": str(codex_home),
@@ -66,7 +61,31 @@ def run_wrapper(tmp_path, codex_home):
         argv = json.loads(argv_file.read_text()) if argv_file.exists() else None
         return result, argv
 
-    return run
+    return codex_home, run
+
+
+@pytest.fixture
+def harness(tmp_path):
+    return _harness(tmp_path)
+
+
+@pytest.fixture
+def codex_home(harness):
+    return harness[0]
+
+
+@pytest.fixture
+def run_wrapper(harness):
+    return harness[1]
+
+
+@pytest.fixture(scope="module")
+def first_run(tmp_path_factory):
+    """(Codex home, result, argv) of one run into an untouched Codex home,
+    shared by the tests that only read what it left: each run copies the
+    whole plugin."""
+    codex_home, run = _harness(tmp_path_factory.mktemp("first-run"))
+    return (codex_home, *run("exec", "review this branch"))
 
 
 def _copy(codex_home):
@@ -75,8 +94,8 @@ def _copy(codex_home):
     )
 
 
-def test_starts_codex_with_the_profile_and_passes_arguments_through(run_wrapper):
-    result, argv = run_wrapper("exec", "review this branch")
+def test_starts_codex_with_the_profile_and_passes_arguments_through(first_run):
+    _, result, argv = first_run
     assert result.returncode == 0, result.stderr
     assert argv == [
         "--profile",
@@ -88,8 +107,8 @@ def test_starts_codex_with_the_profile_and_passes_arguments_through(run_wrapper)
     ]
 
 
-def test_the_profile_enables_the_copy_and_disables_the_release(run_wrapper, codex_home):
-    run_wrapper()
+def test_the_profile_enables_the_copy_and_disables_the_release(first_run):
+    codex_home = first_run[0]
     profile = (codex_home / f"{PROFILE}.config.toml").read_text()
     assert (
         f'[plugins."pirategoat-tools@{MARKETPLACE}-dev"]\nenabled = true' in profile
@@ -97,15 +116,15 @@ def test_the_profile_enables_the_copy_and_disables_the_release(run_wrapper, code
     assert f'[plugins."pirategoat-tools@{MARKETPLACE}"]\nenabled = false' in profile
 
 
-def test_the_users_config_is_never_written(run_wrapper, codex_home):
+def test_the_users_config_is_never_written(first_run):
     """A plain `codex` reads only config.toml. While that file does not name
     the copy, Codex does not count the copy as installed."""
-    run_wrapper()
+    codex_home = first_run[0]
     assert (codex_home / "config.toml").read_text() == USER_CONFIG
 
 
-def test_the_copy_is_the_working_tree_under_the_manifests_version(run_wrapper, codex_home):
-    run_wrapper()
+def test_the_copy_is_the_working_tree_under_the_manifests_version(first_run):
+    codex_home = first_run[0]
     copy = _copy(codex_home) / VERSION
     assert (copy / ".codex-plugin" / "plugin.json").is_file()
     assert (copy / "codex-skills" / "pr-review" / "SKILL.md").read_text() == (

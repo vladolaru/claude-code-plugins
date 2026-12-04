@@ -484,3 +484,30 @@ Both commands tell the model to classify the start state, resolve remotes, sync,
 **Evidence:** PR #32's history (`git log main..feat/update-pr-branch`, 2026-10-04 to 2026-10-08); the real-PR test runs and the four-angle simplify review, recorded in the session analysis `2026-10-07-claude-pr-branch-update-real-pr-tests.md`; CodeRabbit's quoting findings on PR #32 (branch names, then remote names), each reproduced with a command-running name in a scratch repository.
 **Deferred because:** it is a design change with its own test suite, not another patch; PR #32's prose holds up on the paths tested against real WooCommerce PRs, and merging it first keeps the extraction reviewable on its own.
 **Do when:** the next change to `/pr-branch-update` or `/switch-to` beyond wording, the next defect found in their git or `gh` mechanics, or together with 62.
+
+### 64. The merged PR comment of a `/pr-review-and-test` run is long, and can exceed GitHub's limit
+
+The part of the runtime report pasted into `review-comment.md` is about 18 KB of tables on a run with no defect and grows by about 4 KB for each confirmed defect (what was observed, what the second tester observed, the cause, the repro steps). Three live runs produced drafts of 28, 35 and 36 KB. GitHub refuses a comment body over 65,536 characters, which a run confirming about eight defects would reach, and a clean approve already produces a very long comment. Two changes would address it: `save` prints an `ATTENTION:` line when the part to paste leaves no room for the review's half, and `render_sections()` gains a shorter form for the comment (counts and status tables in the open, per-step tables and held attacks left to the local report).
+
+**Evidence:** the three runs of 2026-12-03 (WooPayments #12526 and #12495, WooCommerce #71324), measured in `.claude/docs/analysis/2026-12-03-claude-pr-12526-review-and-test-run-audit.md`, problem 9; `scripts/pr_test/report.py:render_sections`.
+**Deferred because:** the maintainer judged it not worth doing now; none of the three drafts was near the limit, and what a reader of the PR should see is a design choice better made after more comments have been posted.
+**Do when:** a draft comes within reach of the limit, a posted comment is called too long by its reader, or the next change to what `render_sections()` emits.
+
+### 65. The severity of a defect found only at runtime is one subagent's rating
+
+Stage Attacks rates each defect it reproduces, and that rating enters the verdict through the review's own ladder. A review finding's severity passes a reconciliator and a decision critic; a runtime defect's passes nobody. The confirmer repeats the steps and the reconciler judges cause, and neither looks at the rating. In one live run Stage Attacks rated "15,300 $ USD shown for a $15.30 order" as low while the merged comment led with it and asked for the fix before merge. A medium would not have moved that verdict; with two more mediums in the ledger it would have. The reconciler could state a severity for each confirmed defect the PR caused, with a reason, and the verdict could use the stricter of the two.
+
+**Evidence:** WooPayments #12526 run of 2026-12-03, attack B7; the same analysis document, problem 3; `scripts/pr_test/result.py:summarize`.
+**Deferred because:** it showed in one run of three and did not change that run's verdict; it adds a judgement to the reconciler, whose own judgement of cause is already unchecked.
+**Do when:** a run's verdict turns on a runtime-only defect's rating, or the reconciler's draft changes shape for another reason.
+
+### 66. What a tester loses when its context compacts mid-run is not known
+
+Stage Attacks plans and runs every attack itself. In three live runs it used 8 to 13 thousand tokens of context per attack, most of it its own output, and peaked at 150, 180 and 209 thousand tokens with 9 to 12 attacks. The window is 400 thousand tokens, and a subagent that reaches it does not stop: its context is compacted and the run goes on. The ceiling of 12 attacks is gone, and the instructions say a change to how money moves "may deserve thirty", so a long plan will compact. Results survive that, because every tester writes its draft first and rewrites it as it goes. What a compaction costs otherwise is unmeasured: the tester may no longer hold the rules it was handed (what it may change, what it must put back), the changes it has made and not yet undone, or the exact values it saw. Two cheap answers exist and neither is designed: keep the running list of changes in the draft as they are made, and reread the references after a compaction.
+
+An earlier form of this entry proposed splitting a plan across several Stage Attacks subagents so that it would fit one window. That rested on a 200 thousand token window and on a run stopping at the limit; both were wrong (maintainer, 2026-12-03).
+
+**Evidence:** `.claude/docs/analysis/2026-12-03-claude-pr-test-instructions-sweep.md`, group 1, item 3 (the three runs of 2026-12-03, measured from the subagents' transcripts); `.claude/docs/analysis/2026-12-03-claude-pr-71657-review-and-test-run-audit.md` (three more runs, none compacted).
+**Deferred because:** no subagent has compacted in a live run, so there is nothing to measure and no failure to design against.
+**Do when:** a subagent's transcript shows a compaction, or a run leaves something changed that its own tester had made.
+

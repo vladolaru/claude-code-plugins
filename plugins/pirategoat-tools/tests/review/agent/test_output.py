@@ -2052,7 +2052,7 @@ class TestDerivedReviewedFiles:
     def test_finalization_rejects_a_raw_claim_list(self, tmp_path):
         self._write_assignment(tmp_path, ["src/read.ts"])
         builder = ReviewOutputBuilder("123", "code")
-        saved = _save_draft(builder, tmp_path)
+        _save_draft(builder, tmp_path)
         draft_path = Path(review_paths(tmp_path, "code").draft)
         draft = json.loads(draft_path.read_text())
         draft["reviewed_file_claims"] = "src/read.ts"

@@ -12,7 +12,6 @@ sys.path.insert(0, str(TESTS_DIR))
 from helpers.command_helpers import (
     read_command,
     parse_frontmatter,
-    extract_agent_refs,
     load_marketplace_agents,
     load_marketplace_skills,
     load_marketplace_commands,
@@ -20,9 +19,6 @@ from helpers.command_helpers import (
     ALL_COMMANDS,
     ORCHESTRATOR_COMMANDS,
     COMMANDS_DIR,
-    AGENT_REF_PATTERN,
-    SCRIPT_REF_PATTERN,
-    MARKETPLACE_JSON,
 )
 
 
@@ -61,6 +57,11 @@ def marketplace_commands():
 class TestAllCommandsStructural:
     """Every command file exists, has valid frontmatter, and is registered."""
 
+    def test_the_list_names_every_command_file(self):
+        """A command left out of ALL_COMMANDS is checked by nothing here."""
+        on_disk = sorted(path.name for path in COMMANDS_DIR.glob("*.md"))
+        assert sorted(ALL_COMMANDS) == on_disk
+
     @pytest.mark.parametrize("command", ALL_COMMANDS)
     def test_command_file_exists(self, command):
         path = COMMANDS_DIR / command
@@ -73,6 +74,20 @@ class TestAllCommandsStructural:
         fm = parse_frontmatter(content)
         assert "description" in fm, f"{command}: frontmatter missing 'description'"
         assert len(fm["description"]) > 10, f"{command}: description too short"
+
+    @pytest.mark.parametrize("command", ALL_COMMANDS)
+    def test_a_command_that_reads_arguments_shows_them(self, command):
+        """`argument-hint` is the parameter preview Claude Code shows while the
+        command is typed; a command without one looks like it takes nothing."""
+        content = read_command(command)
+        if "$ARGUMENTS" not in content:
+            pytest.skip(f"{command} reads no arguments")
+        hint = parse_frontmatter(content).get("argument-hint", "").strip("\"'")
+        assert hint, f"{command}: reads $ARGUMENTS but declares no 'argument-hint'"
+        assert hint[0] in "[<", (
+            f"{command}: argument-hint {hint!r} must open with a [optional] or "
+            "<required> argument"
+        )
 
     @pytest.mark.parametrize("command", ALL_COMMANDS)
     def test_registered_in_marketplace(self, command, marketplace_commands):
@@ -229,3 +244,114 @@ class TestDurableReviewRunDirectories:
         content = read_command("pr-update.md")
         scratch_path = "${TMPDIR:-/tmp}/pr-description-${PR_NUMBER}.md"
         assert scratch_path in content
+
+
+# =============================================================================
+# Runtime verification commands: entry points that hold no procedure
+# =============================================================================
+
+
+class TestRuntimeVerificationCommands:
+    """`/pr-test` and `/pr-review-and-test` sequence; the skill and `/pr-review`
+    do the work. A copy of either's logic here would drift from its source."""
+
+    RUNTIME_COMMANDS = ["pr-test.md", "pr-review-and-test.md"]
+
+    @pytest.mark.parametrize("command", RUNTIME_COMMANDS)
+    def test_carries_no_pipeline_or_script_call_of_its_own(self, command):
+        content = read_command(command)
+        for script in ("pipeline.py", "result.py", "run_paths.py"):
+            assert script not in content, f"{command}: calls {script} itself"
+
+    @pytest.mark.parametrize("command", RUNTIME_COMMANDS)
+    def test_the_pr_is_optional_and_battle_is_a_mode_word(self, command):
+        content = read_command(command)
+        assert "[PR_URL_or_number] [battle]" in content
+        assert "mode word" in content
+
+    def test_pr_test_runs_the_registered_skill(self, marketplace_skills):
+        assert "verifying-prs-at-runtime" in marketplace_skills
+        assert "`verifying-prs-at-runtime` skill" in read_command("pr-test.md")
+
+    CHAIN_STEPS = ["## 1. Consent", "## 2. Review", "## 3. Verify", "## 4. Restore"]
+
+    def _chain_step(self, heading):
+        """One numbered section of the chain command, heading included."""
+        content = read_command("pr-review-and-test.md")
+        start = content.index(heading)
+        later = self.CHAIN_STEPS[self.CHAIN_STEPS.index(heading) + 1:]
+        return content[start:content.index(later[0])] if later else content[start:]
+
+    def test_the_chain_settles_consent_then_reviews_then_verifies(self):
+        """The command ends by running the PR's code, so the consent question
+        comes before a long review and a denial stops before anything runs."""
+        content = read_command("pr-review-and-test.md")
+        positions = [content.index(heading) for heading in self.CHAIN_STEPS]
+        assert positions == sorted(positions)
+        assert "`/pr-review`" in self._chain_step("## 2. Review")
+        assert "`/pr-test`" in self._chain_step("## 3. Verify")
+
+    def test_the_chain_looks_for_what_the_review_would_stash_before_it_starts(self):
+        """The review stashes untracked files too and the chain holds that
+        stash until its end, so the PR would run without them. Asked after
+        the review, the question comes too late to stop it."""
+        assert "git status --porcelain" in self._chain_step("## 1. Consent")
+
+    def test_the_consent_rule_the_skill_points_at_still_exists(self):
+        # verifying-prs-at-runtime applies this paragraph by reference, as
+        # /pr-branch-update does; renaming it would orphan both.
+        assert "**Execution consent:**" in read_command("switch-to.md")
+
+    def test_the_chain_runs_step_12_on_time(self):
+        """Step 12's call is where an interactive review closes its telemetry.
+        Postponing it would add the runtime work to the review's duration."""
+        review = self._chain_step("## 2. Review")
+        assert "step 12" in review
+        assert "step 12" not in self._chain_step("## 3. Verify")
+
+    def test_the_chain_only_answers_the_restore_question(self):
+        assert "**not yet**" in self._chain_step("## 2. Review")
+
+    def test_the_review_step_waits_for_the_pipelines_completion_signal(self):
+        # The runtime work starts only after a complete review; the signal
+        # is the one the pipeline script prints.
+        assert "PIPELINE COMPLETE" in self._chain_step("## 2. Review")
+
+    def test_pr_test_hands_the_pr_to_the_skill_as_given(self):
+        # Reducing a URL to its number would test this repository's PR of
+        # that number when the URL names another repository.
+        content = read_command("pr-test.md")
+        assert "as given" in content
+        assert "Extract the number" not in content
+
+    def test_the_chain_tests_the_commit_that_was_reviewed(self):
+        content = read_command("pr-review-and-test.md")
+        assert "already checked out" in content
+
+    def test_the_chain_restores_even_when_verification_stops(self):
+        assert "step 4" in self._chain_step("## 3. Verify")
+
+    def test_the_chain_rebuilds_after_it_restores_the_workspace(self):
+        """`/pr-test` leaves the workspace to whoever moved the checkout. The
+        chain went back to the original branch with the PR's build still
+        being served."""
+        restore = self._chain_step("## 4. Restore")
+        assert "git checkout <original branch>" in restore
+        assert "build" in restore
+
+    def test_pr_test_names_no_step_number_of_the_skill(self):
+        # It said "step 1 to step 11" after the skill grew a twelfth step.
+        import re
+        run = (COMMANDS_DIR / "pr-test.md").read_text().split("## Run", 1)[1]
+        assert "verifying-prs-at-runtime" in run
+        assert not re.search(r"step \d", run)
+
+    def test_the_chain_says_whose_step_12_it_means_after_the_skill_ran(self):
+        # The review and the skill each have a step 12.
+        restore = self._chain_step("## 4. Restore")
+        assert restore.count("step 12") == restore.count("the review's step 12") >= 1
+
+    def test_the_chain_stops_an_environment_the_run_started(self):
+        # The skill leaves it running when a caller still has a rebuild to
+        # check against it; the caller stops it afterwards.
+        assert "started the environment" in self._chain_step("## 4. Restore")

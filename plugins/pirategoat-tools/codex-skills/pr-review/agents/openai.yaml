@@ -2,7 +2,7 @@
 # Source: ./commands/pr-review.md
 interface:
   display_name: "Pr Review"
-  short_description: "End-to-end PR review - gathers context, dispatches all review agents, validates findings, and saves a comprehensive..."
+  short_description: "[PR_URL_or_number] [quick] [refresh deps] - End-to-end PR review - gathers context, dispatches all review agents..."
   default_prompt: "Use $pirategoat-tools:pr-review."
 policy:
   allow_implicit_invocation: false

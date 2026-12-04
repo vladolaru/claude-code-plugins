@@ -14,7 +14,6 @@ import os
 import subprocess
 import sys
 import time
-from datetime import date
 from pathlib import Path
 
 import pytest
@@ -90,7 +89,6 @@ def _tokens(total, timestamp="2026-08-22T10:00:10.000Z"):
 @pytest.fixture
 def sessions_dir(tmp_path):
     """A sessions tree with a root thread and one worker child, both finished."""
-    day = date(2026, 8, 22)
     day_dir = tmp_path / "2026" / "08" / "22"
     day_dir.mkdir(parents=True)
 

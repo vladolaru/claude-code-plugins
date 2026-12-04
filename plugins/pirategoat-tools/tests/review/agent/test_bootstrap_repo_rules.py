@@ -1,7 +1,6 @@
 """Tests for repo-contributed review-rule injection in bootstrap.py."""
 
 import importlib.util
-import json
 from pathlib import Path
 
 import pytest

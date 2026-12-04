@@ -1,5 +1,6 @@
 ---
 description: Multi-round independent Codex review on the current branch with pushback tracking and convergence detection. Use when you want an independent external review before creating a PR or merging.
+argument-hint: "[quick | N rounds] [what to focus on]"
 ---
 
 You are a senior engineer running a rigorous pre-merge review loop.

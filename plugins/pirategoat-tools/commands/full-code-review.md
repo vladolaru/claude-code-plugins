@@ -1,5 +1,6 @@
 ---
 description: Run a full multi-agent code review on the current branch's changes (no PR required)
+argument-hint: "[branch | git-range] [refresh deps]"
 ---
 
 You are a code review orchestrator. Your mission: ensure the review pipeline

@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -508,3 +509,62 @@ class TestCli:
         result = self._run(home, "latest", "--kind", "pr", "--repo-root", "/r", "--target", "99")
         assert result.returncode == 1
         assert "NO_RUNS" in result.stderr
+
+
+class TestPrTestTree:
+    """Runtime verification runs: a sibling tree no review walker can see."""
+
+    def test_target_is_under_pr_tests_and_never_under_reviews(self, home):
+        d = run_paths.pr_test_target_dir("/Users/x/work/repo", "123")
+        assert d.parent.parent == home / ".pirategoat-tools" / "pr-tests"
+        assert d.parent.name.startswith("Users-x-work-repo--")
+        assert d.name.startswith("123--")
+        assert "reviews" not in d.parts
+
+    def test_allocation_creates_only_evidence_and_tmp(self, home):
+        run = run_paths.allocate_pr_test_run_dir("/r", "7")
+        assert run.parent == run_paths.pr_test_target_dir("/r", "7") / "runs"
+        assert run_paths.RUN_ID_RE.match(run.name)
+        assert sorted(p.name for p in run.iterdir()) == ["evidence", "tmp"]
+
+    def test_only_the_owner_can_enter_a_runtime_run(self, home):
+        """It holds signed-in screenshots and, where the clone declares one,
+        a snapshot with the environment's secrets. A review run holds
+        neither and keeps the mode the umask gives it."""
+        old_umask = os.umask(0o022)
+        try:
+            run = run_paths.allocate_pr_test_run_dir("/r", "7")
+            review = run_paths.allocate_run_dir(run_paths.target_dir("pr", "/r", "7"))
+        finally:
+            os.umask(old_umask)
+        assert stat.S_IMODE(run.stat().st_mode) == 0o700
+        assert stat.S_IMODE(review.stat().st_mode) == 0o755
+
+    def test_retention_keeps_the_newest_ten(self, home):
+        runs = [
+            run_paths.allocate_pr_test_run_dir("/r", "7")
+            for _ in range(run_paths.KEEP_RUNS + 2)
+        ]
+        kept = sorted(
+            p.name
+            for p in (run_paths.pr_test_target_dir("/r", "7") / "runs").iterdir()
+        )
+        assert kept == [r.name for r in runs[-run_paths.KEEP_RUNS:]]
+
+    def test_artifacts_resolve_at_the_run_root_from_their_own_registry(self, home):
+        run = run_paths.allocate_pr_test_run_dir("/r", "7")
+        assert (
+            run_paths.pr_test_artifact_path(run, "runtime_result")
+            == run / "runtime-result.json"
+        )
+        with pytest.raises(KeyError):
+            run_paths.pr_test_artifact_path(run, "review_report")
+
+    def test_cli_allocates_a_run(self, home):
+        allocated = subprocess.run(
+            [sys.executable, str(SCRIPT), "allocate-pr-test",
+             "--repo-root", "/r", "--target", "7"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        assert Path(allocated).is_dir()
+        assert "pr-tests" in Path(allocated).parts

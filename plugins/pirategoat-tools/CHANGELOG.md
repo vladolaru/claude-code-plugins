@@ -5,6 +5,23 @@ All notable changes to the pirategoat-tools plugin will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.125.0] - 2026-11-30
+
+### Added
+
+- `/pr-test [PR] [battle]` verifies a PR by running it in the clone's own local environment: it follows the PR's testing instructions end to end and, with `battle`, also attacks the changed behavior. It writes a runtime report and, when a review of the same head exists, a merged PR comment draft.
+- `/pr-review-and-test [PR] [battle]` runs `/pr-review` and then `/pr-test` in one go, and settles one verdict over the review's findings and what the run confirmed. It tries to reproduce every finding rated medium or higher by running, and `battle` adds exploration beyond the findings.
+- Several attacks that found one defect count as one in the verdict, at the strictest severity any of them found, and the verdict line says how many attacks reproduced how many defects.
+- A defect a run confirms that was there before the PR never changes the verdict. The report lists it to follow up, and says whether it was seen with the PR's change out of the way or only read from the code.
+
+### Changed
+
+- Every command now shows the arguments it takes while you type it: after its name in Claude Code, and at the start of its line in Codex's skill picker.
+
+### Fixed
+
+- `/pr-review` started with no branch checked out (a detached commit) now offers to go back to that commit and pop its stash when it ends. It used to report nothing to restore.
+
 ## [1.124.3] - 2026-11-30
 
 ### Fixed

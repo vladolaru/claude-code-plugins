@@ -14,7 +14,7 @@ PLUGIN_ROOT = TESTS_DIR.parent
 
 # Import shared fixtures — tests run from various CWDs, so use path-based import
 sys.path.insert(0, str(TESTS_DIR))
-from helpers.context_fixtures import COMPLETE_CONTEXT, PARTIAL_CONTEXT
+from helpers.context_fixtures import COMPLETE_CONTEXT
 
 SCRIPT_PATH = PLUGIN_ROOT / "scripts" / "review" / "context.py"
 

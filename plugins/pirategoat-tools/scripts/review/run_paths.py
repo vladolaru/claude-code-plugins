@@ -13,6 +13,12 @@ External layout (under state_root()):
                                                   (run ids sort lexically; the
                                                   newest-named dir is the latest)
     sessions/<session id>/plugin-root             this session's plugin root, written by the hook
+    pr-tests/<safe-repo>/<safe-target>/runs/<run-id>/
+                                                  one `/pr-test` runtime verification run:
+                                                  the PR_TEST_ARTIFACTS at the root, plus
+                                                  evidence/ and tmp/. A sibling of reviews/
+                                                  on purpose: it is not a review kind, and
+                                                  nothing that walks review runs sees it.
 
 Internal layout (inside a run dir): boundary files at the root, plus
 pipeline/ (orchestration state), reviewers/<reviewer>/ (per-reviewer
@@ -58,6 +64,23 @@ REVIEWERS_SUBDIR = "reviewers"
 SYNTHESIS_SUBDIR = "synthesis"
 SCRATCH_SUBDIR = "tmp"
 _RUN_SUBDIRS = (PIPELINE_SUBDIR, REVIEWERS_SUBDIR, SYNTHESIS_SUBDIR, SCRATCH_SUBDIR)
+
+# Runtime verification runs (`/pr-test`) live in a sibling tree, never under
+# reviews/: nothing that walks review runs may see one, and KINDS stays the
+# review vocabulary. A runtime run has no pipeline, reviewers or synthesis.
+PR_TESTS_SUBDIR = "pr-tests"
+EVIDENCE_SUBDIR = "evidence"
+_PR_TEST_RUN_SUBDIRS = (EVIDENCE_SUBDIR, SCRATCH_SUBDIR)
+PR_TEST_RUN_MODE = 0o700
+PR_TEST_ARTIFACTS = {
+    # key -> filename at the runtime run's root. Scripts resolve the two
+    # they write through pr_test_artifact_path; the other two are written
+    # by the orchestrator, and the verifying-prs-at-runtime skill spells them.
+    "environment_brief": "environment-brief.md",
+    "runtime_result": "runtime-result.json",
+    "runtime_report": "runtime-report.md",
+    "review_comment": "review-comment.md",
+}
 _IDENTITY_DIGEST_LENGTH = 12
 _READABLE_SEGMENT_LENGTH = 80
 _RUN_TIMESTAMP_FORMAT = "%Y%m%dT%H%M%SZ"
@@ -130,20 +153,29 @@ def safe_segment(text: str) -> str:
     return f"{readable}--{digest}"
 
 
-def target_dir(kind: str, repo_root: str, target: str) -> Path:
-    if kind not in KINDS:
-        raise ValueError(f"unknown review kind: {kind!r}")
+def _contained_target(base: Path, repo_root: str, target: str) -> Path:
+    """<base>/<safe-repo>/<safe-target>, refused when it resolves outside base."""
     repo_identity = str(repo_root)
     if not repo_identity or not repo_identity.strip("."):
         raise ValueError("path identity must not be empty or dot-only")
     canonical_repo = str(Path(repo_identity).expanduser().resolve())
-    base = state_root() / "reviews" / kind
     candidate = base / safe_segment(canonical_repo) / safe_segment(target)
     try:
         candidate.resolve().relative_to(base.resolve())
     except ValueError as exc:
         raise ValueError("review target escapes review state root") from exc
     return candidate
+
+
+def target_dir(kind: str, repo_root: str, target: str) -> Path:
+    if kind not in KINDS:
+        raise ValueError(f"unknown review kind: {kind!r}")
+    return _contained_target(state_root() / "reviews" / kind, repo_root, target)
+
+
+def pr_test_target_dir(repo_root: str, target: str) -> Path:
+    """The target dir of a PR's runtime verification runs, outside reviews/."""
+    return _contained_target(state_root() / PR_TESTS_SUBDIR, repo_root, target)
 
 
 @contextmanager
@@ -201,25 +233,50 @@ def _next_run_id(target: Path) -> str:
         timestamp = _next_timestamp(timestamp)
 
 
-def allocate_run_dir(target: Path) -> Path:
+def allocate_run_dir(target: Path, subdirs=None, mode: int = 0o777) -> Path:
+    """A fresh run directory under `target`, created with `mode`.
+
+    The mode is given to `mkdir`, so a private directory is private from the
+    moment it exists; the default leaves it to the umask, as before.
+    """
     target = Path(target)
+    subdirs = _RUN_SUBDIRS if subdirs is None else subdirs
     with _allocation_lock(target):
         runs = target / "runs"
         runs.mkdir(parents=True, exist_ok=True)
         while True:
             run_dir = runs / _next_run_id(target)
             try:
-                run_dir.mkdir()
+                run_dir.mkdir(mode=mode)
             except FileExistsError:
                 continue
             try:
-                for sub in _RUN_SUBDIRS:
+                for sub in subdirs:
                     (run_dir / sub).mkdir()
                 _prune_runs_unlocked(target, KEEP_RUNS)
             except Exception:
                 shutil.rmtree(run_dir, ignore_errors=True)
                 raise
             return run_dir
+
+
+def allocate_pr_test_run_dir(repo_root: str, target: str) -> Path:
+    """A fresh runtime verification run: evidence/ and tmp/, newest ten kept.
+
+    Only its owner can enter it. A run holds screenshots and request logs
+    from signed-in sessions and, where the clone declares one, a snapshot of
+    the environment with its secrets, and `~/.pirategoat-tools` is readable
+    by other accounts on a shared machine. A review run holds neither and
+    keeps the umask's mode.
+    """
+    return allocate_run_dir(
+        pr_test_target_dir(repo_root, target), _PR_TEST_RUN_SUBDIRS,
+        mode=PR_TEST_RUN_MODE,
+    )
+
+
+def pr_test_artifact_path(run_dir, key: str) -> Path:
+    return Path(run_dir) / PR_TEST_ARTIFACTS[key]
 
 
 def _run_dirs(target: Path) -> list[Path]:
@@ -358,9 +415,18 @@ def _cmd_latest(args) -> int:
     return 0
 
 
+def _cmd_allocate_pr_test(args) -> int:
+    print(allocate_pr_test_run_dir(args.repo_root, args.target))
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("allocate-pr-test")
+    p.add_argument("--repo-root", required=True)
+    p.add_argument("--target", required=True)
+    p.set_defaults(handler=_cmd_allocate_pr_test)
     for name, handler in (("allocate", _cmd_allocate), ("latest", _cmd_latest)):
         p = sub.add_parser(name)
         p.add_argument("--kind", required=True, choices=KINDS)

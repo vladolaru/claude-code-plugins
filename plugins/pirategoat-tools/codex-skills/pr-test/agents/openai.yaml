@@ -1,0 +1,8 @@
+# GENERATED FILE - DO NOT EDIT
+# Source: ./commands/pr-test.md
+interface:
+  display_name: "Pr Test"
+  short_description: "[PR_URL_or_number] [battle] - Verify a PR by running it in the clone's local environment"
+  default_prompt: "Use $pirategoat-tools:pr-test."
+policy:
+  allow_implicit_invocation: false

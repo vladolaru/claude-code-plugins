@@ -101,8 +101,17 @@ tests/
 │       ├── test_plugin_headers.py    # plugin-headers resolver tests
 │       ├── test_vendor.py            # vendor/node_modules library-dep resolver tests
 │       └── test_wp_env.py            # wp-env resolver tests
+├── pr_test/                          # Tests for scripts/pr_test/ and the verifying-prs-at-runtime skill
+│   ├── test_no_telemetry.py          # Guard: importing result.py loads no telemetry code
+│   ├── test_draft_fuzz.py            # Every value of every draft replaced by wrong ones and deleted: save names a problem or the report renders, never a crash
+│   ├── test_findings_pass.py         # Stage Attacks owes an attempt for every finding rated medium or higher; save enforces it from the ledger
+│   ├── test_reconciliation.py        # The reconciler's draft: what must be judged, every validation rule, one verdict over both halves
+│   ├── test_report.py                # runtime-report.md rendered from the result; draft text cannot change its structure
+│   ├── test_result_save.py           # The save channel: draft validation, confirmation gate, claims brief, CLI
+│   ├── test_result_verdict.py        # Summary counts, the strictest-of-three verdict, the verdict line
+│   └── test_skill_contract.py        # The skill's prose against what result.py accepts; consent and environment rules
 ├── commands/                         # Tests for commands/
-│   └── test_commands.py              # Structural + review command tests (incl. pr-update, switch-to)
+│   └── test_commands.py              # Structural + review command tests (incl. pr-update, switch-to, pr-test, pr-review-and-test)
 ├── grading/                          # Test graders and offline compliance grading
 │   ├── test_graders.py               # Tests for the graders themselves
 │   ├── test_answer_keys.py           # Detection-benchmark answer-key validation against fixtures
@@ -700,6 +709,8 @@ The full plugin suite runs in about a minute (`pytest plugins/pirategoat-tools/t
 | `scripts/review/agent_registry.json` (triage criteria/keywords/checks) | `pytest plugins/pirategoat-tools/tests/review/test_criteria_coverage.py plugins/pirategoat-tools/tests/review/test_plan_dispatch.py plugins/pirategoat-tools/tests/review/test_triage_run_regressions.py -v` (every criterion bullet needs a dispatching probe; a keyword is a whole word unless it ends in *) |
 | `plugins/pirategoat-tools/AGENTS.md` agent-registry reference (`model_tier` row) or `scripts/review/agent_registry.json` `model_tier` values | `pytest plugins/pirategoat-tools/tests/review/test_registry_docs.py -v` |
 | `scripts/review/context.py` | `pytest plugins/pirategoat-tools/tests/review/test_context.py -v` |
+| `scripts/pr_test/result.py`, `scripts/pr_test/report.py`, or any file under `skills/verifying-prs-at-runtime/` | `pytest plugins/pirategoat-tools/tests/pr_test/ -v` (the skill's files spell the draft filenames, the result vocabulary and the JSON fields `result.py` accepts, and `test_skill_contract.py` holds the two together; `test_no_telemetry.py` fails on any import that reaches the telemetry modules) |
+| `commands/pr-test.md`, `commands/pr-review-and-test.md` | `pytest plugins/pirategoat-tools/tests/commands/ plugins/pirategoat-tools/tests/test_codex_marketplace.py -v` (the chain's step-12 wording is pinned, and the generator must surface the skill `/pr-test` names) |
 | `scripts/review/dependency_refresh.py` | `pytest plugins/pirategoat-tools/tests/review/test_dependency_refresh.py -v` |
 | `scripts/review/user_settings.py` | `pytest plugins/pirategoat-tools/tests/review/test_user_settings.py plugins/pirategoat-tools/tests/review/test_telemetry_share.py plugins/pirategoat-tools/tests/review/test_pipeline_infra.py plugins/pirategoat-tools/tests/review/test_import_graph.py -v` |
 | `scripts/review/telemetry_share.py` | `pytest plugins/pirategoat-tools/tests/review/test_telemetry_share.py plugins/pirategoat-tools/tests/review/test_telemetry.py plugins/pirategoat-tools/tests/review/test_pipeline.py plugins/pirategoat-tools/tests/review/test_pipeline_integration.py plugins/pirategoat-tools/tests/analysis/test_review_run_metrics.py -v` (four importers: `telemetry.py` takes `repo_identity`, `pipeline.py` the upload seam and `UNOPTED_OUTCOMES`, `briefings.py` the consent disclosure, and the metrics contracts `LAYOUT_PREFIX`; the consent disclosure names the path-free host-context data) |

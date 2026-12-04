@@ -3,7 +3,6 @@ itself, commit/branch/date from the repository that contains it."""
 
 import subprocess
 
-import pytest
 
 from helpers.pipeline_process import init_repo
 from hosts import identity

@@ -16,7 +16,6 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 from iterative_review.backends.codex import (
     invoke_review,
     parse_output,
-    check_auth,
     write_prompt_file,
     get_rubric,
     detect_failure_reason,

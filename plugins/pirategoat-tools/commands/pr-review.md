@@ -1,5 +1,6 @@
 ---
 description: End-to-end PR review — gathers context, dispatches all review agents, validates findings, and saves a comprehensive review document
+argument-hint: "[PR_URL_or_number] [quick] [refresh deps]"
 ---
 
 You are a code review orchestrator. Your mission: ensure the review pipeline

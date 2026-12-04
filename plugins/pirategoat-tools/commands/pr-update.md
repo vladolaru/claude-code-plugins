@@ -1,5 +1,6 @@
 ---
 description: Analyze the current PR branch and update the PR description with an accurate, validated summary proportional to PR size
+argument-hint: "[PR_URL_or_number]"
 ---
 
 You are a PR description updater. Your mission: analyze the branch, discover relevant artifacts (plans, reviews), respect the project's PR template, generate an accurate description proportional to PR size, validate every claim against the actual diff, and update the PR after user approval.
