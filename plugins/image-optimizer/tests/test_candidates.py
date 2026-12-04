@@ -1019,7 +1019,7 @@ def _commit_two_versions(repo, factory):
     first = factory.logo().read_bytes()
     a.write_bytes(first)
     run("add", "a.png")
-    run("commit", "-qm", "base")
+    run("commit", "--no-gpg-sign", "-qm", "base")
     a.write_bytes(factory.logo(name="l2.png", size=(60, 60)).read_bytes())
     return a, first
 

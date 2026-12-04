@@ -19,7 +19,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from conftest import PIPELINE_SCRIPT_PATH
+PIPELINE_SCRIPT_PATH = Path(__file__).resolve().parents[2] / "scripts" / "review" / "pipeline.py"
 
 
 def run_pipeline(*args, cwd, env=None):
@@ -53,10 +53,6 @@ def init_repo(path, branch=None):
     )
     subprocess.run(
         ["git", "config", "user.name", "Test"],
-        cwd=path, capture_output=True, check=True,
-    )
-    subprocess.run(
-        ["git", "config", "commit.gpgsign", "false"],
         cwd=path, capture_output=True, check=True,
     )
     (path / "README.md").write_text("# Test\n")

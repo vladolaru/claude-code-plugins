@@ -13,9 +13,9 @@ TESTS_DIR = Path(__file__).resolve().parent.parent  # review/ -> tests/
 
 sys.path.insert(0, str(TESTS_DIR))
 from helpers.context_fixtures import COMPLETE_CONTEXT
+from helpers.pipeline_process import PIPELINE_SCRIPT_PATH as SCRIPT_PATH
 from helpers.pipeline_process import init_repo, run_pipeline
 from helpers.review_fixtures import canonical_findings_ledger
-from conftest import PIPELINE_SCRIPT_PATH as SCRIPT_PATH
 
 
 from helpers.review_fixtures import artifact_file as _artifact  # noqa: E402

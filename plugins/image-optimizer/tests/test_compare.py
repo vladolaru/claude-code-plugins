@@ -73,7 +73,8 @@ def test_git_spec(factory, toolset, tmp_path):
     target = repo / "p.jpg"
     target.write_bytes(img.read_bytes())
     for cmd in (["git", "init", "-q"], ["git", "add", "p.jpg"],
-                ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "x"]):
+                ["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                 "commit", "--no-gpg-sign", "-qm", "x"]):
         subprocess.run(cmd, cwd=repo, check=True)
     r = CP.compare("git:HEAD:p.jpg", str(target), tools, tmp_path / "w", cwd=repo)
     assert r["identical"]
@@ -86,7 +87,8 @@ def test_fetched_files_with_the_same_name_do_not_collide(tmp_path):
     (repo / "x" / "p.jpg").write_bytes(b"one")
     (repo / "y" / "p.jpg").write_bytes(b"two")
     for cmd in (["git", "init", "-q"], ["git", "add", "."],
-                ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "x"]):
+                ["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                 "commit", "--no-gpg-sign", "-qm", "x"]):
         subprocess.run(cmd, cwd=repo, check=True)
     one = CP.fetch("git:HEAD:x/p.jpg", tmp_path / "w", cwd=repo)
     two = CP.fetch("git:HEAD:y/p.jpg", tmp_path / "w", cwd=repo)

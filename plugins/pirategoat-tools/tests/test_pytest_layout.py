@@ -23,9 +23,8 @@ portion, and Python always prefers the scripts' regular package.
 The fix this file pins: NO `__init__.py` anywhere under `plugins/*/tests`,
 plus `--import-mode=importlib` in the root pytest.ini so pytest derives
 unique module names from paths instead of requiring unique basenames
-across (or within) plugins. Intra-suite imports (`helpers.graders`,
-`from conftest import ...`) keep working as namespace-package/plain-module
-imports via the sys.path inserts the test files already do.
+across (or within) plugins. Intra-suite imports such as `helpers.graders`
+resolve via the plugin's root conftest adding its test directory to sys.path.
 
 These guards live in pirategoat-tools (the largest suite, run most often)
 because the repo has no root-level test home; the invariant is repo-wide.

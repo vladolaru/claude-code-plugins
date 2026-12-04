@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
+
+from helpers.pipeline_process import init_bare_repo
 
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -144,13 +149,12 @@ def test_unreferenced_shared_skills_are_not_surfaced_to_codex():
 
 
 def _load_generator():
-    import importlib.util
-
     spec = importlib.util.spec_from_file_location("generate_codex_compat", GENERATOR)
     module = importlib.util.module_from_spec(spec)
-    # Register before exec so the module's dataclass string annotations resolve.
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
+    # Dataclass string annotations need the cache entry during module execution.
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setitem(sys.modules, spec.name, module)
+        spec.loader.exec_module(module)
     return module
 
 
@@ -170,8 +174,6 @@ def test_arguments_substitution_respects_word_boundary():
 def test_pipeline_injection_fails_loudly_on_pattern_drift():
     """A pirategoat command that calls the pipeline but no longer matches the
     injection pattern must raise, not silently drop `--host codex`."""
-    import pytest
-
     gen = _load_generator()
     with pytest.raises(ValueError, match="host codex"):
         gen.translate_command_body(
@@ -250,41 +252,51 @@ def test_generated_codex_compatibility_files_are_current():
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def test_gitignored_dotfiles_are_not_surfaced_skill_assets():
-    """Local machine junk (.DS_Store and friends) inside a surfaced shared
-    skill must neither crash the generator (such files are often not UTF-8)
-    nor be copied into codex-skills/. Non-ignored dotfiles remain assets."""
-    skill_dir = REPO_ROOT / "plugins" / "dex" / "skills" / "knowledge-capture"
-    assert skill_dir.is_dir(), "surfaced shared skill moved; update the test"
-    junk = skill_dir / ".DS_Store"
-    # Finder may already have dropped a real .DS_Store here — the very
-    # environment this test exists to tolerate. Preserve and restore it
-    # instead of asserting absence.
-    original = junk.read_bytes() if junk.exists() else None
-    try:
-        # Real .DS_Store files are binary; invalid UTF-8 is the crash case.
-        junk.write_bytes(b"Bud1\x00\x01\x86\x99junk")
-        result = subprocess.run(
-            [sys.executable, str(GENERATOR), "--check"],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            text=True,
-        )
-    finally:
-        if original is None:
-            junk.unlink(missing_ok=True)
-        else:
-            junk.write_bytes(original)
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert ".DS_Store" not in result.stdout
+def test_gitignored_dotfiles_are_not_surfaced_skill_assets(tmp_path, monkeypatch):
+    """Skip ignored binary junk and carry tracked dotfiles into the adapter."""
+    init_bare_repo(tmp_path)
+    (tmp_path / ".gitignore").write_bytes((REPO_ROOT / ".gitignore").read_bytes())
+    plugin_root = tmp_path / "plugins" / "example"
+    commands = plugin_root / "commands"
+    commands.mkdir(parents=True)
+    (commands / "run.md").write_text("Use the guide skill.\n")
+    skill_dir = plugin_root / "skills" / "guide"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("Read the .reference file.\n")
+    (skill_dir / ".DS_Store").write_bytes(b"Bud1\x00\x01\x86\x99junk")
+    reference = skill_dir / ".reference"
+    reference.write_text("Skill reference text.\n")
+    subprocess.run(
+        ["git", "add", "--force", "--", str(reference.relative_to(tmp_path))],
+        cwd=tmp_path, check=True, capture_output=True,
+    )
+
+    gen = _load_generator()
+    monkeypatch.setattr(gen, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(
+        gen, "CODEX_MARKETPLACE_PATH", tmp_path / CODEX_MARKETPLACE.relative_to(REPO_ROOT)
+    )
+    canonical = {
+        "name": "example-marketplace",
+        "plugins": [{
+            "name": "example",
+            "source": "./plugins/example",
+            "description": "Example plugin",
+            "version": "1.0.0",
+            "commands": ["./commands/run.md"],
+            "skills": ["./skills/guide"],
+        }],
+    }
+    generated = {item.path: item.content for item in gen.expected_files(canonical)}
+    adapter = plugin_root / "codex-skills" / "guide"
+    assert adapter / ".DS_Store" not in generated
+    assert generated[adapter / ".reference"] == "Skill reference text.\n"
 
 
 def test_skill_and_command_sharing_a_name_fail_generation(tmp_path):
     """A shared skill and a command with the same name both generate
     codex-skills/<name>/SKILL.md; the second silently overwrote the first
     and `--check` could never pass (critic finding, 2026-10-08)."""
-    import pytest
-
     gen = _load_generator()
     root = tmp_path / "plugin"
     (root / "commands").mkdir(parents=True)

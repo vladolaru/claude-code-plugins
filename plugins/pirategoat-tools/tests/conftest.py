@@ -26,18 +26,18 @@ if str(SCRIPTS_DIR) not in sys.path:
 if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
-PIPELINE_SCRIPT_PATH = Path(__file__).resolve().parent.parent / "scripts" / "review" / "pipeline.py"
-
-# Tests commit in throwaway repositories. A developer's global
-# `commit.gpgsign` would route every one of those commits through the
-# machine's signer (1Password's `op-ssh-sign` here), which blocks waiting
-# for an authorization nobody is present to give and hangs the suite at the
-# first commit. Git reads this environment as configuration in front of the
-# global file, every subprocess the tests spawn inherits it, and no user
-# configuration is touched.
-os.environ.setdefault("GIT_CONFIG_COUNT", "1")
-os.environ.setdefault("GIT_CONFIG_KEY_0", "commit.gpgsign")
-os.environ.setdefault("GIT_CONFIG_VALUE_0", "false")
+@pytest.fixture(autouse=True, scope="module")
+def _disable_fixture_commit_signing():
+    """Keep disposable commits from invoking the developer's signer."""
+    # Git reads indexed entries in order, so append the override after any
+    # entries supplied by the caller. Module scope includes class fixtures
+    # that commit before their tests and restores the env between plugins.
+    index = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("GIT_CONFIG_COUNT", str(index + 1))
+        mp.setenv(f"GIT_CONFIG_KEY_{index}", "commit.gpgsign")
+        mp.setenv(f"GIT_CONFIG_VALUE_{index}", "false")
+        yield
 
 
 @pytest.fixture(autouse=True, scope="session")
@@ -50,6 +50,8 @@ def _isolate_telemetry_logs(tmp_path_factory):
 
 
 def _load_pipeline_module():
+    from helpers.pipeline_process import PIPELINE_SCRIPT_PATH
+
     spec = importlib.util.spec_from_file_location("review_pipeline", PIPELINE_SCRIPT_PATH)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -81,11 +83,6 @@ def setup_temp_git_repo(tmp: str, diff_file: Path) -> None:
         ["git", "config", "user.name", "Test"],
         cwd=tmp, capture_output=True, check=True,
     )
-    subprocess.run(
-        ["git", "config", "commit.gpgsign", "false"],
-        cwd=tmp, capture_output=True, check=True,
-    )
-
     # Initial commit
     readme = os.path.join(tmp, "README.md")
     with open(readme, "w") as f:
