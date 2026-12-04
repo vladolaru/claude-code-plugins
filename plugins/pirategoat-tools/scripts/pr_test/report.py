@@ -34,7 +34,10 @@ ATTACKS_HEADING = "## Attacks"
 # purpose: nobody who saw the run confirms its claims. The reconciler is
 # apart for the same reason: the orchestrator does not judge in its place,
 # it records that nobody judged.
-STAGE_LABELS = {"stage_t": "Stage T", "stage_b": "Stage B"}
+STAGE_LABELS = {
+    "stage_testing": "Stage Testing",
+    "stage_battle_testing": "Stage Battle Testing",
+}
 RECONCILER = "reconciler"
 STOOD_IN = (*STAGE_LABELS, RECONCILER)
 _HOW_SETTLED = {True: "confirmed", False: "did not recur", None: "not repeated"}
@@ -248,9 +251,9 @@ def _cut(entry):
 
 
 def _attacks(result):
-    """Stage B: the findings pass, and the battle test when one was asked.
+    """Stage Battle Testing: the findings pass, and the battle test when one was asked.
 
-    Shown whenever stage B ran, and also when a battle test was asked for
+    Shown whenever Stage Battle Testing ran, and also when a battle test was asked for
     and could not run, so that its absence is stated.
     """
     if result["attacks"] is None and not result["battle_skipped"]:

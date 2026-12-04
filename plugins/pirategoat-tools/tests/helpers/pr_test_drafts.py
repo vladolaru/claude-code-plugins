@@ -82,7 +82,7 @@ def step(n, outcome="pass"):
     }
 
 
-def stage_t(*outcomes):
+def stage_testing(*outcomes):
     steps = [step(n, outcome) for n, outcome in enumerate(outcomes or ("pass",), 1)]
     return {
         "scenarios": [{"id": "T1", "title": "Refund an order", "steps": steps}],
@@ -96,7 +96,7 @@ DEFECT = "A refund of 0.001 makes the order total negative."
 
 def attack(attack_id="B1", outcome="held", severity=None, source="diff",
            route="ui", changes=(), defect="default"):
-    """One attack of stage B. A reproduced one states its defect in one
+    """One attack of Stage Battle Testing. A reproduced one states its defect in one
     sentence; left to the default, that is `DEFECT`."""
     if defect == "default":
         defect = DEFECT if outcome == "reproduced" else None
@@ -111,7 +111,7 @@ def attack(attack_id="B1", outcome="held", severity=None, source="diff",
     }
 
 
-def stage_b(*attacks):
+def stage_battle_testing(*attacks):
     return {"attacks": list(attacks), "cut": [], "findings_not_attempted": [],
             "left_changed": []}
 

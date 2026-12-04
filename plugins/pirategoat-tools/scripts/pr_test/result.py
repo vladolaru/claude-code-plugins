@@ -7,11 +7,13 @@ The one write path of ``runtime-result.json``. No participant of a
 happened and computes the overall verdict.
 
     tmp/run.json           the orchestrator: status, PR, review run,
-                           environment, and whether a battle stage was asked
-    tmp/stage-t.json       stage T: scenarios and instruction defects
-    tmp/stage-b.json       stage B: attacks. Required when the battle test ran
-                           or the attached review has a finding rated medium
-                           or higher; refused otherwise
+                           environment, and whether a battle test was asked
+    tmp/stage-testing.json
+                           Stage Testing: scenarios and instruction defects
+    tmp/stage-battle-testing.json
+                           Stage Battle Testing: attacks. Required when the
+                           battle test ran or the attached review has a
+                           finding rated medium or higher; refused otherwise
     tmp/confirmation.json  the confirmer: one claim per failed step and per
                            reproduced attack
     tmp/reconciliation.json  the reconciler: the cause of each confirmed
@@ -32,10 +34,10 @@ approving, because nobody ruled it out.
 
 A stage that was asked for and did not run is a recorded fact, never an
 absence. ``run.json`` says whether a battle test was asked for and, when it
-could not run, why; a missing ``stage-b.json`` is then an error, not a run
+could not run, why; a missing ``stage-battle-testing.json`` is then an error, not a run
 that reads as if it had never been asked.
 
-Stage B owes a findings pass whenever a review is attached: one attempt for
+Stage Battle Testing owes a findings pass whenever a review is attached: one attempt for
 every finding rated medium or higher, or a stated reason running cannot
 show it. The ledger decides what is owed, and this module reads the ledger,
 so the pass does not depend on anyone remembering to ask for it.
@@ -99,9 +101,9 @@ RESULT_SCHEMA = 1
 RUN_STATUSES = ("completed", "blocked")
 STEP_RESULTS = ("pass", "fail", "blocked", "skipped")
 # An attack shows a defect, shows none, or could not be performed. Whose
-# defect it is, is not stage B's to say: it would be saying it alone, before
-# anyone repeated the attack. Every defect is confirmed first and then given a
-# cause by the reconciler.
+# defect it is, is not Stage Battle Testing's to say: it would be saying it
+# alone, before anyone repeated the attack. Every defect is confirmed first
+# and then given a cause by the reconciler.
 ATTACK_RESULTS = ("reproduced", "held", "not_runnable")
 # These vocabularies are the keys of the names `report.py` shows for them, so
 # a value cannot be accepted here that the report has no name for.
@@ -138,8 +140,8 @@ NO_REVIEW_FLOOR = "COMMENT"
 # the same names; tests/pr_test/test_skill_contract.py holds them together.
 DRAFT_FILES = {
     "run": "run.json",
-    "stage_t": "stage-t.json",
-    "stage_b": "stage-b.json",
+    "stage_testing": "stage-testing.json",
+    "stage_battle_testing": "stage-battle-testing.json",
     "confirmation": "confirmation.json",
     "reconciliation": "reconciliation.json",
 }
@@ -156,11 +158,13 @@ _RUN_FIELDS = (
 )
 _PR_FIELDS = ("number", "head_sha")
 _ENVIRONMENT_FIELDS = ("address", "sources", "serves_clone_proof", "build_proof")
-_STAGE_T_FIELDS = ("scenarios", "instruction_defects", "left_changed")
+_STAGE_TESTING_FIELDS = ("scenarios", "instruction_defects", "left_changed")
 _SCENARIO_FIELDS = ("id", "title", "steps")
 _STEP_FIELDS = ("n", "action", "expected", "observed", "result", "evidence")
 _DEFECT_FIELDS = ("id", "scenario", "step", "problem")
-_STAGE_B_FIELDS = ("attacks", "cut", "findings_not_attempted", "left_changed")
+_STAGE_BATTLE_TESTING_FIELDS = (
+    "attacks", "cut", "findings_not_attempted", "left_changed",
+)
 _NOT_ATTEMPTED_FIELDS = ("id", "reason")
 _CUT_FIELDS = ("attack", "reason", "by", "detail")
 _ATTACK_FIELDS = (
@@ -418,8 +422,8 @@ def verdict_line(status, blocked_reason, review_verdict, summary, overall, *,
     It says what ran as well as what went wrong. "Nothing failed" over a
     run that judged nothing would read as a clean bill of health at the top
     of a PR comment, and so would a run whose battle test was asked for and
-    never ran. `attacks_ran` is true whenever stage B wrote a draft, for the
-    findings pass alone as much as for a battle test.
+    never ran. `attacks_ran` is true whenever Stage Battle Testing wrote a
+    draft, for the findings pass alone as much as for a battle test.
     """
     review = (
         f"Review: {review_verdict}." if review_verdict else "Review: none attached."
@@ -558,7 +562,7 @@ def _validate_run(run, problems):
         _text(run.get("review_run"), f"{where}.review_run", problems)
     if not isinstance(run.get("battle"), bool):
         problems.append(
-            f"{where}.battle must be true or false: whether a battle stage "
+            f"{where}.battle must be true or false: whether a battle test "
             "was asked for"
         )
     elif run.get("battle_skipped") is not None:
@@ -567,7 +571,7 @@ def _validate_run(run, problems):
         else:
             problems.append(
                 f"{where}.battle_skipped is only for a run asked for a battle "
-                "stage that could not run; use null"
+                "test that could not run; use null"
             )
     stood_in = run.get("stood_in_for")
     if (
@@ -593,9 +597,9 @@ def _validate_run(run, problems):
         )
 
 
-def _validate_stage_t(stage, problems):
-    where = DRAFT_FILES["stage_t"]
-    if not _fields(stage, _STAGE_T_FIELDS, where, problems):
+def _validate_stage_testing(stage, problems):
+    where = DRAFT_FILES["stage_testing"]
+    if not _fields(stage, _STAGE_TESTING_FIELDS, where, problems):
         return
     scenario_ids, pending = set(), []
     for index, scenario in _entries(
@@ -650,9 +654,9 @@ def _validate_stage_t(stage, problems):
     _refuse_pending(pending, where, "blocked", problems)
 
 
-def _validate_stage_b(stage, problems):
-    where = DRAFT_FILES["stage_b"]
-    if not _fields(stage, _STAGE_B_FIELDS, where, problems):
+def _validate_stage_battle_testing(stage, problems):
+    where = DRAFT_FILES["stage_battle_testing"]
+    if not _fields(stage, _STAGE_BATTLE_TESTING_FIELDS, where, problems):
         return
     attack_ids, pending = set(), []
     for index, attack in _entries(stage.get("attacks"), f"{where}.attacks", problems):
@@ -724,17 +728,17 @@ def _validate_stage_b(stage, problems):
 
 
 def _validate_findings_pass(stage, ledger, battle_ran, problems):
-    """Stage B against the ledger: every owed finding is accounted for.
+    """Stage Battle Testing against the ledger: every owed finding is accounted for.
 
     A finding rated medium or higher has an attack sourced from it, or an
     entry saying why running cannot show it, and never both. Without a
     battle test there is no exploration, so every attack comes from a
     finding.
 
-    Called only on a draft `_validate_stage_b()` found no problem in: this
+    Called only on a draft `_validate_stage_battle_testing()` found no problem in: this
     compares values across drafts and relies on their types.
     """
-    where = DRAFT_FILES["stage_b"]
+    where = DRAFT_FILES["stage_battle_testing"]
     known = {finding["id"]: finding for finding in ledger or []}
     sourced = {}
     for index, attack in enumerate(stage["attacks"]):
@@ -772,20 +776,20 @@ def _validate_findings_pass(stage, ledger, battle_ran, problems):
             )
 
 
-def _validate_cuts(stage_b, stage_t, problems):
+def _validate_cuts(stage_battle_testing, stage_testing, problems):
     """A cut that says another step or attack shows the same thing names one
     that exists. Called only on drafts with no problem of their own."""
-    known = {attack["id"] for attack in stage_b["attacks"]}
-    for scenario in stage_t["scenarios"]:
+    known = {attack["id"] for attack in stage_battle_testing["attacks"]}
+    for scenario in stage_testing["scenarios"]:
         known.add(scenario["id"])
         known.update(
             report.step_id(scenario["id"], step["n"]) for step in scenario["steps"]
         )
-    for index, entry in enumerate(stage_b["cut"]):
+    for index, entry in enumerate(stage_battle_testing["cut"]):
         if entry["reason"] == "shown_by" and entry["by"] not in known:
             problems.append(
-                f"{DRAFT_FILES['stage_b']}.cut[{index}].by is {entry['by']!r}, "
-                "which is not a step or an attack in this run"
+                f"{DRAFT_FILES['stage_battle_testing']}.cut[{index}].by is "
+                f"{entry['by']!r}, which is not a step or an attack in this run"
             )
 
 
@@ -797,13 +801,14 @@ def _owed_findings(ledger):
     ]
 
 
-def claims_to_confirm(stage_t, stage_b):
+def claims_to_confirm(stage_testing, stage_battle_testing):
     """Ids of every claim that can raise the verdict, in draft order: failed
     steps, then reproduced attacks. Both drafts must already have passed
     validation."""
     return [
         claim_id for claim_id, _, _ in report.entries(
-            stage_t["scenarios"], (stage_b or {}).get("attacks"), report.CLAIMED
+            stage_testing["scenarios"],
+            (stage_battle_testing or {}).get("attacks"), report.CLAIMED,
         )
     ]
 
@@ -949,7 +954,7 @@ def _verify_items(review_run):
     ]
 
 
-def to_reconcile(stage_t, stage_b, claims, ledger, verify):
+def to_reconcile(stage_testing, stage_battle_testing, claims, ledger, verify):
     """Every id that needs a judgement, by list, in draft order.
 
     Claims are the confirmed ones only: a claim that did not recur is
@@ -957,7 +962,8 @@ def to_reconcile(stage_t, stage_b, claims, ledger, verify):
     """
     return {
         "claims": [
-            claim_id for claim_id in claims_to_confirm(stage_t, stage_b)
+            claim_id
+            for claim_id in claims_to_confirm(stage_testing, stage_battle_testing)
             if (claims.get(claim_id) or {}).get("confirmed") is True
         ],
         "findings": [finding["id"] for finding in ledger or []],
@@ -965,11 +971,12 @@ def to_reconcile(stage_t, stage_b, claims, ledger, verify):
     }
 
 
-def _passing_evidence(stage_t, stage_b):
+def _passing_evidence(stage_testing, stage_battle_testing):
     """Ids of what behaved correctly: passed steps and held attacks."""
     return [
         entry_id for entry_id, _, _ in report.entries(
-            stage_t["scenarios"], (stage_b or {}).get("attacks"), report.BEHAVED
+            stage_testing["scenarios"],
+            (stage_battle_testing or {}).get("attacks"), report.BEHAVED,
         )
     ]
 
@@ -1095,7 +1102,9 @@ def _check_first_attack(here, claim_id, entry, earlier, claims, problems):
 NOBODY_JUDGED = "No reconciler produced a draft, so nobody judged this."
 
 
-def _validate_reconciliation(draft, expected, stage_t, stage_b, unjudged, problems):
+def _validate_reconciliation(
+    draft, expected, stage_testing, stage_battle_testing, unjudged, problems
+):
     """The reconciler's judgements, checked against the facts.
 
     `unjudged` is true when the run draft says no reconciler produced a
@@ -1121,7 +1130,7 @@ def _validate_reconciliation(draft, expected, stage_t, stage_b, unjudged, proble
             return {}, {}, {}
         planned_from = {
             attack["id"]: attack["source"]
-            for attack in (stage_b or {}).get("attacks", [])
+            for attack in (stage_battle_testing or {}).get("attacks", [])
             if attack["source"] in expected["findings"]
         }
         claims = {
@@ -1199,7 +1208,7 @@ def _validate_reconciliation(draft, expected, stage_t, stage_b, unjudged, proble
             _check_first_attack(
                 here, claim_id, entry, earlier_attacks[claim_id], claims, problems
             )
-    passing = _passing_evidence(stage_t, stage_b)
+    passing = _passing_evidence(stage_testing, stage_battle_testing)
     findings = _judged_entries(
         draft, "findings", _STATUS_FIELDS, expected["findings"],
         "a finding in the attached review", problems,
@@ -1238,11 +1247,11 @@ def _optional_draft(run_dir, key, problems):
 
 
 def _load_drafts(run_dir, problems):
-    """(run, stage_t, stage_b, ledger), each validated.
+    """(run, stage_testing, stage_battle_testing, ledger), each validated.
 
     The stages are None when unread, and the ledger when no review is
-    attached. The ledger is read here because it decides whether stage B was
-    owed: a finding rated medium or higher needs an attempt.
+    attached. The ledger is read here because it decides whether Stage Battle
+    Testing was owed: a finding rated medium or higher needs an attempt.
     """
     drafts = Path(run_dir) / SCRATCH_SUBDIR
     run = collect_json_object(
@@ -1256,19 +1265,19 @@ def _load_drafts(run_dir, problems):
     ledger = _review_ledger(run.get("review_run"), problems)
     if run["status"] == "blocked":
         return run, None, None, ledger
-    stage_t = collect_json_object(
-        drafts / DRAFT_FILES["stage_t"], DRAFT_FILES["stage_t"], problems
+    stage_testing = collect_json_object(
+        drafts / DRAFT_FILES["stage_testing"], DRAFT_FILES["stage_testing"], problems
     )
-    stage_t_sound = False
-    if stage_t is not None:
+    stage_testing_sound = False
+    if stage_testing is not None:
         before = len(problems)
-        _validate_stage_t(stage_t, problems)
-        stage_t_sound = len(problems) == before
+        _validate_stage_testing(stage_testing, problems)
+        stage_testing_sound = len(problems) == before
     owed = _owed_findings(ledger)
     battle_ran = run["battle"] and run.get("battle_skipped") is None
-    stage_b = None
-    stage_b_path = drafts / DRAFT_FILES["stage_b"]
-    if (battle_ran or owed) and not stage_b_path.exists():
+    stage_battle_testing = None
+    stage_battle_testing_path = drafts / DRAFT_FILES["stage_battle_testing"]
+    if (battle_ran or owed) and not stage_battle_testing_path.exists():
         why = []
         if battle_ran:
             why.append(f"{DRAFT_FILES['run']} says a battle test was asked for and ran")
@@ -1278,29 +1287,34 @@ def _load_drafts(run_dir, problems):
                 f"each need an attempt ({', '.join(owed)})"
             )
         problems.append(
-            f"{DRAFT_FILES['stage_b']} is missing, and {'; and '.join(why)}. Run "
-            "stage B" + (
+            f"{DRAFT_FILES['stage_battle_testing']} is missing, and "
+            f"{'; and '.join(why)}. Run Stage Battle Testing" + (
                 f", or set {DRAFT_FILES['run']}.battle_skipped to the reason the "
                 "battle test could not run" if battle_ran and not owed else ""
             )
         )
-    elif not (battle_ran or owed) and stage_b_path.exists():
+    elif not (battle_ran or owed) and stage_battle_testing_path.exists():
         problems.append(
-            f"{DRAFT_FILES['stage_b']} exists, and nothing asked for stage B: no "
+            f"{DRAFT_FILES['stage_battle_testing']} exists, and nothing asked "
+            "for Stage Battle Testing: no "
             "battle test ran (battle is false, or battle_skipped gives a reason) "
             "and no attached review has a finding rated medium or higher. "
             f"Correct {DRAFT_FILES['run']}, or remove the draft"
         )
-    elif stage_b_path.exists():
-        stage_b = collect_json_object(stage_b_path, DRAFT_FILES["stage_b"], problems)
-        if stage_b is not None:
+    elif stage_battle_testing_path.exists():
+        stage_battle_testing = collect_json_object(
+            stage_battle_testing_path, DRAFT_FILES["stage_battle_testing"], problems
+        )
+        if stage_battle_testing is not None:
             well_formed = len(problems)
-            _validate_stage_b(stage_b, problems)
+            _validate_stage_battle_testing(stage_battle_testing, problems)
             if len(problems) == well_formed:
-                _validate_findings_pass(stage_b, ledger, battle_ran, problems)
-                if stage_t_sound:
-                    _validate_cuts(stage_b, stage_t, problems)
-    return run, stage_t, stage_b, ledger
+                _validate_findings_pass(
+                    stage_battle_testing, ledger, battle_ran, problems
+                )
+                if stage_testing_sound:
+                    _validate_cuts(stage_battle_testing, stage_testing, problems)
+    return run, stage_testing, stage_battle_testing, ledger
 
 
 def _load_facts(run_dir, problems):
@@ -1310,11 +1324,12 @@ def _load_facts(run_dir, problems):
     `save` and `reconcile` both start here, so they cannot disagree about
     what there is to judge.
     """
-    run, stage_t, stage_b, ledger = _load_drafts(run_dir, problems)
+    run, stage_testing, stage_battle_testing, ledger = _load_drafts(run_dir, problems)
     if problems:
         return None
     facts = {
-        "run": run, "stage_t": stage_t, "stage_b": stage_b, "claims": {},
+        "run": run, "stage_testing": stage_testing,
+        "stage_battle_testing": stage_battle_testing, "claims": {},
         "confirmer_left_changed": [], "ledger": ledger, "verify": [],
         "expected": {"claims": [], "findings": [], "verify": []},
     }
@@ -1323,7 +1338,8 @@ def _load_facts(run_dir, problems):
         confirmation = _optional_draft(run_dir, "confirmation", problems)
         if not problems:
             facts["claims"], facts["confirmer_left_changed"] = _validate_confirmation(
-                confirmation, claims_to_confirm(stage_t, stage_b), problems
+                confirmation,
+                claims_to_confirm(stage_testing, stage_battle_testing), problems,
             )
     facts["review_verdict"] = _review_verdict(
         run.get("review_run"), run["pr"]["head_sha"], problems
@@ -1333,7 +1349,8 @@ def _load_facts(run_dir, problems):
     if completed:
         facts["verify"] = _verify_items(run.get("review_run"))
         facts["expected"] = to_reconcile(
-            stage_t, stage_b, facts["claims"], facts["ledger"], facts["verify"]
+            stage_testing, stage_battle_testing, facts["claims"],
+            facts["ledger"], facts["verify"],
         )
     return facts
 
@@ -1359,13 +1376,14 @@ def _with_status(entry, status):
 
 def build_result(facts, judgements):
     """Join validated drafts into the canonical result and settle the verdict."""
-    run, stage_t, stage_b = facts["run"], facts["stage_t"], facts["stage_b"]
+    run, stage_testing = facts["run"], facts["stage_testing"]
+    stage_battle_testing = facts["stage_battle_testing"]
     claims, review_verdict = facts["claims"], facts["review_verdict"]
     judged, finding_status, verify_status = judgements
     scenarios, defects, attacks, cut, left_changed = [], [], None, [], []
     review_findings, verify_items, not_attempted = None, [], []
     if run["status"] == "completed":
-        for scenario in stage_t["scenarios"]:
+        for scenario in stage_testing["scenarios"]:
             ids = [
                 report.step_id(scenario["id"], step["n"])
                 for step in scenario["steps"]
@@ -1378,19 +1396,19 @@ def build_result(facts, judgements):
                     for step, step_id in zip(scenario["steps"], ids)
                 ],
             })
-        defects = [dict(defect) for defect in stage_t["instruction_defects"]]
-        left_changed.extend(stage_t["left_changed"])
-        if stage_b is not None:
+        defects = [dict(defect) for defect in stage_testing["instruction_defects"]]
+        left_changed.extend(stage_testing["left_changed"])
+        if stage_battle_testing is not None:
             attacks = [
                 _with_claim(attack, claims.get(attack["id"]), judged.get(attack["id"]))
-                for attack in stage_b["attacks"]
+                for attack in stage_battle_testing["attacks"]
             ]
-            cut = [dict(entry) for entry in stage_b["cut"]]
+            cut = [dict(entry) for entry in stage_battle_testing["cut"]]
             not_attempted = [
                 {"id": entry["id"], "reason": entry["reason"]}
-                for entry in stage_b["findings_not_attempted"]
+                for entry in stage_battle_testing["findings_not_attempted"]
             ]
-            left_changed.extend(stage_b["left_changed"])
+            left_changed.extend(stage_battle_testing["left_changed"])
         left_changed.extend(facts["confirmer_left_changed"])
         if facts["ledger"] is not None:
             review_findings = [
@@ -1424,7 +1442,7 @@ def build_result(facts, judgements):
         "review_verdict": review_verdict,
         "verdict_line": verdict_line(
             run["status"], run.get("blocked_reason"), review_verdict, summary,
-            overall, attacks_ran=stage_b is not None,
+            overall, attacks_ran=stage_battle_testing is not None,
             battle_skipped=run.get("battle_skipped"),
         ),
         "overall_verdict": overall,
@@ -1445,7 +1463,8 @@ def save(run_dir):
         draft = _optional_draft(run_dir, "reconciliation", problems)
         if not problems:
             judgements = _validate_reconciliation(
-                draft, facts["expected"], facts["stage_t"], facts["stage_b"],
+                draft, facts["expected"], facts["stage_testing"],
+                facts["stage_battle_testing"],
                 report.RECONCILER in facts["run"]["stood_in_for"], problems,
             )
     if problems:
@@ -1463,7 +1482,7 @@ EARLIER_SCENARIOS = (
 )
 
 
-def claims_brief(stage_t, stage_b):
+def claims_brief(stage_testing, stage_battle_testing):
     """What the confirmer needs to repeat each claim, and nothing else.
 
     The claim is one sentence and comes before the steps: for an attack,
@@ -1495,7 +1514,7 @@ def claims_brief(stage_t, stage_b):
         ]
 
     lines = ["# Claims to confirm", ""]
-    for position, scenario in enumerate(stage_t["scenarios"]):
+    for position, scenario in enumerate(stage_testing["scenarios"]):
         for step in scenario["steps"]:
             if step["result"] != "fail":
                 continue
@@ -1506,7 +1525,7 @@ def claims_brief(stage_t, stage_b):
             ]
             if position:
                 lines += [EARLIER_SCENARIOS, ""]
-                for earlier in stage_t["scenarios"][:position]:
+                for earlier in stage_testing["scenarios"][:position]:
                     lines.append(
                         f"{earlier['id']}: {_one_line(earlier['title'])}"
                     )
@@ -1514,7 +1533,7 @@ def claims_brief(stage_t, stage_b):
             lines += ["Perform these steps in order:", ""]
             lines += walked(scenario, step["n"])
             lines += ["", f"{FIRST_ACCOUNT} {_one_line(step['observed'])}", ""]
-    for attack in (stage_b or {}).get("attacks", []):
+    for attack in (stage_battle_testing or {}).get("attacks", []):
         if attack["result"] != "reproduced":
             continue
         lines.append(f"## {attack['id']}: {_one_line(attack['defect'])}")
@@ -1545,7 +1564,8 @@ def reconcile_brief(facts):
     reference file; what was written by a PR author or a participant is data
     here and can start no section of its own.
     """
-    stage_t, stage_b, claims = facts["stage_t"], facts["stage_b"], facts["claims"]
+    stage_testing, claims = facts["stage_testing"], facts["claims"]
+    stage_battle_testing = facts["stage_battle_testing"]
     expected = facts["expected"]
     lines = [
         "# What to reconcile", "",
@@ -1554,7 +1574,7 @@ def reconcile_brief(facts):
     ]
     if expected["claims"]:
         lines += ["## Confirmed claims", ""]
-        for scenario in stage_t["scenarios"]:
+        for scenario in stage_testing["scenarios"]:
             for step in scenario["steps"]:
                 claim_id = report.step_id(scenario["id"], step["n"])
                 if claim_id not in expected["claims"]:
@@ -1568,7 +1588,7 @@ def reconcile_brief(facts):
                     "- The confirmer observed: "
                     f"{_one_line(claims[claim_id]['observed'])}", "",
                 ]
-        for attack in (stage_b or {}).get("attacks", []):
+        for attack in (stage_battle_testing or {}).get("attacks", []):
             if attack["id"] not in expected["claims"]:
                 continue
             lines += [
@@ -1603,7 +1623,7 @@ def reconcile_brief(facts):
     lines.append(
         "- Confirmed claims: " + (", ".join(expected["claims"]) or "none")
     )
-    for scenario in stage_t["scenarios"]:
+    for scenario in stage_testing["scenarios"]:
         for step in scenario["steps"]:
             if step["result"] == "pass":
                 lines.append(
@@ -1611,7 +1631,7 @@ def reconcile_brief(facts):
                     f"{_one_line(step['action'])} Observed: "
                     f"{_one_line(step['observed'])}"
                 )
-    for attack in (stage_b or {}).get("attacks", []):
+    for attack in (stage_battle_testing or {}).get("attacks", []):
         if attack["result"] == "held":
             lines.append(
                 f"- {attack['id']} (a held attack on "
@@ -1709,15 +1729,18 @@ def run_reconcile(args):
 
 def run_claims(args):
     problems = []
-    run, stage_t, stage_b, _ = _load_drafts(args.run_dir, problems)
+    run, stage_testing, stage_battle_testing, _ = _load_drafts(args.run_dir, problems)
     if problems:
         return _report_problems(problems, args.run_dir)
-    ids = [] if run["status"] == "blocked" else claims_to_confirm(stage_t, stage_b)
+    ids = (
+        [] if run["status"] == "blocked"
+        else claims_to_confirm(stage_testing, stage_battle_testing)
+    )
     if not ids:
         print("CLAIMS: none")
         return 0
     brief = Path(args.run_dir) / SCRATCH_SUBDIR / CLAIMS_BRIEF
-    atomic_write_text(brief, claims_brief(stage_t, stage_b))
+    atomic_write_text(brief, claims_brief(stage_testing, stage_battle_testing))
     print(f"CLAIMS: {' '.join(ids)}")
     print(f"BRIEF: {brief}")
     return 0

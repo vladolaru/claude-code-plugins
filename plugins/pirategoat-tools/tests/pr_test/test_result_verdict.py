@@ -384,8 +384,8 @@ class TestVerdictLine:
             "1 contradicted, 4 not exercised. Overall: COMMENT." in line
         )
 
-    def test_a_battle_stage_that_was_asked_for_and_not_run_is_said_so(self):
-        """Without this the line of a run that skipped its battle stage read
+    def test_a_battle_test_that_was_asked_for_and_not_run_is_said_so(self):
+        """Without this the line of a run that skipped its battle test read
         exactly like the line of a run that was never asked for one."""
         line = result.verdict_line(
             "completed", None, None, _summary(steps={"pass": 1}), "COMMENT",

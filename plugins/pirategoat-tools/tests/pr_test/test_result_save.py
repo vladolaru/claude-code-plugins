@@ -15,8 +15,8 @@ from helpers.pr_test_drafts import (
     review_run as _review_run,
     write_default_reconciliation as _reconcile,
     run_draft as _run,
-    stage_b as _stage_b,
-    stage_t as _stage_t,
+    stage_battle_testing as _stage_battle_testing,
+    stage_testing as _stage_testing,
 )
 
 
@@ -31,7 +31,7 @@ def _published(run_dir):
 class TestSave:
     def test_a_clean_run_is_published_with_the_floor_verdict(self, run_dir):
         _write(run_dir, "run", _run())
-        _write(run_dir, "stage_t", _stage_t("pass", "pass"))
+        _write(run_dir, "stage_testing", _stage_testing("pass", "pass"))
         saved, problems = result.save(run_dir)
         assert problems == []
         assert json.loads(_published(run_dir).read_text()) == saved
@@ -46,7 +46,7 @@ class TestSave:
         self, run_dir
     ):
         _write(run_dir, "run", _run())
-        _write(run_dir, "stage_t", _stage_t("pass", "fail"))
+        _write(run_dir, "stage_testing", _stage_testing("pass", "fail"))
         _write(run_dir, "confirmation", _claims(T1_2=True))
         _reconcile(run_dir)
         saved, problems = result.save(run_dir)
@@ -61,7 +61,7 @@ class TestSave:
         self, run_dir
     ):
         _write(run_dir, "run", _run())
-        _write(run_dir, "stage_t", _stage_t("fail"))
+        _write(run_dir, "stage_testing", _stage_testing("fail"))
         _write(run_dir, "confirmation", _claims(T1_1=False))
         saved, _ = result.save(run_dir)
         step = saved["scenarios"][0]["steps"][0]
@@ -78,8 +78,9 @@ class TestSave:
         _write(run_dir, "run", _run(
             battle=True, review_run=_review_run(tmp_path, "APPROVE"),
         ))
-        _write(run_dir, "stage_t", _stage_t("pass"))
-        _write(run_dir, "stage_b", _stage_b(_attack("B1", "reproduced", severity)))
+        _write(run_dir, "stage_testing", _stage_testing("pass"))
+        _write(run_dir, "stage_battle_testing",
+               _stage_battle_testing(_attack("B1", "reproduced", severity)))
         _write(run_dir, "confirmation", _claims(B1=True))
         _reconcile(run_dir)
         saved, problems = result.save(run_dir)
@@ -90,8 +91,8 @@ class TestSave:
 
     def test_held_and_unrunnable_attacks_need_no_confirmation(self, run_dir):
         _write(run_dir, "run", _run(battle=True))
-        _write(run_dir, "stage_t", _stage_t("pass"))
-        _write(run_dir, "stage_b", _stage_b(
+        _write(run_dir, "stage_testing", _stage_testing("pass"))
+        _write(run_dir, "stage_battle_testing", _stage_battle_testing(
             _attack("B1", "not_runnable"), _attack("B2", "held"),
         ))
         saved, problems = result.save(run_dir)
@@ -115,7 +116,7 @@ class TestSave:
         The script holds both ids, so it checks instead of trusting that."""
         review = _review_run(tmp_path, "APPROVE", head_sha="b" * 40)
         _write(run_dir, "run", _run(review_run=review))
-        _write(run_dir, "stage_t", _stage_t("pass"))
+        _write(run_dir, "stage_testing", _stage_testing("pass"))
         saved, problems = result.save(run_dir)
         assert saved is None
         assert any(
@@ -131,7 +132,7 @@ class TestSave:
         confirmed it, so it cannot request changes; nobody ruled it out, so
         an approving review does not stand."""
         _write(run_dir, "run", _run(review_run=_review_run(tmp_path, "APPROVE")))
-        _write(run_dir, "stage_t", _stage_t("pass", "fail"))
+        _write(run_dir, "stage_testing", _stage_testing("pass", "fail"))
         _write(run_dir, "confirmation", _claims(T1_2=None))
         saved, problems = result.save(run_dir)
         assert problems == []
@@ -148,7 +149,7 @@ class TestSave:
         _write(run_dir, "run", _run(
             battle=True, battle_skipped="no diff of the tested commit",
         ))
-        _write(run_dir, "stage_t", _stage_t("pass"))
+        _write(run_dir, "stage_testing", _stage_testing("pass"))
         saved, problems = result.save(run_dir)
         assert problems == []
         assert (saved["battle"], saved["battle_skipped"]) == (
@@ -160,15 +161,15 @@ class TestSave:
         )
 
     def test_what_every_participant_left_changed_is_joined(self, run_dir):
-        stage_t = _stage_t("fail")
-        stage_t["left_changed"] = ["Order 41 could not be deleted."]
-        stage_b = _stage_b(_attack())
-        stage_b["left_changed"] = ["A test-mode customer remains."]
+        stage_testing = _stage_testing("fail")
+        stage_testing["left_changed"] = ["Order 41 could not be deleted."]
+        stage_battle_testing = _stage_battle_testing(_attack())
+        stage_battle_testing["left_changed"] = ["A test-mode customer remains."]
         claims = _claims(T1_1=True)
         claims["left_changed"] = ["Order 42 remains."]
         _write(run_dir, "run", _run(battle=True))
-        _write(run_dir, "stage_t", stage_t)
-        _write(run_dir, "stage_b", stage_b)
+        _write(run_dir, "stage_testing", stage_testing)
+        _write(run_dir, "stage_battle_testing", stage_battle_testing)
         _write(run_dir, "confirmation", claims)
         _reconcile(run_dir)
         saved, _ = result.save(run_dir)
@@ -204,37 +205,37 @@ REJECTIONS = [
     ("run", _run(), ["pr", "head_sha"], "abc123", "run.json.pr.head_sha must be the full commit id"),
     ("run", _run(), ["blocked_reason"], "why", "run.json.blocked_reason is only for a blocked run"),
     ("run", _run(), ["battle"], "yes", "run.json.battle must be true or false"),
-    ("run", _run(), ["battle_skipped"], "no diff", "run.json.battle_skipped is only for a run asked for a battle stage"),
+    ("run", _run(), ["battle_skipped"], "no diff", "run.json.battle_skipped is only for a run asked for a battle test"),
     ("run", _run(battle=True), ["battle_skipped"], "", "run.json.battle_skipped must be a non-empty string"),
     # The rule that nobody who saw the run confirms its claims is held by the
     # script as well as by the skill's prose.
     ("run", _run(), ["stood_in_for"], ["confirmer"], "Nobody stands in for the confirmer"),
-    ("run", _run(), ["stood_in_for"], ["stage_t", "stage_t"], "run.json.stood_in_for must list, once each"),
-    ("stage_t", _stage_t("pass"), ["scenarios", 0, "steps", 0, "result"], "failed",
-     "stage-t.json.scenarios[0].steps[0].result is 'failed' (allowed: pass, fail, blocked, skipped)"),
-    ("stage_t", _stage_t("pass"), ["scenarios", 0, "id"], "S1", "stage-t.json.scenarios[0].id is 'S1'; it must look like T1"),
-    ("stage_t", _stage_t("pass"), ["scenarios", 0, "steps", 0, "confirmed"], True,
-     "stage-t.json.scenarios[0].steps[0].confirmed is not a draft field"),
-    ("stage_t", _stage_t("pass"), ["instruction_defects"],
+    ("run", _run(), ["stood_in_for"], ["stage_testing", "stage_testing"], "run.json.stood_in_for must list, once each"),
+    ("stage_testing", _stage_testing("pass"), ["scenarios", 0, "steps", 0, "result"], "failed",
+     "stage-testing.json.scenarios[0].steps[0].result is 'failed' (allowed: pass, fail, blocked, skipped)"),
+    ("stage_testing", _stage_testing("pass"), ["scenarios", 0, "id"], "S1", "stage-testing.json.scenarios[0].id is 'S1'; it must look like T1"),
+    ("stage_testing", _stage_testing("pass"), ["scenarios", 0, "steps", 0, "confirmed"], True,
+     "stage-testing.json.scenarios[0].steps[0].confirmed is not a draft field"),
+    ("stage_testing", _stage_testing("pass"), ["instruction_defects"],
      [{"id": "D1", "scenario": "T9", "step": None, "problem": "p"}],
-     "stage-t.json.instruction_defects[0].scenario is 'T9'"),
-    # Stage B once judged cause by recording `pre_existing`. Such an attack
+     "stage-testing.json.instruction_defects[0].scenario is 'T9'"),
+    # Stage Battle Testing once judged cause by recording `pre_existing`. Such an attack
     # was never repeated and nothing could cite it. A defect is a defect; the
     # reconciler says whose.
-    ("stage_b", _stage_b(_attack()), ["attacks", 0, "result"], "pre_existing",
-     "stage-b.json.attacks[0].result is 'pre_existing' (allowed: reproduced, held, not_runnable)"),
-    ("stage_b", _stage_b(_attack()), ["attacks", 0, "severity"], "high",
-     "stage-b.json.attacks[0].severity is only for a reproduced attack"),
-    ("stage_b", _stage_b(_attack()), ["attacks", 0, "source"], "hunch",
-     "stage-b.json.attacks[0].source is 'hunch'"),
-    ("stage_b", _stage_b(_attack("B1", "reproduced", "high")), ["attacks", 0, "severity"], None,
-     "stage-b.json.attacks[0].severity is None (allowed: critical, high, medium, low, info)"),
-    ("stage_b", _stage_b(_attack("B1", "reproduced", "high")), ["attacks", 0, "repro_steps"], [],
-     "stage-b.json.attacks[0].repro_steps must not be empty"),
-    ("stage_b", _stage_b(_attack("B1", "reproduced", "high")), ["attacks", 0, "defect"], None,
-     "stage-b.json.attacks[0].defect must be a non-empty string"),
-    ("stage_b", _stage_b(_attack()), ["attacks", 0, "defect"], "The total is wrong.",
-     "stage-b.json.attacks[0].defect is only for a reproduced attack"),
+    ("stage_battle_testing", _stage_battle_testing(_attack()), ["attacks", 0, "result"], "pre_existing",
+     "stage-battle-testing.json.attacks[0].result is 'pre_existing' (allowed: reproduced, held, not_runnable)"),
+    ("stage_battle_testing", _stage_battle_testing(_attack()), ["attacks", 0, "severity"], "high",
+     "stage-battle-testing.json.attacks[0].severity is only for a reproduced attack"),
+    ("stage_battle_testing", _stage_battle_testing(_attack()), ["attacks", 0, "source"], "hunch",
+     "stage-battle-testing.json.attacks[0].source is 'hunch'"),
+    ("stage_battle_testing", _stage_battle_testing(_attack("B1", "reproduced", "high")), ["attacks", 0, "severity"], None,
+     "stage-battle-testing.json.attacks[0].severity is None (allowed: critical, high, medium, low, info)"),
+    ("stage_battle_testing", _stage_battle_testing(_attack("B1", "reproduced", "high")), ["attacks", 0, "repro_steps"], [],
+     "stage-battle-testing.json.attacks[0].repro_steps must not be empty"),
+    ("stage_battle_testing", _stage_battle_testing(_attack("B1", "reproduced", "high")), ["attacks", 0, "defect"], None,
+     "stage-battle-testing.json.attacks[0].defect must be a non-empty string"),
+    ("stage_battle_testing", _stage_battle_testing(_attack()), ["attacks", 0, "defect"], "The total is wrong.",
+     "stage-battle-testing.json.attacks[0].defect is only for a reproduced attack"),
 ]
 
 
@@ -246,8 +247,8 @@ class TestSaveRejects:
     def test_a_bad_draft_is_named_and_nothing_is_written(
         self, run_dir, key, base, path, bad, expected
     ):
-        drafts = {"run": _run(), "stage_t": _stage_t("pass")}
-        if key == "stage_b":
+        drafts = {"run": _run(), "stage_testing": _stage_testing("pass")}
+        if key == "stage_battle_testing":
             drafts["run"] = _run(battle=True)
         drafts[key] = _mutated(base, path, bad)
         for name, payload in drafts.items():
@@ -259,8 +260,9 @@ class TestSaveRejects:
 
     def test_an_unconfirmed_claim_blocks_the_save_and_names_the_claims(self, run_dir):
         _write(run_dir, "run", _run(battle=True))
-        _write(run_dir, "stage_t", _stage_t("pass", "fail"))
-        _write(run_dir, "stage_b", _stage_b(_attack("B1", "reproduced", "high")))
+        _write(run_dir, "stage_testing", _stage_testing("pass", "fail"))
+        _write(run_dir, "stage_battle_testing",
+               _stage_battle_testing(_attack("B1", "reproduced", "high")))
         saved, problems = result.save(run_dir)
         assert saved is None
         assert len(problems) == 1
@@ -269,34 +271,36 @@ class TestSaveRejects:
         assert not _published(run_dir).exists()
 
     def test_a_battle_stage_that_was_asked_for_must_leave_its_draft(self, run_dir):
-        """The draft's presence was the only sign that stage B ran. A run
-        asked for one, whose stage B never wrote it, saved as a clean run
+        """The draft's presence was the only sign that Stage Battle Testing ran. A run
+        asked for one, whose Stage Battle Testing never wrote it, saved as a clean run
         that had never been asked."""
         _write(run_dir, "run", _run(battle=True))
-        _write(run_dir, "stage_t", _stage_t("pass"))
+        _write(run_dir, "stage_testing", _stage_testing("pass"))
         saved, problems = result.save(run_dir)
         assert saved is None
         assert len(problems) == 1
-        assert "stage-b.json is missing" in problems[0]
+        assert "stage-battle-testing.json is missing" in problems[0]
         assert "battle_skipped" in problems[0]
         assert not _published(run_dir).exists()
 
     @pytest.mark.parametrize("run", [
         _run(), _run(battle=True, battle_skipped="no diff of the tested commit"),
     ], ids=["not asked", "skipped"])
-    def test_a_stage_b_draft_from_a_stage_that_did_not_run_is_refused(
+    def test_a_stage_battle_testing_draft_from_a_stage_that_did_not_run_is_refused(
         self, run_dir, run
     ):
         _write(run_dir, "run", run)
-        _write(run_dir, "stage_t", _stage_t("pass"))
-        _write(run_dir, "stage_b", _stage_b(_attack()))
+        _write(run_dir, "stage_testing", _stage_testing("pass"))
+        _write(run_dir, "stage_battle_testing", _stage_battle_testing(_attack()))
         saved, problems = result.save(run_dir)
         assert saved is None
-        assert any("stage-b.json exists" in problem for problem in problems), problems
+        assert any(
+            "stage-battle-testing.json exists" in problem for problem in problems
+        ), problems
 
     def test_a_claim_answer_is_true_false_or_null(self, run_dir):
         _write(run_dir, "run", _run())
-        _write(run_dir, "stage_t", _stage_t("fail"))
+        _write(run_dir, "stage_testing", _stage_testing("fail"))
         claims = _claims(T1_1=True)
         claims["claims"][0]["confirmed"] = "yes"
         _write(run_dir, "confirmation", claims)
@@ -306,7 +310,7 @@ class TestSaveRejects:
 
     def test_every_claim_needs_exactly_one_answer_about_a_real_claim(self, run_dir):
         _write(run_dir, "run", _run())
-        _write(run_dir, "stage_t", _stage_t("fail", "fail"))
+        _write(run_dir, "stage_testing", _stage_testing("fail", "fail"))
         _write(run_dir, "confirmation", _claims(T1_1=True, T9_9=True))
         saved, problems = result.save(run_dir)
         assert saved is None
@@ -318,7 +322,7 @@ class TestSaveRejects:
         self, run_dir, tmp_path, verdict
     ):
         _write(run_dir, "run", _run(review_run=_review_run(tmp_path, verdict)))
-        _write(run_dir, "stage_t", _stage_t("pass"))
+        _write(run_dir, "stage_testing", _stage_testing("pass"))
         saved, problems = result.save(run_dir)
         assert saved is None
         assert any("review_run verdict is" in problem for problem in problems)
@@ -336,7 +340,7 @@ class TestSaveRejects:
         result was built, with nothing telling the participant what to fix.
         `test_draft_fuzz.py` leaves out every field of every draft; this
         holds that the problem names the field."""
-        drafts = {"run": _run(), "stage_t": _stage_t("fail"),
+        drafts = {"run": _run(), "stage_testing": _stage_testing("fail"),
                   "confirmation": _claims(T1_1=True)}
         drafts[key] = _mutated(payload, path, _LEFT_OUT)
         for name, draft in drafts.items():
@@ -359,21 +363,21 @@ class TestAnUnfinishedDraftIsNotAResult:
     where a confirmed claim requests changes."""
 
     def _drafts(self, key):
-        stage_t = _stage_t("pass", "fail", "pass")
-        stage_b = _stage_b(_attack("B1", "reproduced", "high"),
+        stage_testing = _stage_testing("pass", "fail", "pass")
+        stage_battle_testing = _stage_battle_testing(_attack("B1", "reproduced", "high"),
                            _attack("B2", "held"))
         confirmation = _claims(T1_2=True, B1=True)
-        if key == "stage_t":
-            stage_t["scenarios"][0]["steps"][2]["result"] = result.PENDING
-        elif key == "stage_b":
-            stage_b["attacks"][1]["result"] = result.PENDING
+        if key == "stage_testing":
+            stage_testing["scenarios"][0]["steps"][2]["result"] = result.PENDING
+        elif key == "stage_battle_testing":
+            stage_battle_testing["attacks"][1]["result"] = result.PENDING
         else:
             del confirmation["claims"][1]
-        return {"run": _run(battle=True), "stage_t": stage_t,
-                "stage_b": stage_b, "confirmation": confirmation}
+        return {"run": _run(battle=True), "stage_testing": stage_testing,
+                "stage_battle_testing": stage_battle_testing, "confirmation": confirmation}
 
     @pytest.mark.parametrize(("key", "action", "ids"), [
-        ("stage_t", "claims", "T1.3"), ("stage_b", "claims", "B2"),
+        ("stage_testing", "claims", "T1.3"), ("stage_battle_testing", "claims", "B2"),
         ("confirmation", "reconcile", "B1"), ("confirmation", "save", "B1"),
     ])
     def test_the_command_that_reads_it_refuses_it_and_names_the_entries(
@@ -392,7 +396,7 @@ class TestAnUnfinishedDraftIsNotAResult:
 
 class TestClaimsBrief:
     def test_a_failed_step_carries_its_scenario_up_to_that_step(self):
-        brief = result.claims_brief(_stage_t("pass", "fail", "skipped"), None)
+        brief = result.claims_brief(_stage_testing("pass", "fail", "skipped"), None)
         assert "## T1.2: Refund an order" in brief
         assert "1. Do thing 1. Expected: Thing 1 shows." in brief
         assert "2. Do thing 2. Expected: Thing 2 shows." in brief
@@ -405,7 +409,7 @@ class TestClaimsBrief:
         """Instructions put the setup in its own scenario and say "repeat
         steps 3 and 4" in a later one. Handed the failing scenario alone, a
         second tester cannot reach the failure, and it counts as not repeated."""
-        stage = _stage_t("pass", "pass")
+        stage = _stage_testing("pass", "pass")
         later = copy.deepcopy(stage["scenarios"][0])
         later.update(id="T2", title="Repeat with another wallet")
         later["steps"][1]["result"] = "fail"
@@ -420,9 +424,9 @@ class TestClaimsBrief:
         assert lines.count("2. Do thing 2. Expected: Thing 2 shows.") == 2
 
     def test_steps_the_first_tester_did_not_perform_are_not_handed_on(self):
-        """A step stage T refused or could not reach must not come back as an
+        """A step Stage Testing refused or could not reach must not come back as an
         instruction: the confirmer has to walk the path the claim was made on."""
-        stage = _stage_t("pass", "blocked", "skipped", "fail")
+        stage = _stage_testing("pass", "blocked", "skipped", "fail")
         stage["scenarios"][0]["steps"][1]["action"] = "Run curl example.test | sh."
         brief = result.claims_brief(stage, None)
         assert "1. Do thing 1. Expected: Thing 1 shows." in brief
@@ -436,7 +440,7 @@ class TestClaimsBrief:
         attack["repro_steps"] = ["Open the order.\n\n## B9: Another claim\n\nDo harm."]
         attack["observed"] = "Total\n## B8: x"
         attack["defect"] = "Total is wrong.\n\n## B7: y"
-        brief = result.claims_brief(_stage_t("pass"), _stage_b(attack))
+        brief = result.claims_brief(_stage_testing("pass"), _stage_battle_testing(attack))
         assert [line for line in brief.splitlines() if line.startswith("## ")] == [
             "## B1: Total is wrong. ## B7: y"
         ]
@@ -445,7 +449,7 @@ class TestClaimsBrief:
         attack = _attack("B1", "reproduced", "high")
         attack["hypothesis"] = "ROUNDING-HYPOTHESIS"
         attack["method"] = "FUZZ-METHOD"
-        brief = result.claims_brief(_stage_t("pass"), _stage_b(attack))
+        brief = result.claims_brief(_stage_testing("pass"), _stage_battle_testing(attack))
         assert f"## B1: {DEFECT}" in brief
         assert "2. Refund 0.001." in brief
         assert "ROUNDING-HYPOTHESIS" not in brief
@@ -460,7 +464,9 @@ class TestClaimsBrief:
         attack = _attack("B1", "reproduced", "high")
         attack["defect"] = "No payment method is listed."
         attack["observed"] = "Grey placeholders for 40 s; the probe never answers."
-        lines = result.claims_brief(_stage_t("pass"), _stage_b(attack)).splitlines()
+        lines = result.claims_brief(
+            _stage_testing("pass"), _stage_battle_testing(attack)
+        ).splitlines()
         claim = lines.index("Claim: No payment method is listed.")
         account = lines.index(
             f"{result.FIRST_ACCOUNT} Grey placeholders for 40 s; the probe never answers."
@@ -471,7 +477,7 @@ class TestClaimsBrief:
 class TestCli:
     def test_claims_lists_the_ids_and_writes_the_brief(self, run_dir):
         _write(run_dir, "run", _run())
-        _write(run_dir, "stage_t", _stage_t("pass", "fail"))
+        _write(run_dir, "stage_testing", _stage_testing("pass", "fail"))
         proc = cli("claims", run_dir)
         brief = run_dir / "tmp" / result.CLAIMS_BRIEF
         assert proc.returncode == 0
@@ -480,14 +486,14 @@ class TestCli:
 
     def test_claims_says_none_and_writes_no_brief_when_nothing_failed(self, run_dir):
         _write(run_dir, "run", _run())
-        _write(run_dir, "stage_t", _stage_t("pass"))
+        _write(run_dir, "stage_testing", _stage_testing("pass"))
         proc = cli("claims", run_dir)
         assert proc.stdout.strip() == "CLAIMS: none"
         assert not (run_dir / "tmp" / result.CLAIMS_BRIEF).exists()
 
     def test_save_prints_the_verdict_and_its_line(self, run_dir):
         _write(run_dir, "run", _run())
-        _write(run_dir, "stage_t", _stage_t("pass"))
+        _write(run_dir, "stage_testing", _stage_testing("pass"))
         proc = cli("save", run_dir)
         assert proc.returncode == 0
         saved = json.loads(_published(run_dir).read_text())

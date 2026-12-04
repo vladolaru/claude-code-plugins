@@ -16,7 +16,7 @@ import pytest
 from pr_test import report, result
 from helpers.pr_test_drafts import (
     attack, claims, cut, finding, judged, reconciliation, review_run,
-    run_draft, stage_b, stage_t, status, write_drafts,
+    run_draft, stage_battle_testing, stage_testing, status, write_drafts,
 )
 from review.run_paths import SCRATCH_SUBDIR
 
@@ -38,12 +38,12 @@ def _drafts(tmp_path):
         findings=[finding("f1", "high"), finding("f2", "medium")],
         verify=[("V1", "Refunds round")],
     )
-    t = stage_t("pass", "fail")
+    t = stage_testing("pass", "fail")
     t["instruction_defects"] = [
         {"id": "D1", "scenario": "T1", "step": 1, "problem": "Unclear."}
     ]
     t["left_changed"] = ["Order 41 remains."]
-    b = stage_b(attack("B1", "reproduced", "high", source="f1"),
+    b = stage_battle_testing(attack("B1", "reproduced", "high", source="f1"),
                 attack("B2", "held", source="diff"))
     b["cut"] = [cut(), cut("Refund twice.", "shown_by", "B2", "Same code and input.")]
     b["findings_not_attempted"] = [{"id": "f2", "reason": "A naming issue."}]
@@ -51,8 +51,8 @@ def _drafts(tmp_path):
     c = claims(T1_2=True, B1=True)
     c["left_changed"] = ["Order 42 remains."]
     return {
-        "run": run_draft(battle=True, review_run=review, stood_in_for=["stage_t"]),
-        "stage_t": t, "stage_b": b, "confirmation": c,
+        "run": run_draft(battle=True, review_run=review, stood_in_for=["stage_testing"]),
+        "stage_testing": t, "stage_battle_testing": b, "confirmation": c,
         "reconciliation": reconciliation(
             claims=[judged("T1.2"), judged("B1", same_as="f1")],
             findings=[status("f1", "supported", ["B1"]), status("f2")],

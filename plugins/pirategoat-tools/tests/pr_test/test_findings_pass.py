@@ -3,7 +3,7 @@ attempt to reproduce it by running.
 
 Before this a finding was tested at runtime only when `battle` was asked,
 and then it competed with exploration for a place in the plan. `save` reads
-the ledger itself and holds stage B to the pass: it ran, and it accounted
+the ledger itself and holds Stage Battle Testing to the pass: it ran, and it accounted
 for every finding it owed.
 """
 
@@ -11,14 +11,14 @@ import pytest
 
 from pr_test import result
 from helpers.pr_test_drafts import (
-    attack, cut, finding, review_run, run_draft, stage_b, stage_t,
+    attack, cut, finding, review_run, run_draft, stage_battle_testing, stage_testing,
     write_default_reconciliation, write_drafts,
 )
 
 
 def _save(run_dir, **drafts):
     write_drafts(run_dir, **drafts)
-    if "stage_b" in drafts or "stage_t" in drafts:
+    if "stage_battle_testing" in drafts or "stage_testing" in drafts:
         try:
             write_default_reconciliation(run_dir)
         except AssertionError:
@@ -36,28 +36,28 @@ FINDINGS = [finding("f1", "high"), finding("f2", "medium"), finding("f3", "low")
 
 
 class TestThePassIsOwedByTheLedger:
-    def test_a_finding_rated_medium_or_higher_needs_stage_b_without_battle(
+    def test_a_finding_rated_medium_or_higher_needs_stage_battle_testing_without_battle(
         self, run_dir, tmp_path
     ):
         saved, problems = _save(
-            run_dir, run=_run(tmp_path, FINDINGS), stage_t=stage_t("pass")
+            run_dir, run=_run(tmp_path, FINDINGS), stage_testing=stage_testing("pass")
         )
         assert saved is None
         assert len(problems) == 1
-        assert "stage-b.json is missing" in problems[0]
+        assert "stage-battle-testing.json is missing" in problems[0]
         assert "f1, f2" in problems[0] and "f3" not in problems[0]
 
     def test_a_review_with_only_low_findings_owes_no_pass(self, run_dir, tmp_path):
         saved, problems = _save(
             run_dir, run=_run(tmp_path, [finding("f1", "low")]),
-            stage_t=stage_t("pass"),
+            stage_testing=stage_testing("pass"),
         )
         assert problems == [] and saved["attacks"] is None
 
     def test_an_attempt_per_finding_satisfies_it(self, run_dir, tmp_path):
         saved, problems = _save(
-            run_dir, run=_run(tmp_path, FINDINGS), stage_t=stage_t("pass"),
-            stage_b=stage_b(attack("B1", "held", source="f1"),
+            run_dir, run=_run(tmp_path, FINDINGS), stage_testing=stage_testing("pass"),
+            stage_battle_testing=stage_battle_testing(attack("B1", "held", source="f1"),
                             attack("B2", "held", source="f2")),
         )
         assert problems == [], problems
@@ -70,8 +70,8 @@ class TestThePassIsOwedByTheLedger:
 
 
 class TestEveryOwedFindingIsAccountedFor:
-    def _stage_b(self, *attacks, not_attempted=()):
-        draft = stage_b(*attacks)
+    def _stage_battle_testing(self, *attacks, not_attempted=()):
+        draft = stage_battle_testing(*attacks)
         draft["findings_not_attempted"] = list(not_attempted)
         return draft
 
@@ -79,8 +79,8 @@ class TestEveryOwedFindingIsAccountedFor:
         self, run_dir, tmp_path
     ):
         saved, problems = _save(
-            run_dir, run=_run(tmp_path, FINDINGS), stage_t=stage_t("pass"),
-            stage_b=self._stage_b(attack("B1", "held", source="f1")),
+            run_dir, run=_run(tmp_path, FINDINGS), stage_testing=stage_testing("pass"),
+            stage_battle_testing=self._stage_battle_testing(attack("B1", "held", source="f1")),
         )
         assert saved is None
         assert any("has no attack sourced from f2" in p for p in problems), problems
@@ -96,8 +96,8 @@ class TestEveryOwedFindingIsAccountedFor:
     ])
     def test_a_not_attempted_entry_is_checked(self, run_dir, tmp_path, entry, expected):
         saved, problems = _save(
-            run_dir, run=_run(tmp_path, FINDINGS), stage_t=stage_t("pass"),
-            stage_b=self._stage_b(
+            run_dir, run=_run(tmp_path, FINDINGS), stage_testing=stage_testing("pass"),
+            stage_battle_testing=self._stage_battle_testing(
                 attack("B1", "held", source="f1"), attack("B2", "held", source="f2"),
                 not_attempted=[entry],
             ),
@@ -111,8 +111,8 @@ class TestHowAnAttackWasDriven:
     decided whether a defect was shown on a real screen or by calling code
     directly. The record now says which, and what was changed to get there."""
 
-    def _stage_b(self, **fields):
-        draft = stage_b(attack("B1", "reproduced", "low"))
+    def _stage_battle_testing(self, **fields):
+        draft = stage_battle_testing(attack("B1", "reproduced", "low"))
         draft["attacks"][0].update(fields)
         return draft
 
@@ -124,18 +124,18 @@ class TestHowAnAttackWasDriven:
     ])
     def test_the_route_and_the_changes_are_checked(self, run_dir, fields, expected):
         saved, problems = _save(
-            run_dir, run=run_draft(battle=True), stage_t=stage_t("pass"),
-            stage_b=self._stage_b(**fields),
+            run_dir, run=run_draft(battle=True), stage_testing=stage_testing("pass"),
+            stage_battle_testing=self._stage_battle_testing(**fields),
         )
         assert saved is None
         assert any(expected in problem for problem in problems), problems
 
     def test_the_second_tester_is_told_how_and_what_to_set_up(self):
-        draft = self._stage_b(
+        draft = self._stage_battle_testing(
             route="probe",
             changes=["A must-use plugin that registers the bank gateway twice."],
         )
-        brief = result.claims_brief(stage_t("pass"), draft)
+        brief = result.claims_brief(stage_testing("pass"), draft)
         assert "Driven through: a code-level probe" in brief
         assert "- A must-use plugin that registers the bank gateway twice." in brief
 
@@ -148,10 +148,10 @@ class TestACutNeedsAReason:
     number fits neither. There is none now; a cut has to say why."""
 
     def _save(self, run_dir, *cuts):
-        draft = stage_b(attack("B1", "held"), attack("B2", "held"))
+        draft = stage_battle_testing(attack("B1", "held"), attack("B2", "held"))
         draft["cut"] = list(cuts)
         return _save(run_dir, run=run_draft(battle=True),
-                     stage_t=stage_t("pass", "pass"), stage_b=draft)
+                     stage_testing=stage_testing("pass", "pass"), stage_battle_testing=draft)
 
     @pytest.mark.parametrize("by", ["B2", "T1", "T1.2"])
     def test_a_cut_shown_by_another_names_a_step_or_attack_that_exists(
@@ -192,8 +192,8 @@ class TestTheBattleTestStaysAWord:
     ):
         saved, problems = _save(
             run_dir, run=_run(tmp_path, FINDINGS, battle=battle),
-            stage_t=stage_t("pass"),
-            stage_b=stage_b(attack("B1", "held", source="f1"),
+            stage_testing=stage_testing("pass"),
+            stage_battle_testing=stage_battle_testing(attack("B1", "held", source="f1"),
                             attack("B2", "held", source="f2"),
                             attack("B3", "held", source="diff")),
         )
@@ -209,13 +209,13 @@ class TestTheBattleTestStaysAWord:
 
     def test_a_skipped_battle_test_does_not_excuse_the_pass(self, run_dir, tmp_path):
         run = _run(tmp_path, FINDINGS, battle=True, battle_skipped="no diff")
-        saved, problems = _save(run_dir, run=run, stage_t=stage_t("pass"))
+        saved, problems = _save(run_dir, run=run, stage_testing=stage_testing("pass"))
         assert saved is None
-        assert any("stage-b.json is missing" in p for p in problems)
+        assert any("stage-battle-testing.json is missing" in p for p in problems)
 
         saved, problems = _save(
-            run_dir, run=run, stage_t=stage_t("pass"),
-            stage_b=stage_b(attack("B1", "held", source="f1"),
+            run_dir, run=run, stage_testing=stage_testing("pass"),
+            stage_battle_testing=stage_battle_testing(attack("B1", "held", source="f1"),
                             attack("B2", "held", source="f2")),
         )
         assert problems == [], problems

@@ -1,8 +1,8 @@
-# Stage T: Running the Testing Instructions
+# Stage Testing: Running the Testing Instructions
 
 You are a tester who has never seen this change. You follow the testing instructions the PR's author wrote, exactly as written, and record what happened at every step. You are testing two things at once: whether the product does what the author says, and whether the instructions are good enough for a person to follow.
 
-You do not explore, and you do not improve the instructions. Anything beyond what the author wrote belongs to the battle stage.
+You do not explore, and you do not improve the instructions. Anything beyond what the author wrote belongs to Stage Battle Testing.
 
 ## 1. Find the instructions
 

@@ -18,7 +18,7 @@ import pytest
 from pr_test import report, result
 from helpers.pr_test_drafts import (
     DEFECT, attack, claims, cut, finding, judged, reconciliation, review_run, run_draft,
-    section as _section, stage_b, stage_t, status, cli,
+    section as _section, stage_battle_testing, stage_testing, status, cli,
     write_default_reconciliation, write_drafts,
 )
 
@@ -36,7 +36,7 @@ def _saved(run_dir, **drafts):
 
 class TestWhatTheReportSays:
     def test_it_opens_with_the_pr_and_the_verdict_line_verbatim(self, run_dir):
-        saved = _saved(run_dir, run=run_draft(), stage_t=stage_t("pass"))
+        saved = _saved(run_dir, run=run_draft(), stage_testing=stage_testing("pass"))
         lines = report.render(saved).splitlines()
         assert lines[0] == "# Runtime verification of PR #7"
         assert lines[2] == saved["verdict_line"]
@@ -46,7 +46,7 @@ class TestWhatTheReportSays:
     ):
         saved = _saved(
             run_dir, run=run_draft(),
-            stage_t=stage_t("pass", "fail", "fail", "fail", "skipped"),
+            stage_testing=stage_testing("pass", "fail", "fail", "fail", "skipped"),
             confirmation=claims(T1_2=True, T1_3=False, T1_4=None),
         )
         rows = [
@@ -63,7 +63,7 @@ class TestWhatTheReportSays:
         self, run_dir
     ):
         saved = _saved(
-            run_dir, run=run_draft(), stage_t=stage_t("fail", "fail"),
+            run_dir, run=run_draft(), stage_testing=stage_testing("fail", "fail"),
             confirmation=claims(T1_1=False, T1_2=None),
         )
         text = report.render(saved)
@@ -77,8 +77,8 @@ class TestWhatTheReportSays:
         self, run_dir
     ):
         saved = _saved(
-            run_dir, run=run_draft(battle=True), stage_t=stage_t("pass"),
-            stage_b=stage_b(attack("B1", "reproduced", "high"),
+            run_dir, run=run_draft(battle=True), stage_testing=stage_testing("pass"),
+            stage_battle_testing=stage_battle_testing(attack("B1", "reproduced", "high"),
                             attack("B2", "reproduced", "low")),
             confirmation=claims(B1=True, B2=True),
             reconciliation=reconciliation(
@@ -103,7 +103,7 @@ class TestWhatTheReportSays:
         self, run_dir
     ):
         saved = _saved(
-            run_dir, run=run_draft(), stage_t=stage_t("pass", "fail"),
+            run_dir, run=run_draft(), stage_testing=stage_testing("pass", "fail"),
             confirmation=claims(T1_2=True),
             reconciliation=reconciliation(claims=[judged("T1.2", "pre_existing")]),
         )
@@ -114,15 +114,15 @@ class TestWhatTheReportSays:
         assert any(report.BASIS_LABELS["read"] in line for line in older)
 
     def test_the_findings_pass_is_shown_without_a_battle_test(self, run_dir, tmp_path):
-        """Stage B runs for the findings pass alone. Its attacks, and the
+        """Stage Battle Testing runs for the findings pass alone. Its attacks, and the
         findings it could not attempt, are in the report either way."""
         review = review_run(tmp_path, "COMMENT", findings=[
             finding("f1", "high"), finding("f2", "medium"),
         ])
-        draft = stage_b(attack("B1", "held", source="f1"))
+        draft = stage_battle_testing(attack("B1", "held", source="f1"))
         draft["findings_not_attempted"] = [{"id": "f2", "reason": "A naming issue."}]
         saved = _saved(run_dir, run=run_draft(review_run=review),
-                       stage_t=stage_t("pass"), stage_b=draft)
+                       stage_testing=stage_testing("pass"), stage_battle_testing=draft)
         text = report.render_sections(saved)
         attacks = _section(text, report.ATTACKS_HEADING)
         assert "| B1 | Refund amount | f1 | the UI | held |  |" in attacks
@@ -142,8 +142,9 @@ class TestWhatTheReportSays:
         unrunnable = attack("B3", "not_runnable", route="cli")
         unrunnable["observed"] = "The store has no WP-CLI."
         saved = _saved(
-            run_dir, run=run_draft(battle=True), stage_t=stage_t("pass"),
-            stage_b=stage_b(defect, attack("B2", "held", route="api"), unrunnable),
+            run_dir, run=run_draft(battle=True), stage_testing=stage_testing("pass"),
+            stage_battle_testing=stage_battle_testing(
+                defect, attack("B2", "held", route="api"), unrunnable),
             confirmation=claims(B1=True),
         )
         text = report.render(saved)
@@ -160,13 +161,13 @@ class TestWhatTheReportSays:
         assert "- B1 (confirmer): evidence/confirm.png" in evidence
 
     def test_each_cut_is_shown_with_its_reason(self, run_dir):
-        draft = stage_b(attack("B1", "held"))
+        draft = stage_battle_testing(attack("B1", "held"))
         draft["cut"] = [
             cut(), cut("Multisite.", "out_of_scope", None, "The PR changes no network code."),
             cut("Refund twice.", "shown_by", "B1", "Same code and input."),
         ]
         saved = _saved(run_dir, run=run_draft(battle=True),
-                       stage_t=stage_t("pass"), stage_b=draft)
+                       stage_testing=stage_testing("pass"), stage_battle_testing=draft)
         attacks = _section(report.render_sections(saved), report.ATTACKS_HEADING)
         assert ("- Concurrent refunds. Cannot be run: The store has no second "
                 "session to race against.") in attacks
@@ -174,18 +175,18 @@ class TestWhatTheReportSays:
         assert "- Refund twice. Shown by B1: Same code and input." in attacks
 
     def test_what_did_not_run_is_listed_with_its_reason(self, run_dir):
-        blocked = stage_t("pass", "blocked")
+        blocked = stage_testing("pass", "blocked")
         blocked["scenarios"][0]["steps"][1]["observed"] = "No browser was available."
         saved = _saved(
             run_dir,
             run=run_draft(battle=True, battle_skipped="no diff of the tested commit",
-                          stood_in_for=["stage_t"]),
-            stage_t=blocked,
+                          stood_in_for=["stage_testing"]),
+            stage_testing=blocked,
         )
         not_run = _section(report.render(saved), "## Not run")
         assert "- T1 step 2 (blocked): No browser was available." in not_run
         assert "- Battle test: no diff of the tested commit" in not_run
-        assert any("Stage T" in line and "orchestrator" in line for line in not_run)
+        assert any("Stage Testing" in line and "orchestrator" in line for line in not_run)
 
     def test_a_blocked_run_says_that_nothing_ran_and_why(self, run_dir):
         saved = _saved(run_dir, run=run_draft(
@@ -201,21 +202,21 @@ class TestWhatTheReportSays:
 
     def test_an_instruction_defect_a_tester_recorded_is_listed(self, run_dir):
         """It is how the PR's author hears that the instructions are wrong."""
-        draft = stage_t("pass", "pass")
+        draft = stage_testing("pass", "pass")
         draft["instruction_defects"] = [
             {"id": "D1", "scenario": "T1", "step": 2, "problem": "Names no menu."},
             {"id": "D2", "scenario": None, "step": None, "problem": "No setup."},
         ]
-        saved = _saved(run_dir, run=run_draft(), stage_t=draft)
+        saved = _saved(run_dir, run=run_draft(), stage_testing=draft)
         assert _section(report.render_sections(saved), "## Instruction defects") == [
             "- D1 (T1, step 2): Names no menu.",
             "- D2 (the instructions as a whole): No setup.",
         ]
 
     def test_what_was_left_changed_is_listed(self, run_dir):
-        draft = stage_t("pass")
+        draft = stage_testing("pass")
         draft["left_changed"] = ["Order 41 could not be deleted."]
-        saved = _saved(run_dir, run=run_draft(), stage_t=draft)
+        saved = _saved(run_dir, run=run_draft(), stage_testing=draft)
         assert _section(report.render(saved), "## Left changed") == [
             "- Order 41 could not be deleted."
         ]
@@ -228,19 +229,19 @@ class TestTextFromDraftsCannotChangeTheReportsStructure:
     HOSTILE = "a | b\n## Evidence\n| x | y |"
 
     def test_a_cell_keeps_its_row_and_starts_no_heading(self, run_dir):
-        draft = stage_t("pass")
+        draft = stage_testing("pass")
         draft["scenarios"][0]["steps"][0]["action"] = self.HOSTILE
         draft["scenarios"][0]["title"] = self.HOSTILE
-        text = report.render(_saved(run_dir, run=run_draft(), stage_t=draft))
+        text = report.render(_saved(run_dir, run=run_draft(), stage_testing=draft))
         headings = [line for line in text.splitlines() if line.startswith("## ")]
         assert headings.count("## Evidence") == 1
         (row,) = [line for line in text.splitlines() if line.startswith("| 1 |")]
         assert row.replace("\\|", "").count("|") == 6
 
     def test_a_list_item_stays_on_its_line(self, run_dir):
-        draft = stage_t("pass")
+        draft = stage_testing("pass")
         draft["left_changed"] = [self.HOSTILE]
-        text = report.render(_saved(run_dir, run=run_draft(), stage_t=draft))
+        text = report.render(_saved(run_dir, run=run_draft(), stage_testing=draft))
         assert [l for l in text.splitlines() if l.startswith("## ")].count(
             "## Evidence"
         ) == 1
@@ -253,7 +254,7 @@ class TestThePartAPrCommentCarries:
 
     def _saved(self, run_dir):
         return _saved(
-            run_dir, run=run_draft(), stage_t=stage_t("pass", "fail"),
+            run_dir, run=run_draft(), stage_testing=stage_testing("pass", "fail"),
             confirmation=claims(T1_2=True),
         )
 
@@ -274,11 +275,11 @@ class TestThePartAPrCommentCarries:
         """Observations are free text. A tester who writes "Failed reading
         /Users/alex/private-clone/config.json" would put a person's name and
         a private clone's name into a public comment."""
-        draft = stage_t("pass")
+        draft = stage_testing("pass")
         step = draft["scenarios"][0]["steps"][0]
         step["observed"] = "Failed reading /Users/alex/private-clone/config.json."
         draft["left_changed"] = ["`/Users/alex/tmp/x.log` (kept), see /wp-admin/x.php"]
-        saved = _saved(run_dir, run=run_draft(), stage_t=draft)
+        saved = _saved(run_dir, run=run_draft(), stage_testing=draft)
         text = report.render_sections(saved, home="/Users/alex")
         assert "/Users/alex" not in text and "private-clone" not in text
         assert "Failed reading [local path]." in text
@@ -299,9 +300,9 @@ class TestThePartAPrCommentCarries:
         """The home prefix must end at a path component. Without that,
         `/Users/alex2/...` became `[local path]2/...`: mangled text that
         still named another person's directory."""
-        draft = stage_t("pass")
+        draft = stage_testing("pass")
         draft["scenarios"][0]["steps"][0]["observed"] = observed
-        saved = _saved(run_dir, run=run_draft(), stage_t=draft)
+        saved = _saved(run_dir, run=run_draft(), stage_testing=draft)
         text = report.render_sections(saved, home="/Users/alex")
         (row,) = [line for line in text.splitlines() if line.startswith("| 1 |")]
         assert f"| {expected} |" in row
@@ -311,7 +312,7 @@ class TestSaveWritesTheReport:
         """The one test that runs the file itself, from a directory that is
         no checkout: the skill runs it from the clone under test, never from
         this repository."""
-        write_drafts(run_dir, run=run_draft(), stage_t=stage_t("pass"))
+        write_drafts(run_dir, run=run_draft(), stage_testing=stage_testing("pass"))
         proc = subprocess.run(
             [sys.executable, str(SCRIPT), "save", "--run-dir", str(run_dir)],
             capture_output=True, text=True, cwd=run_dir.parent,
@@ -331,7 +332,7 @@ class TestSaveWritesTheReport:
     ):
         """The result is saved first. If a report then fails to write, the
         Markdown left from an earlier save would describe another result."""
-        write_drafts(run_dir, run=run_draft(), stage_t=stage_t("pass"))
+        write_drafts(run_dir, run=run_draft(), stage_testing=stage_testing("pass"))
         sections = run_dir / "tmp" / result.COMMENT_SECTIONS
         sections.write_text("from an earlier save")
         (run_dir / "runtime-report.md").mkdir()  # the report cannot replace it
@@ -351,7 +352,7 @@ class TestSaveWritesTheReport:
         """With the drafts' directory read-only the sections can be neither
         written nor removed. Left unsaid, the older file would sit beside
         the new result and be read as its report."""
-        write_drafts(run_dir, run=run_draft(), stage_t=stage_t("pass"))
+        write_drafts(run_dir, run=run_draft(), stage_testing=stage_testing("pass"))
         sections = run_dir / "tmp" / result.COMMENT_SECTIONS
         sections.write_text("from an earlier save")
         (run_dir / "tmp").chmod(0o500)
@@ -380,8 +381,8 @@ class TestTheJudgementsAreShown:
         saved = _saved(
             run_dir,
             run=run_draft(battle=True, review_run=review),
-            stage_t=stage_t("pass", "fail", "fail", "fail"),
-            stage_b=stage_b(attack("B1", "reproduced", "high"),
+            stage_testing=stage_testing("pass", "fail", "fail", "fail"),
+            stage_battle_testing=stage_battle_testing(attack("B1", "reproduced", "high"),
                             attack("B2", "held", source="f2")),
             confirmation=claims(T1_2=True, T1_3=True, T1_4=True, B1=True),
             reconciliation=reconciliation(
@@ -457,7 +458,7 @@ class TestTheJudgementsAreShown:
         assert "## Evidence" not in text.splitlines()
 
     def test_a_run_with_nothing_judged_has_none_of_these_sections(self, run_dir):
-        saved = _saved(run_dir, run=run_draft(), stage_t=stage_t("pass"))
+        saved = _saved(run_dir, run=run_draft(), stage_testing=stage_testing("pass"))
         headings = [l for l in report.render_sections(saved).splitlines()
                     if l.startswith("## ")]
         assert headings == [
@@ -470,7 +471,7 @@ class TestTheJudgementsAreShown:
     def test_a_reconciliation_nobody_performed_is_said_so(self, run_dir):
         saved = _saved(
             run_dir, run=run_draft(stood_in_for=["reconciler"]),
-            stage_t=stage_t("fail"), confirmation=claims(T1_1=True),
+            stage_testing=stage_testing("fail"), confirmation=claims(T1_1=True),
         )
         not_run = _section(report.render_sections(saved), "## Not run")
         assert any(line.startswith("- The reconciliation:") for line in not_run)
@@ -499,12 +500,12 @@ class TestWhatTestersWroteIsNotCleared:
     here may suggest that it does."""
 
     def _saved(self, run_dir, *texts, address="http://localhost:8181"):
-        draft = stage_t(*["pass"] * len(texts))
+        draft = stage_testing(*["pass"] * len(texts))
         for step, text in zip(draft["scenarios"][0]["steps"], texts):
             step["observed"] = text
         run = run_draft()
         run["environment"]["address"] = address
-        return _saved(run_dir, run=run, stage_t=draft)
+        return _saved(run_dir, run=run, stage_testing=draft)
 
     def _row(self, text, n=1):
         (row,) = [line for line in text.splitlines() if line.startswith(f"| {n} |")]
@@ -552,7 +553,7 @@ class TestWhatTestersWroteIsNotCleared:
     def test_the_verdict_line_save_prints_gets_the_same_replacements(self, run_dir):
         """The comment opens with that line, and a reason a run gives is a
         participant's sentence like any other."""
-        write_drafts(run_dir, stage_t=stage_t("pass"), run=run_draft(
+        write_drafts(run_dir, stage_testing=stage_testing("pass"), run=run_draft(
             battle=True,
             battle_skipped="The diff failed: ~/Work/clone/err.log, "
                            "http://localhost:8082/x.",
@@ -599,11 +600,11 @@ class TestWhatTestersWroteIsNotCleared:
         assert report.to_check(saved, home="/Users/alex") == []
 
     def test_save_prints_what_to_check_and_never_a_secret(self, run_dir):
-        draft = stage_t("pass")
+        draft = stage_testing("pass")
         draft["scenarios"][0]["steps"][0]["observed"] = (
             f"Used {FAKE_KEYS[0]} at https://internal.example-corp.test/."
         )
-        write_drafts(run_dir, run=run_draft(), stage_t=draft)
+        write_drafts(run_dir, run=run_draft(), stage_testing=draft)
         proc = cli("save", run_dir)
         lines = [l for l in proc.stdout.splitlines() if l.startswith("ATTENTION: ")]
         assert "ATTENTION: a web address: internal.example-corp.test" in lines

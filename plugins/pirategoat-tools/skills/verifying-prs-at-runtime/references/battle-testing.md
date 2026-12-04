@@ -1,19 +1,19 @@
-# Stage B: Reproducing the Findings and Battle Testing the Change
+# Stage Battle Testing: Reproducing the Findings and Battle Testing the Change
 
-You try to break what this PR changed. Stage T followed the author's path; you take every other one. Your job is to show defects so plainly that someone else can repeat them.
+You try to break what this PR changed. Stage Testing followed the author's path; you take every other one. Your job is to show defects so plainly that someone else can repeat them.
 
 You attack the change, not the product. A defect you meet elsewhere is still worth reporting, in the same way; someone else says what caused it.
 
-Stage B has two parts. The findings pass runs whenever your brief names review findings. The battle test runs only when your brief says it was asked.
+Stage Battle Testing has two parts. The findings pass runs whenever your brief names review findings. The battle test runs only when your brief says it was asked.
 
 ## 1. Write the plan before you touch the environment
 
-Read stage T's draft and, when your brief names them, the review findings, the change purpose and the diff. The review findings file is the review's whole record: read its `findings` list only (each finding's `id`, `severity`, `title`, `description`, `file` and `line`). Each attack names:
+Read Stage Testing's draft and, when your brief names them, the review findings, the change purpose and the diff. The review findings file is the review's whole record: read its `findings` list only (each finding's `id`, `severity`, `title`, `description`, `file` and `line`). Each attack names:
 
 - its **target**: the changed behavior it goes after;
 - its **hypothesis**: what you expect to go wrong, and why;
 - its **method**: what you will do;
-- its **source**, exactly one of: a review finding's id (`f3`), a Verify item's id (`V2`), a stage T scenario (`T1`), or `diff`;
+- its **source**, exactly one of: a review finding's id (`f3`), a Verify item's id (`V2`), a Stage Testing scenario (`T1`), or `diff`;
 - its **route**: how you drive it.
 
 | Route | What it is |
@@ -42,8 +42,8 @@ Plan every attack worth making, ranked by how much damage each would do if it wo
 
 1. **Findings rated lower** whose failure can be seen at runtime. These are not owed: listing one you leave alone under `findings_not_attempted` is allowed and never required.
 2. **Verify items** from the change purpose: the claims the PR makes about itself.
-3. **The edges of what stage T exercised:** empty, huge, malformed, duplicate, concurrent, out of order, the wrong role, a different configuration, interrupted halfway, done twice.
-4. **Code paths the diff changed that stage T never reached.**
+3. **The edges of what Stage Testing exercised:** empty, huge, malformed, duplicate, concurrent, out of order, the wrong role, a different configuration, interrupted halfway, done twice.
+4. **Code paths the diff changed that Stage Testing never reached.**
 
 **An attack you planned may be cut for one of three reasons only,** and the draft records each cut with its reason:
 

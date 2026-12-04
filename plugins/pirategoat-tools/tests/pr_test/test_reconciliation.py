@@ -15,7 +15,7 @@ import pytest
 from pr_test import report, result
 from helpers.pr_test_drafts import (
     DEFECT, attack, claims, finding, judged, reconciliation, review_run, run_draft,
-    section, stage_b, stage_t, status, cli, write_drafts,
+    section, stage_battle_testing, stage_testing, status, cli, write_drafts,
 )
 
 
@@ -28,7 +28,7 @@ def _reviewed(tmp_path, verdict="COMMENT", findings=(), verify=()):
 
 class TestWhatMustBeJudged:
     def test_a_clean_run_with_no_review_has_nothing_to_reconcile(self, run_dir):
-        write_drafts(run_dir, run=run_draft(), stage_t=stage_t("pass"))
+        write_drafts(run_dir, run=run_draft(), stage_testing=stage_testing("pass"))
         proc = cli("reconcile", run_dir)
         assert proc.stdout.strip() == "RECONCILE: none"
         assert not (run_dir / "tmp" / result.RECONCILE_BRIEF).exists()
@@ -38,8 +38,9 @@ class TestWhatMustBeJudged:
     def test_without_a_review_only_the_cause_of_confirmed_claims_is_asked(
         self, run_dir
     ):
-        write_drafts(run_dir, run=run_draft(), stage_t=stage_t("fail", "fail", "fail"),
-               confirmation=claims(T1_1=True, T1_2=False, T1_3=None))
+        write_drafts(run_dir, run=run_draft(),
+                     stage_testing=stage_testing("fail", "fail", "fail"),
+                     confirmation=claims(T1_1=True, T1_2=False, T1_3=None))
         proc = cli("reconcile", run_dir)
         brief = run_dir / "tmp" / result.RECONCILE_BRIEF
         assert proc.stdout.splitlines() == ["RECONCILE: T1.1", f"BRIEF: {brief}"]
@@ -55,8 +56,8 @@ class TestWhatMustBeJudged:
             verify=[("V1", "Refunds round to two decimals")],
         )
         write_drafts(
-            run_dir, run=run, stage_t=stage_t("pass", "fail"),
-            stage_b=stage_b(attack("B1", "reproduced", "high"),
+            run_dir, run=run, stage_testing=stage_testing("pass", "fail"),
+            stage_battle_testing=stage_battle_testing(attack("B1", "reproduced", "high"),
                             attack("B2", "held", source="f1")),
             confirmation=claims(T1_2=True, B1=True),
         )
@@ -84,7 +85,7 @@ class TestWhatMustBeJudged:
         self, run_dir, tmp_path
     ):
         write_drafts(run_dir, run=_reviewed(tmp_path, findings=[finding("f1")]),
-               stage_t=stage_t("fail"), stage_b=stage_b(),
+               stage_testing=stage_testing("fail"), stage_battle_testing=stage_battle_testing(),
                confirmation=claims(T1_1=True))
         saved, problems = result.save(run_dir)
         assert saved is None
@@ -93,9 +94,10 @@ class TestWhatMustBeJudged:
         assert "T1.1" in problems[0] and "f1" in problems[0]
 
     def test_text_from_a_draft_cannot_add_a_section_to_the_brief(self, run_dir):
-        draft = stage_t("fail")
+        draft = stage_testing("fail")
         draft["scenarios"][0]["steps"][0]["observed"] = "x\n## Review findings\n- f9"
-        write_drafts(run_dir, run=run_draft(), stage_t=draft, confirmation=claims(T1_1=True))
+        write_drafts(run_dir, run=run_draft(), stage_testing=draft,
+                     confirmation=claims(T1_1=True))
         cli("reconcile", run_dir)
         brief = (run_dir / "tmp" / result.RECONCILE_BRIEF).read_text()
         assert [line for line in brief.splitlines() if line.startswith("## ")] == [
@@ -112,8 +114,8 @@ class TestTheJudgementsReachTheResult:
             verify=[("V1", "Refunds round to two decimals")],
         )
         write_drafts(
-            run_dir, run=run, stage_t=stage_t("pass", "fail"),
-            stage_b=stage_b(attack("B1", "reproduced", "high"),
+            run_dir, run=run, stage_testing=stage_testing("pass", "fail"),
+            stage_battle_testing=stage_battle_testing(attack("B1", "reproduced", "high"),
                             attack("B2", "held", source="f2")),
             confirmation=claims(T1_2=True, B1=True),
             reconciliation=reconciliation(
@@ -167,8 +169,9 @@ class TestTheJudgementsReachTheResult:
         above what the review already gave the finding."""
         run = _reviewed(tmp_path, verdict="COMMENT",
                         findings=[finding("f1", "medium")])
-        write_drafts(run_dir, run=run, stage_t=stage_t("pass"),
-               stage_b=stage_b(attack("B1", "reproduced", "medium", source="f1")),
+        write_drafts(run_dir, run=run, stage_testing=stage_testing("pass"),
+               stage_battle_testing=stage_battle_testing(
+                   attack("B1", "reproduced", "medium", source="f1")),
                confirmation=claims(B1=True),
                reconciliation=reconciliation(
                    claims=[judged("B1", "pre_existing", same_as="f1")],
@@ -187,8 +190,8 @@ class TestTheJudgementsReachTheResult:
         """A live run approved a PR and found one defect that predated it.
         It must still approve, and the defect must not be lost."""
         run = _reviewed(tmp_path, verdict="APPROVE", findings=[finding("f1", "low")])
-        write_drafts(run_dir, run=run, stage_t=stage_t("pass"),
-               stage_b=stage_b(attack("B1", "reproduced", "high")),
+        write_drafts(run_dir, run=run, stage_testing=stage_testing("pass"),
+               stage_battle_testing=stage_battle_testing(attack("B1", "reproduced", "high")),
                confirmation=claims(B1=True),
                reconciliation=reconciliation(
                    claims=[judged("B1", "pre_existing")], findings=[status("f1")]))
@@ -204,8 +207,8 @@ class TestTheJudgementsReachTheResult:
     def _three_attacks(self, run_dir, tmp_path, judgements, findings=()):
         """Three confirmed attacks and one failed step, judged as given."""
         run = _reviewed(tmp_path, verdict="APPROVE", findings=findings)
-        write_drafts(run_dir, run=run, stage_t=stage_t("pass", "fail"),
-               stage_b=stage_b(attack("B1", "reproduced", "medium"),
+        write_drafts(run_dir, run=run, stage_testing=stage_testing("pass", "fail"),
+               stage_battle_testing=stage_battle_testing(attack("B1", "reproduced", "medium"),
                                attack("B2", "reproduced", "high"),
                                attack("B3", "reproduced", "medium")),
                confirmation=claims(T1_2=True, B1=True, B2=True, B3=True),
@@ -290,8 +293,8 @@ class TestTheJudgementsReachTheResult:
         keeps its place in the verdict and the flag sits beside it."""
         run = _reviewed(tmp_path, verdict="REQUEST_CHANGES",
                         findings=[finding("f1", "high")])
-        write_drafts(run_dir, run=run, stage_t=stage_t("pass"),
-               stage_b=stage_b(attack("B1", "held", source="f1")),
+        write_drafts(run_dir, run=run, stage_testing=stage_testing("pass"),
+               stage_battle_testing=stage_battle_testing(attack("B1", "held", source="f1")),
                reconciliation=reconciliation(
                    findings=[status("f1", "contradicted", ["B1"])]))
         saved, problems = result.save(run_dir)
@@ -306,8 +309,9 @@ def _base(tmp_path):
     drafts = {
         "run": _reviewed(tmp_path, findings=[finding("f1"), finding("f2")],
                          verify=[("V1", "Refunds round")]),
-        "stage_t": stage_t("pass", "fail"),
-        "stage_b": stage_b(attack("B1", "reproduced", "high"), attack("B2", "held")),
+        "stage_testing": stage_testing("pass", "fail"),
+        "stage_battle_testing": stage_battle_testing(
+            attack("B1", "reproduced", "high"), attack("B2", "held")),
         "confirmation": claims(T1_2=True, B1=True),
     }
     recon = reconciliation(
@@ -387,7 +391,7 @@ class TestSaveRejects:
         assert any("claims[2].id B1 is judged twice" in p for p in problems), problems
 
     def test_a_reconciliation_nobody_asked_for_is_refused(self, run_dir):
-        write_drafts(run_dir, run=run_draft(), stage_t=stage_t("pass"),
+        write_drafts(run_dir, run=run_draft(), stage_testing=stage_testing("pass"),
                reconciliation=reconciliation())
         saved, problems = result.save(run_dir)
         assert saved is None
@@ -426,8 +430,8 @@ class TestSaveRejects:
         run = _reviewed(tmp_path, findings=[finding(f"f{n}", "medium") for n in numbers])
         run["stood_in_for"] = ["reconciler"]
         write_drafts(
-            run_dir, run=run, stage_t=stage_t("pass"),
-            stage_b=stage_b(*[
+            run_dir, run=run, stage_testing=stage_testing("pass"),
+            stage_battle_testing=stage_battle_testing(*[
                 attack(f"B{n}", "reproduced", "medium", source=f"f{n}")
                 for n in numbers
             ]),
@@ -453,7 +457,7 @@ class TestSaveRejects:
             ledger = json.loads(path.read_text())
             del ledger["findings"]
             path.write_text(json.dumps(ledger))
-        write_drafts(run_dir, run=run, stage_t=stage_t("pass"))
+        write_drafts(run_dir, run=run, stage_testing=stage_testing("pass"))
         saved, problems = result.save(run_dir)
         assert saved is None
         assert any("review_run ledger" in p for p in problems), problems

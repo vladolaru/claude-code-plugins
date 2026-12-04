@@ -11,11 +11,11 @@ description: Use when a pull request must be verified by running it, not by read
 
 You verify a pull request by running it in the clone's own local environment, in up to two stages:
 
-- **Stage T, testing instructions:** follow the testing instructions the PR's author wrote, end to end, as a human tester would.
-- **Stage B, the findings pass:** try to reproduce every review finding rated medium or higher. Whenever a review of the tested commit is attached.
-- **Stage B, the battle test:** attack the behavior the PR changed, beyond the findings. Only when `battle` was asked.
+- **Stage Testing, testing instructions:** follow the testing instructions the PR's author wrote, end to end, as a human tester would.
+- **Stage Battle Testing, the findings pass:** try to reproduce every review finding rated medium or higher. Whenever a review of the tested commit is attached.
+- **Stage Battle Testing, the battle test:** attack the behavior the PR changed, beyond the findings. Only when `battle` was asked.
 
-You orchestrate. Subagents, called **participants** here, do the driving, so browser snapshots and screenshots stay out of your context. There are up to four: stage T, stage B, a confirmer, and a reconciler.
+You orchestrate. Subagents, called **participants** here, do the driving, so browser snapshots and screenshots stay out of your context. There are up to four: Stage Testing, Stage Battle Testing, a confirmer, and a reconciler.
 
 **Input:** a PR (a number, a URL, or none), whether `battle` was asked, and optionally a statement from the caller that the PR's head is already checked out.
 
@@ -38,7 +38,7 @@ Shell variables do not survive between commands here. Where a command below prin
 ## When a participant cannot do its work
 
 - **It returns without its draft, or with one it did not finish:** dispatch it once more with the same brief. A stage continues from the draft it left, if there is one. Every tester writes its draft before it starts and keeps it current. A stage's draft is unfinished while a step or an attack still has the result `pending`, and the confirmer's while a claim has no entry. `claims`, `reconcile` and `save` refuse such a draft and name what is left.
-- **Stage T or stage B still has no finished draft, or reports that it had no browser for steps that need one:** perform its brief yourself, or what is left of it. Read the files the brief names, do the work, and write its draft as it would have. Add the stage to `stood_in_for` in `run.json`, so the report says so.
+- **Stage Testing or Stage Battle Testing still has no finished draft, or reports that it had no browser for steps that need one:** perform its brief yourself, or what is left of it. Read the files the brief names, do the work, and write its draft as it would have. Add the stage to `stood_in_for` in `run.json`, so the report says so.
 - **The confirmer is never you.** A confirmation counts because whoever makes it has not seen the run. You wrote the briefs and may have stood in for a stage, so your repeating a claim confirms nothing. If the confirmer still has no draft after the second dispatch, write `tmp/confirmation.json` yourself with every claim's `confirmed` set to `null` and its `observed` saying why no independent tester could repeat it. If its draft is still unfinished after the second dispatch, keep what it answered and add an entry for each claim it did not reach, with `confirmed` at `null` and an `observed` that says why no independent tester repeated it. That records that the pass did not happen; it does not perform it. `save` counts those claims as not repeated: they request no change, and the run does not approve over them.
 - **The reconciler's judgements are not yours either.** A cause that excuses the PR is a judgement only a participant with no stake in the run makes. If the reconciler still has no draft `save` accepts after the second dispatch, add `reconciler` to `stood_in_for` in `run.json`, write no draft, and remove one it left. `save` then records the plain reading itself: every confirmed claim is caused by the PR, a finding is shown only where a confirmed attack was planned from it, and nothing else was exercised. It refuses a reconciliation draft beside that entry.
 
@@ -154,7 +154,7 @@ Then write `<RUN_DIR>/tmp/run.json`, your one draft. The commands in steps 8, 9 
   "review_run": "<the attached review run's path, or null>",
   "battle": "<true when battle was asked, otherwise false>",
   "battle_skipped": "<why the battle test could not run, when it was asked and could not; otherwise null>",
-  "stood_in_for": ["<stage_t or stage_b for a stage you performed yourself, reconciler when no reconciler produced a draft; usually empty>"],
+  "stood_in_for": ["<stage_testing or stage_battle_testing for a stage you performed yourself, reconciler when no reconciler produced a draft; usually empty>"],
   "environment": {
     "address": "<the environment's address>",
     "sources": ["<where each fact came from>"],
@@ -164,7 +164,7 @@ Then write `<RUN_DIR>/tmp/run.json`, your one draft. The commands in steps 8, 9 
 }
 ```
 
-`status` is `completed` when an environment was proven and the stages can run. `battle` and `battle_skipped` say whether a battle test ran. `save` expects stage B's draft when one did, or when the attached review has a finding rated medium or higher, and refuses it otherwise. **Blocked:** when no environment can be identified and proven, `status` is `blocked`, `blocked_reason` says why in one line, and `environment` may be `null`. Then skip to step 10 and start no participant.
+`status` is `completed` when an environment was proven and the stages can run. `battle` and `battle_skipped` say whether a battle test ran. `save` expects Stage Battle Testing's draft when one did, or when the attached review has a finding rated medium or higher, and refuses it otherwise. **Blocked:** when no environment can be identified and proven, `status` is `blocked`, `blocked_reason` says why in one line, and `environment` may be `null`. Then skip to step 10 and start no participant.
 
 ### Between participants (steps 6 to 9)
 
@@ -172,12 +172,12 @@ Then write `<RUN_DIR>/tmp/run.json`, your one draft. The commands in steps 8, 9 
 
 **Restoring a snapshot.** Where you took one, restore it each time a participant returns, before the next one starts. If a restore fails, STOP the run: start no further participant, do not save, do not delete the snapshot, and tell the user where it is and which drafts exist. The environment is in an unknown state and nothing run in it can be trusted.
 
-### 6. Stage T
+### 6. Stage Testing
 
 Dispatch one subagent with this brief, filling in the paths:
 
 ```text
-You are stage T of a runtime verification of PR #<N>.
+You are Stage Testing of a runtime verification of PR #<N>.
 
 Read these two files in full before anything else, and follow them:
 - <SKILL_DIR>/references/environment-rules.md
@@ -185,25 +185,25 @@ Read these two files in full before anything else, and follow them:
 
 The environment: <RUN_DIR>/environment-brief.md
 The PR's title and description: <RUN_DIR>/tmp/pr-body.md
-Write your draft to: <RUN_DIR>/tmp/stage-t.json
+Write your draft to: <RUN_DIR>/tmp/stage-testing.json
 Save evidence under: <RUN_DIR>/evidence/
 
 Reply with one line: the draft's path, how many steps ended in each result, and whether you lacked a browser for any step.
 ```
 
-### 7. Stage B: the findings pass and the battle test
+### 7. Stage Battle Testing: the findings pass and the battle test
 
-Stage B runs when either holds:
+Stage Battle Testing runs when either holds:
 
 - **A review is attached and it has a finding rated medium or higher** (`summary.by_severity` in `<REVIEW_RUN>/review-findings.json` shows a `critical`, a `high` or a `medium`). Every such finding gets an attempt to reproduce it, with or without `battle`.
 - **`battle` was asked and `battle_skipped` is null.**
 
 With neither, skip to step 8. `save` holds you to this: it reads the ledger and refuses a run whose findings pass is missing.
 
-Start it after stage T has finished, never beside it: they share one environment. Dispatch one subagent:
+Start it after Stage Testing has finished, never beside it: they share one environment. Dispatch one subagent:
 
 ```text
-You are stage B of a runtime verification of PR #<N>.
+You are Stage Battle Testing of a runtime verification of PR #<N>.
 
 Read these two files in full before anything else, and follow them:
 - <SKILL_DIR>/references/environment-rules.md
@@ -212,10 +212,10 @@ Read these two files in full before anything else, and follow them:
 The environment: <RUN_DIR>/environment-brief.md
 Battle test: <asked | not asked | asked, and not possible: <the battle_skipped reason>>
 The diff to attack: <the range from step 4, or the file <RUN_DIR>/tmp/pr.diff, or "not available">
-What stage T did: <RUN_DIR>/tmp/stage-t.json
+What Stage Testing did: <RUN_DIR>/tmp/stage-testing.json
 Review findings: <REVIEW_RUN>/review-findings.json   (omit this line with no review)
 Change purpose: <REVIEW_RUN>/pipeline/change-purpose.md   (omit this line with no review)
-Write your draft to: <RUN_DIR>/tmp/stage-b.json
+Write your draft to: <RUN_DIR>/tmp/stage-battle-testing.json
 Save evidence under: <RUN_DIR>/evidence/
 
 Reply with one line: the draft's path, how many attacks ended in each result, how many findings you did not attempt, and whether you lacked a browser for any attack.
@@ -276,7 +276,7 @@ The diff: <the range from step 4, or the file <RUN_DIR>/tmp/pr.diff, or "not ava
 The PR's title and description: <RUN_DIR>/tmp/pr-body.md
 Review findings: <REVIEW_RUN>/review-findings.json   (omit this line with no review)
 Change purpose: <REVIEW_RUN>/pipeline/change-purpose.md   (omit this line with no review)
-The stages' drafts, for a detail the brief leaves out: <RUN_DIR>/tmp/stage-t.json, <RUN_DIR>/tmp/stage-b.json   (omit a file that does not exist)
+The stages' drafts, for a detail the brief leaves out: <RUN_DIR>/tmp/stage-testing.json, <RUN_DIR>/tmp/stage-battle-testing.json   (omit a file that does not exist)
 Write your draft to: <RUN_DIR>/tmp/reconciliation.json
 
 Reply with one line: how many claims you attributed to each cause, and how many findings the run supported and contradicted.
