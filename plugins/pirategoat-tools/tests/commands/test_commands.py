@@ -291,6 +291,12 @@ class TestRuntimeVerificationCommands:
         assert "`/pr-review`" in self._chain_step("## 2. Review")
         assert "`/pr-test`" in self._chain_step("## 3. Verify")
 
+    def test_the_chain_looks_for_what_the_review_would_stash_before_it_starts(self):
+        """The review stashes untracked files too and the chain holds that
+        stash until its end, so the PR would run without them. Asked after
+        the review, the question comes too late to stop it."""
+        assert "git status --porcelain" in self._chain_step("## 1. Consent")
+
     def test_the_consent_rule_the_skill_points_at_still_exists(self):
         # verifying-prs-at-runtime applies this paragraph by reference, as
         # /pr-branch-update does; renaming it would orphan both.

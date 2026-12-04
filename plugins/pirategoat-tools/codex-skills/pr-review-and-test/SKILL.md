@@ -36,6 +36,8 @@ This command ends by building and running the PR's code in the local environment
 
 Denied or unanswered: stop, and say that `$pirategoat-tools:pr-review` alone reviews the PR without running it.
 
+Then look at what the review would set aside. Before it checks the PR out, the review stashes everything `git status --porcelain` prints, untracked files included, and this command holds that stash until step 4, so the PR would run in a clone without those files. Run `git status --porcelain` now. When it prints nothing, go on. When it prints something, show the user the list and ask once: go on, which suits work in progress, or stop, which is right when the local environment reads one of those files (an override file, the clone's own environment instructions). A file git ignores, through `.gitignore` or `.git/info/exclude`, is never stashed.
+
 ## 2. Review
 
 Run `$pirategoat-tools:pr-review` with the arguments that remain, exactly as that command describes, until its script signals PIPELINE COMPLETE, step 12 included.
