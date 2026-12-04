@@ -255,8 +255,6 @@ class TestEdgeCases:
 def test_meta_file_identity_is_exact_against_the_registry(tmp_path):
     """`code-clarity-reviewer` must never collapse onto `code-reviewer`, and a
     reviewer the old hand-spelled list lacked is still recognised."""
-    import json
-    from session_metrics import identify_agent_type
     for name in ("code-clarity-reviewer", "concurrency-reviewer", "ecosystem-integration-reviewer", "review-reconciliator"):
         path = tmp_path / f"agent-{name}.jsonl"
         path.write_text(json.dumps({"type": "user", "message": {"content": "review the code"}}) + "\n")
