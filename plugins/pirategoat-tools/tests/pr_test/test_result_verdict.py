@@ -131,8 +131,12 @@ class TestTheUnion:
         findings = [_finding("f1", "high", channel="advisory")]
         assert self._verdict(findings, []) == "approve"
         assert self._verdict(
-            findings, [_reproduced("A1", "high", same_as="f1")]
+            findings, [_reproduced("A1", "low", same_as="f1")]
         ) == "request_changes"
+        # Shown to be true and to harm nobody, it stays as the review left it.
+        assert self._verdict(
+            findings, [_reproduced("A1", "info", same_as="f1")]
+        ) == "approve"
 
     @pytest.mark.parametrize(("findings", "attacks", "overall"), [
         ([_finding("f1", "high")], [], "COMMENT"),

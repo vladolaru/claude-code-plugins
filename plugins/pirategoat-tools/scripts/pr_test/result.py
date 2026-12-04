@@ -212,8 +212,10 @@ def summarize(scenarios, attacks, findings=None, review_verdict=None):
     `findings` is the attached review's ledger. The union is every finding,
     at the stricter of its own severity and that of a confirmed defect that
     is the same issue, plus every confirmed defect that is no finding. A
-    finding the run showed stops being advisory: the advisory channel holds
-    what a reviewer could not show, and the run showed it.
+    finding the run showed to do harm stops being advisory: the repository
+    marked its rule as one that does not gate, and the run saw it hurt
+    someone. A finding shown at `info`, true and harming nobody, moves
+    nothing: it keeps its channel and its severity.
 
     `review_verdict` is what that review published. A review whose critic
     escalated publishes COMMENT over a stricter ledger: it set its findings
@@ -258,10 +260,10 @@ def summarize(scenarios, attacks, findings=None, review_verdict=None):
             by_other_cause[cause] += 1
         else:
             by_severity[severity] += 1
-            if key in finding_ids:
-                shown[key] = severity
-            else:
+            if key not in finding_ids:
                 union.append({"id": key, "severity": severity})
+            elif severity != "info":
+                shown[key] = severity
     ledger_verdict = publish_verdict(derive_review_state(findings or [])["verdict"])
     set_aside = review_verdict is not None and (
         PUBLISHED_VERDICTS.index(ledger_verdict)
