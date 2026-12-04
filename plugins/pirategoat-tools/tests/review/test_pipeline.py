@@ -985,7 +985,9 @@ class TestStep6DispatchAgents:
         assert "background watchdog" not in text
 
     def test_codex_dispatch_uses_spawn_agent_and_canonical_reviewer(self, mod, tmp_path):
-        """Codex dispatch reads the canonical reviewer instead of copying it."""
+        """Each Codex task reads and bootstraps the same reviewer identity."""
+        import shlex
+
         state = self._make_state_with_agents()
         ctx = {"git": {"git_range": "abc..HEAD"}}
         config = {"host": "codex"}
@@ -994,11 +996,18 @@ class TestStep6DispatchAgents:
         )
         text = "\n".join(g["actions"])
 
-        assert "spawn_agent" in text
-        assert "agents/code-reviewer.md" in text
-        assert "agents/security-reviewer.md" in text
-        assert "task name `code_reviewer`" in text
-        assert "task name `security_reviewer`" in text
+        for reviewer, task in (
+            ("code-reviewer", "code_reviewer"),
+            ("security-reviewer", "security_reviewer"),
+        ):
+            block = text.split(f"**{reviewer}:**", 1)[1]
+            instructions, command, _ = block.split("```", 2)
+            assert "spawn_agent" in instructions
+            assert f"agents/{reviewer}.md" in instructions
+            assert f"task name `{task}`" in instructions
+            args = shlex.split(command)
+            assert Path(args[1]).name == "bootstrap.py"
+            assert args[args.index("--agent") + 1] == reviewer
         assert "Claude Code packaging metadata" in text
         assert "Agent tool" not in text
 
