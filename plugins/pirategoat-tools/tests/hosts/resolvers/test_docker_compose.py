@@ -1,7 +1,8 @@
 """Tests for the docker-compose resolver."""
 
-import os
+import importlib.util
 import json
+import os
 import textwrap
 from pathlib import Path
 
@@ -351,10 +352,18 @@ def test_unrelated_volume_skipped(tmp_path):
 def test_malformed_yaml_returns_empty_with_note(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / "docker-compose.yml").write_text("this is: not\n  valid yaml:::")
+    compose_file = repo / "docker-compose.yml"
+    compose_file.write_text("this is: not\n  valid yaml:::")
+
     result = DockerComposeResolver().resolve(str(repo))
+
     assert result.entries == []
-    assert "parse_error" in result.notes
+    assert result.unresolved == []
+    if importlib.util.find_spec("yaml") is None:
+        # The fallback extracts volume entries from text and this file has none.
+        assert result.notes == {}
+    else:
+        assert str(compose_file) in result.notes["parse_error"]
 
 
 def test_missing_source_path_produces_unresolved(tmp_path):

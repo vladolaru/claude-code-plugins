@@ -1,6 +1,7 @@
 """Tests for the resolver chain."""
 
 import json
+import sys
 
 from hosts.chain import ResolverChain
 from hosts.resolvers.base import ResolverResult
@@ -524,7 +525,8 @@ def test_resolver_chain_merges_numeric_and_large_unresolved_versions(tmp_path):
     first declaration and stays JSON-safe instead of raising."""
     from hosts.resolvers.base import HostResolver, ResolverResult
 
-    huge_component = "9" * 4301
+    digit_limit = sys.int_info.str_digits_check_threshold
+    huge_component = "9" * (digit_limit + 1)
 
     class VersionResolver(HostResolver):
         source = "version"
@@ -541,7 +543,12 @@ def test_resolver_chain_merges_numeric_and_large_unresolved_versions(tmp_path):
                 notes={},
             )
 
-    manifest = ResolverChain(resolvers=[VersionResolver()]).run(str(tmp_path))
+    previous_limit = sys.get_int_max_str_digits()
+    try:
+        sys.set_int_max_str_digits(digit_limit)
+        manifest = ResolverChain(resolvers=[VersionResolver()]).run(str(tmp_path))
+    finally:
+        sys.set_int_max_str_digits(previous_limit)
 
     versions = {item["name"]: item["version"] for item in manifest.unresolved}
     assert versions == {"jetpack": "6.10", "akismet": "1.9"}

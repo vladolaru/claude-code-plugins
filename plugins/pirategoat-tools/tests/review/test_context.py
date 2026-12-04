@@ -31,6 +31,12 @@ def mod():
     return _load_module()
 
 
+@pytest.fixture
+def isolated_discovery_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+
 
 def fake_run_cmd(responses):
     """A `_run_cmd` stand-in: the first `(needle, value)` whose needle is in
@@ -50,6 +56,10 @@ def fake_run_cmd(responses):
 
 class TestGapFilling:
     """The script fills missing fields without re-computing existing ones."""
+
+    @pytest.fixture(autouse=True)
+    def isolated_checkout(self, tmp_path, monkeypatch, isolated_discovery_home):
+        monkeypatch.chdir(tmp_path)
 
     def test_complete_file_passes_through(self, mod, tmp_path):
         """All fields present → no changes needed."""
@@ -539,7 +549,7 @@ class TestRefreshHostContextMode:
         cmd = [sys.executable, str(SCRIPT_PATH)] + list(args)
         return subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
 
-    def test_refresh_updates_host_context_and_preserves_fields(self, tmp_path):
+    def test_refresh_updates_host_context_and_preserves_fields(self, tmp_path, isolated_discovery_home):
         repo = tmp_path / "repo"
         repo.mkdir()
         self._init_repo(repo)

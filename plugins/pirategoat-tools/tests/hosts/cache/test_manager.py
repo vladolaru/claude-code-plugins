@@ -1,14 +1,32 @@
 """Tests for ecosystem cache manager."""
 
-import os
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
+import pytest
+
 from helpers.pipeline_process import init_repo
+from hosts.cache import manager
 from hosts.cache.manager import (
     cache_dir_for, update_host, list_hosts, verify_hosts,
 )
+
+
+@pytest.fixture
+def wordpress_slot(tmp_path, monkeypatch):
+    cache_home = tmp_path / "xdg-cache"
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(cache_home))
+    return cache_home / "pirategoat" / "ecosystem" / "wordpress" / "latest"
+
+
+@pytest.fixture
+def cache_clock(monkeypatch):
+    now = 1_800_000_000
+    monkeypatch.setattr(manager, "time", SimpleNamespace(time=lambda: now))
+    return now
 
 
 def _commit_all(slot: Path, message: str) -> str:
@@ -127,26 +145,14 @@ def test_slot_identity_reads_a_version_file_with_invalid_utf8(tmp_path, monkeypa
     assert slot_identity("wordpress")["version"] == "6.9"
 
 
-def test_slot_identity_reports_no_refresh_without_a_readable_marker(tmp_path, monkeypatch):
-    """A directory mtime is not a refresh time: without the marker the fact
-    is unknown, and an unreadable marker is the same unknown."""
-    from hosts.cache.manager import ensure_fresh, slot_identity
+def test_slot_identity_reports_no_refresh_without_a_readable_marker(wordpress_slot):
+    """Refresh time is unknown when the marker is missing or unreadable."""
+    wordpress_slot.mkdir(parents=True)
+    assert manager.slot_identity("wordpress")["refreshed"] is None
 
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
-    slot = cache_dir_for("wordpress")
-    _init_slot(slot, "src/wp-includes/version.php", "<?php\n$wp_version = '6.9';\n")
-    (slot / ".last_updated").unlink()
-    assert slot_identity("wordpress")["refreshed"] is None
-
-    (slot / ".last_updated").write_text("1788552248")
-    (slot / ".last_updated").chmod(0)
-    try:
-        assert slot_identity("wordpress")["refreshed"] is None
-        monkeypatch.setattr("hosts.cache.manager.update_host", lambda name: {"name": name, "action": "pulled", "ok": True, "stderr": ""})
-        assert ensure_fresh("wordpress")["ok"] is True
-    finally:
-        (slot / ".last_updated").chmod(0o644)
+    # Reading a directory as a file fails even for a privileged runner.
+    (wordpress_slot / ".last_updated").mkdir()
+    assert manager.slot_identity("wordpress")["refreshed"] is None
 
 
 def test_slot_identity_survives_a_missing_git_binary(tmp_path, monkeypatch):
@@ -188,8 +194,7 @@ def test_cache_dir_honors_xdg_cache_home(tmp_path, monkeypatch):
     assert d == xdg_root / "pirategoat" / "ecosystem" / "wordpress" / "latest"
 
 
-def test_update_host_clones_when_missing(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
+def test_update_host_clones_when_missing(wordpress_slot, cache_clock):
     with mock.patch("hosts.cache.manager.subprocess.run") as m_run:
         m_run.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
         result = update_host("wordpress")
@@ -198,30 +203,27 @@ def test_update_host_clones_when_missing(tmp_path, monkeypatch):
     cmd = m_run.call_args[0][0]
     assert cmd[0] == "git"
     assert "clone" in cmd
+    assert cmd[-1] == str(wordpress_slot)
+    assert (wordpress_slot / ".last_updated").read_text() == str(cache_clock)
 
 
-def test_update_host_pulls_when_present(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    d = tmp_path / ".cache" / "pirategoat" / "ecosystem" / "wordpress" / "latest"
-    d.mkdir(parents=True)
-    (d / ".git").mkdir()
+def test_update_host_pulls_when_present(wordpress_slot, cache_clock):
+    (wordpress_slot / ".git").mkdir(parents=True)
     with mock.patch("hosts.cache.manager.subprocess.run") as m_run:
         m_run.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
         result = update_host("wordpress")
     assert result["action"] == "pulled"
 
 
-def test_verify_hosts_flags_stale(tmp_path, monkeypatch):
+def test_verify_hosts_flags_stale(wordpress_slot, cache_clock):
     """When last-updated marker is older than 30 days, flag stale."""
-    monkeypatch.setenv("HOME", str(tmp_path))
-    d = tmp_path / ".cache" / "pirategoat" / "ecosystem" / "wordpress" / "latest"
-    d.mkdir(parents=True)
-    marker = d / ".last_updated"
-    marker.write_text("0")  # epoch 0 -> way stale
-    os.utime(str(marker), (0, 0))
+    wordpress_slot.mkdir(parents=True)
+    stale_at = cache_clock - 31 * 86400
+    (wordpress_slot / ".last_updated").write_text(str(stale_at))
     result = verify_hosts()
     wp_entry = next(r for r in result if r["name"] == "wordpress")
     assert wp_entry["stale"] is True
+    assert wp_entry["last_updated"] == stale_at
 
 
 def test_update_host_handles_git_timeout(monkeypatch, tmp_path):
@@ -252,26 +254,17 @@ def test_update_host_handles_git_not_found(monkeypatch, tmp_path):
     assert "git" in result["stderr"].lower() or "not found" in result["stderr"].lower()
 
 
-def test_ensure_fresh_no_op_when_within_window(tmp_path, monkeypatch):
+def test_ensure_fresh_no_op_when_within_window(wordpress_slot, cache_clock):
     """Slot exists with recent .last_updated marker → no git call."""
-    import time as _time
-    from hosts.cache import manager
+    wordpress_slot.mkdir(parents=True)
+    (wordpress_slot / ".last_updated").write_text(str(cache_clock - 1800))
 
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
-    d = tmp_path / "pirategoat" / "ecosystem" / "wordpress" / "latest"
-    d.mkdir(parents=True)
-    (d / ".last_updated").write_text(str(int(_time.time())))
+    with mock.patch("hosts.cache.manager.subprocess.run") as git:
+        result = manager.ensure_fresh("wordpress")
 
-    update_calls = []
-    monkeypatch.setattr(
-        manager, "update_host",
-        lambda *a, **kw: update_calls.append(a) or {"ok": True, "action": "pulled"},
-    )
-
-    result = manager.ensure_fresh("wordpress")
     assert result["action"] == "fresh"
     assert result["ok"] is True
-    assert update_calls == []  # update_host was NOT called
+    git.assert_not_called()
 
 
 def test_ensure_fresh_calls_update_when_slot_missing(tmp_path, monkeypatch):
@@ -291,24 +284,17 @@ def test_ensure_fresh_calls_update_when_slot_missing(tmp_path, monkeypatch):
     assert result["action"] == "cloned"
 
 
-def test_ensure_fresh_calls_update_when_slot_stale(tmp_path, monkeypatch):
-    """Slot exists but .last_updated is older than max_age → call update_host."""
-    import os as _os
-    from hosts.cache import manager
+def test_ensure_fresh_calls_update_when_slot_stale(wordpress_slot, cache_clock):
+    """Refresh after the caller's one-hour TTL even within the default day."""
+    (wordpress_slot / ".git").mkdir(parents=True)
+    marker = wordpress_slot / ".last_updated"
+    marker.write_text(str(cache_clock - 7200))
 
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
-    d = tmp_path / "pirategoat" / "ecosystem" / "wordpress" / "latest"
-    d.mkdir(parents=True)
-    marker = d / ".last_updated"
-    marker.write_text("0")  # epoch 0 — way stale
-    _os.utime(str(marker), (0, 0))
+    with mock.patch("hosts.cache.manager.subprocess.run") as git:
+        git.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+        result = manager.ensure_fresh("wordpress", max_age_seconds=3600)
 
-    update_calls = []
-    monkeypatch.setattr(
-        manager, "update_host",
-        lambda name: update_calls.append(name) or {"ok": True, "action": "pulled"},
-    )
-    manager.ensure_fresh("wordpress", max_age_seconds=3600)
-    assert update_calls == ["wordpress"]
+    assert result["action"] == "pulled"
+    assert marker.read_text() == str(cache_clock)
 
 

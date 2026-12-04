@@ -18,7 +18,8 @@ def test_cli_runs_from_absolute_script_path_without_pythonpath(tmp_path):
     repo.mkdir()
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)
-    env["HOME"] = str(tmp_path)
+    env["HOME"] = str(tmp_path / "home")
+    env["XDG_CACHE_HOME"] = str(tmp_path / "xdg")
     result = subprocess.run(
         [
             sys.executable,
@@ -31,6 +32,8 @@ def test_cli_runs_from_absolute_script_path_without_pythonpath(tmp_path):
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
     assert payload["action"] == "list"
+    wordpress = next(row for row in payload["hosts"] if row["name"] == "wordpress")
+    assert Path(wordpress["path"]) == tmp_path / "xdg/pirategoat/ecosystem/wordpress/latest"
 
 
 def test_list_prints_the_identity_slot_for_every_known_host(tmp_path, monkeypatch, capsys):
@@ -48,14 +51,17 @@ def test_list_prints_the_identity_slot_for_every_known_host(tmp_path, monkeypatc
 
 
 def test_verify_runs_without_error(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
     monkeypatch.setattr(sys, "argv", ["ecosystem_cache", "--verify"])
 
     rc = ecosystem_cache.main()
 
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
-    assert "hosts" in payload
+    assert payload["action"] == "verify"
+    wordpress = next(row for row in payload["hosts"] if row["name"] == "wordpress")
+    assert wordpress == {"name": "wordpress", "present": False, "stale": False, "last_updated": None}
 
 
 def test_missing_subcommand_errors(tmp_path, monkeypatch):
