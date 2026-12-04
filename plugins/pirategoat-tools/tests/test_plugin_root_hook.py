@@ -156,12 +156,10 @@ def test_replaces_the_pointer_by_rename_not_truncation(state_root, plugin_root, 
 
 
 def test_stderr_stays_silent_when_the_write_fails(tmp_path, state_root, plugin_root):
-    # Bash sources this file in the hook process, where $$ matches its
-    # temporary pointer suffix. A directory rejects writing even as root.
-    prelude = tmp_path / "block-pointer.sh"
-    prelude.write_text(
-        'mkdir -p "$PIRATEGOAT_TOOLS_HOME/sessions/s1/plugin-root.$$"\n'
-    )
+    # Limit file writes in the hook process. Ignore SIGXFSZ so Bash sees a
+    # write error and can clean up the temporary file before exiting.
+    prelude = tmp_path / "limit-file-size.sh"
+    prelude.write_text("trap '' XFSZ\nulimit -f 0\n")
     result = _run_hook(
         {"CLAUDE_PLUGIN_ROOT": str(plugin_root), "CLAUDE_CODE_SESSION_ID": "s1",
          "PIRATEGOAT_TOOLS_HOME": str(state_root), "BASH_ENV": str(prelude)},
@@ -169,10 +167,7 @@ def test_stderr_stays_silent_when_the_write_fails(tmp_path, state_root, plugin_r
     )
     assert result.returncode == 0
     assert result.stderr == ""
-    pointer = _pointer(state_root, "s1")
-    blocker, = pointer.parent.iterdir()
-    assert blocker.name.startswith("plugin-root.")
-    assert blocker.is_dir()
+    assert list(_pointer(state_root, "s1").parent.iterdir()) == []
 
 
 def test_sweeps_session_dirs_whose_pointer_is_older_than_a_day(state_root, plugin_root):
