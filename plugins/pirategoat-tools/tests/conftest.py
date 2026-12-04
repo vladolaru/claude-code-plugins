@@ -2,7 +2,6 @@
 
 import importlib.util
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -28,7 +27,6 @@ if str(TESTS_DIR) not in sys.path:
     sys.path.insert(0, str(TESTS_DIR))
 
 PIPELINE_SCRIPT_PATH = Path(__file__).resolve().parent.parent / "scripts" / "review" / "pipeline.py"
-PIPELINE_TOTAL_STEPS = 12
 
 # Tests commit in throwaway repositories. A developer's global
 # `commit.gpgsign` would route every one of those commits through the
@@ -72,9 +70,8 @@ def orchestration_mod():
     return orchestration
 
 
-def setup_temp_git_repo(diff_file: str) -> str:
-    """Create a temp git repo and apply a diff. Returns repo path."""
-    tmp = tempfile.mkdtemp(prefix="test-routing-")
+def setup_temp_git_repo(tmp: str, diff_file: Path) -> None:
+    """Initialize a caller-owned directory and commit the fixture diff."""
     subprocess.run(["git", "init"], cwd=tmp, capture_output=True, check=True)
     subprocess.run(
         ["git", "config", "user.email", "test@test.com"],
@@ -105,7 +102,7 @@ def setup_temp_git_repo(diff_file: str) -> str:
         cwd=tmp, capture_output=True, text=True,
     )
     assert result.returncode == 0, (
-        f"git apply failed for {Path(diff_file).name}: {result.stderr}"
+        f"git apply failed for {diff_file.name}: {result.stderr}"
     )
 
     subprocess.run(["git", "add", "."], cwd=tmp, capture_output=True, check=True)
@@ -114,17 +111,19 @@ def setup_temp_git_repo(diff_file: str) -> str:
         cwd=tmp, capture_output=True, check=True,
     )
 
-    return tmp
-
 
 @pytest.fixture(scope="module")
-def bootstrap_repo():
-    """Module-scoped temp git repo from multi-file-realistic.diff.
+def bootstrap_git_repo():
+    """Share one real checkout per diff, including cleanup of failed setups."""
+    repos = {}
+    with tempfile.TemporaryDirectory(prefix="test-routing-") as root:
+        def repo_for_diff(fixture: str | None = None) -> str:
+            if fixture is None:
+                fixture = "multi-file-realistic.diff"
+            if fixture not in repos:
+                repo = tempfile.mkdtemp(dir=root)
+                setup_temp_git_repo(repo, FIXTURES_DIR / fixture)
+                repos[fixture] = repo
+            return repos[fixture]
 
-    Shared across all bootstrap integration tests in a module.
-    Created once, cleaned up after all tests in the module complete.
-    """
-    diff = str(FIXTURES_DIR / "multi-file-realistic.diff")
-    repo_path = setup_temp_git_repo(diff)
-    yield repo_path
-    shutil.rmtree(repo_path, ignore_errors=True)
+        yield repo_for_diff

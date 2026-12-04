@@ -1,7 +1,6 @@
 """Shared helpers for command tests."""
 
 import json
-import re
 from pathlib import Path
 
 TESTS_DIR = Path(__file__).resolve().parent.parent  # helpers/ -> tests/
@@ -30,10 +29,6 @@ ALL_COMMANDS = ALL_REVIEW_COMMANDS + [
     "pr-review-and-test.md",
 ]
 
-AGENT_REF_PATTERN = re.compile(r"`pirategoat-tools:([\w-]+)`")
-SCRIPT_REF_PATTERN = re.compile(r"(?:scripts/|/)(\w[\w-]*\.py)")
-
-
 def read_command(filename: str) -> str:
     """Read a command file and return its content."""
     path = COMMANDS_DIR / filename
@@ -54,11 +49,6 @@ def parse_frontmatter(content: str) -> dict:
             key, value = line.split(":", 1)
             result[key.strip()] = value.strip()
     return result
-
-
-def extract_agent_refs(content: str) -> list:
-    """Extract agent names from pirategoat-tools:xxx references in markdown."""
-    return AGENT_REF_PATTERN.findall(content)
 
 
 def load_marketplace_agents() -> list:

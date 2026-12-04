@@ -17,7 +17,7 @@ import re
 import subprocess
 import sys
 import tempfile
-import shutil
+from functools import cache
 from pathlib import Path
 from unittest.mock import patch
 
@@ -378,10 +378,21 @@ class TestMergeBaseGatingIntegration:
     branch is NOT stale (< STALE_BRANCH_THRESHOLD commits behind).
     """
 
-    _repos: dict = {}
-
+    @pytest.fixture(scope="class")
     @classmethod
-    def _setup_repo(cls, behind_count: int) -> str:
+    def merge_base_repo(cls):
+        """Share each divergent history and clean up even if Git setup fails."""
+        with tempfile.TemporaryDirectory(prefix="test-merge-base-") as root:
+            @cache
+            def repo_behind_main(behind_count: int) -> str:
+                repo = tempfile.mkdtemp(dir=root)
+                cls._populate_repo(repo, behind_count)
+                return repo
+
+            yield repo_behind_main
+
+    @staticmethod
+    def _populate_repo(tmp: str, behind_count: int) -> None:
         """Create a repo where main has advanced N commits past the branch point.
 
         Layout:
@@ -389,12 +400,6 @@ class TestMergeBaseGatingIntegration:
               ├── main: N extra commits (each adding a .php file)
               └── feature: 1 commit (adding feature.php)
         """
-        cache_key = f"merge-base-{behind_count}"
-        if cache_key in cls._repos:
-            return cls._repos[cache_key]
-
-        tmp = tempfile.mkdtemp(prefix="test-merge-base-")
-
         def _git(*args):
             return subprocess.run(
                 ["git"] + list(args),
@@ -432,29 +437,22 @@ class TestMergeBaseGatingIntegration:
         _git("add", ".")
         _git("commit", "-m", "feature commit")
 
-        cls._repos[cache_key] = tmp
-        return tmp
-
     _scope_cache: dict = {}
 
     @classmethod
     def teardown_class(cls):
-        for path in cls._repos.values():
-            shutil.rmtree(path, ignore_errors=True)
-        cls._repos.clear()
         cls._scope_cache.clear()
 
     @classmethod
-    def _build_scope_in_repo(cls, repo, domain="code", range_spec="main..HEAD",
-                             no_merge_base=False):
+    def _build_scope_in_repo(cls, repo, no_merge_base=False):
         """Call build_scope() directly, cached by (repo, no_merge_base)."""
         cache_key = (repo, no_merge_base)
         if cache_key in cls._scope_cache:
             return cls._scope_cache[cache_key]
 
         args = argparse.Namespace(
-            domain=domain,
-            range=range_spec,
+            domain="code",
+            range="main..HEAD",
             format="json",
             diff_line_cap=2000,
             base_ref_only=False,
@@ -483,13 +481,13 @@ class TestMergeBaseGatingIntegration:
 
     # -- The critical fix: non-stale branches also get rebased --
 
-    def test_non_stale_branch_still_rebased_to_merge_base(self):
+    def test_non_stale_branch_still_rebased_to_merge_base(self, merge_base_repo):
         """3 commits behind (not stale) → range MUST still be rebased.
 
         This is the core fix: previously, branches < STALE_BRANCH_THRESHOLD
         behind would use the raw two-dot range, including unrelated trunk files.
         """
-        repo = self._setup_repo(3)
+        repo = merge_base_repo(3)
         data = self._scope_json(repo)
         bf = data["branch_freshness"]
 
@@ -502,19 +500,19 @@ class TestMergeBaseGatingIntegration:
             f"Expected 1 file (feature.php), got {data['total_changed']}: {data['files']}"
         )
 
-    def test_1_commit_behind_still_rebased(self):
+    def test_1_commit_behind_still_rebased(self, merge_base_repo):
         """Even 1 commit behind should rebase (any divergence matters)."""
-        repo = self._setup_repo(1)
+        repo = merge_base_repo(1)
         data = self._scope_json(repo)
 
         assert data["branch_freshness"]["range_rebased"] is True
         assert data["total_changed"] == 1
 
-    def test_stale_branch_still_rebased(self):
+    def test_stale_branch_still_rebased(self, merge_base_repo):
         """Stale branches (>10 behind) continue to work as before: rebase,
         the stale warning, a valid merge-base SHA, and a range rewritten to
         start at that SHA all remain present."""
-        repo = self._setup_repo(15)
+        repo = merge_base_repo(15)
         data = self._scope_json(repo)
         bf = data["branch_freshness"]
 
@@ -537,26 +535,26 @@ class TestMergeBaseGatingIntegration:
 
     # -- --no-merge-base escape hatch --
 
-    def test_no_merge_base_flag_prevents_rebase(self):
+    def test_no_merge_base_flag_prevents_rebase(self, merge_base_repo):
         """--no-merge-base should prevent rebase even when merge-base
         exists, on both a non-stale and a stale branch."""
-        repo = self._setup_repo(3)
+        repo = merge_base_repo(3)
         data = self._scope_json(repo, no_merge_base=True)
         assert data["branch_freshness"]["range_rebased"] is False
         # Without merge-base rebase, we see trunk files + feature file
         assert data["total_changed"] == 4  # 3 trunk + 1 feature
 
-        stale_repo = self._setup_repo(15)
+        stale_repo = merge_base_repo(15)
         stale_data = self._scope_json(stale_repo, no_merge_base=True)
         assert stale_data["branch_freshness"]["range_rebased"] is False
         assert stale_data["total_changed"] == 16  # 15 trunk + 1 feature
 
     # -- Text output format --
 
-    def test_text_output_shows_range_rebased_for_non_stale(self):
+    def test_text_output_shows_range_rebased_for_non_stale(self, merge_base_repo):
         """Text output includes RANGE_REBASED even when not stale, and the
         branch_freshness data agrees: not stale, 3 commits behind."""
-        repo = self._setup_repo(3)
+        repo = merge_base_repo(3)
         data = self._scope_json(repo)
         assert data["branch_freshness"]["is_stale"] is False
         assert data["branch_freshness"]["behind"] == 3
