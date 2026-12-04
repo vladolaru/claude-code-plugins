@@ -18,7 +18,8 @@ import pytest
 from pr_test import report, result
 from helpers.pr_test_drafts import (
     DEFECT, attack, claims, cut, finding, judged, reconciliation, review_run, run_draft,
-    stage_b, stage_t, status, cli, write_default_reconciliation, write_drafts,
+    section as _section, stage_b, stage_t, status, cli,
+    write_default_reconciliation, write_drafts,
 )
 
 SCRIPT = Path(result.__file__).resolve()
@@ -31,17 +32,6 @@ def _saved(run_dir, **drafts):
     saved, problems = result.save(run_dir)
     assert problems == [], problems
     return saved
-
-
-def _section(text, heading):
-    """The lines under one `## ` heading, up to the next one."""
-    lines = text.splitlines()
-    start = lines.index(heading) + 1
-    end = next(
-        (i for i in range(start, len(lines)) if lines[i].startswith("## ")),
-        len(lines),
-    )
-    return [line for line in lines[start:end] if line]
 
 
 class TestWhatTheReportSays:

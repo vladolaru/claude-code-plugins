@@ -5,7 +5,8 @@ reads, and `reconciliation()` the reconciler's draft.
 
 Every builder returns a draft `result.py save` accepts as it stands, so a
 test changes only the field it is about. `write_drafts()` puts drafts
-where `result.py` reads them and `cli()` runs one of its commands.
+where `result.py` reads them, `cli()` runs one of its commands, and
+`section()` reads one section of what a command rendered.
 """
 
 import contextlib
@@ -39,6 +40,18 @@ def cli(action, run_dir):
         code = result.main([action, "--run-dir", str(run_dir)])
     return SimpleNamespace(returncode=code, stdout=out.getvalue(),
                            stderr=err.getvalue())
+
+
+def section(text, heading):
+    """The non-empty lines under one `## ` heading of a rendered report or
+    brief, up to the next one."""
+    lines = text.splitlines()
+    start = lines.index(heading) + 1
+    end = next(
+        (i for i in range(start, len(lines)) if lines[i].startswith("## ")),
+        len(lines),
+    )
+    return [line for line in lines[start:end] if line]
 
 
 def run_draft(**overrides):

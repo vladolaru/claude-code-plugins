@@ -15,7 +15,7 @@ import pytest
 from pr_test import report, result
 from helpers.pr_test_drafts import (
     DEFECT, attack, claims, finding, judged, reconciliation, review_run, run_draft,
-    stage_b, stage_t, status, cli, write_drafts,
+    section, stage_b, stage_t, status, cli, write_drafts,
 )
 
 
@@ -47,14 +47,38 @@ class TestWhatMustBeJudged:
     def test_with_a_review_every_finding_and_every_claim_of_the_pr_is_asked(
         self, run_dir, tmp_path
     ):
-        run = _reviewed(tmp_path, findings=[finding("f1"), finding("f2")],
-                        verify=[("V1", "Refunds round to two decimals")])
-        write_drafts(run_dir, run=run, stage_t=stage_t("pass"), stage_b=stage_b())
+        """And the brief puts each under its own heading, with what may be
+        cited: the steps that passed and the attacks that held."""
+        run = _reviewed(
+            tmp_path, findings=[finding("f1", "high", "Refund rounds wrong"),
+                                finding("f2")],
+            verify=[("V1", "Refunds round to two decimals")],
+        )
+        write_drafts(
+            run_dir, run=run, stage_t=stage_t("pass", "fail"),
+            stage_b=stage_b(attack("B1", "reproduced", "high"),
+                            attack("B2", "held", source="f1")),
+            confirmation=claims(T1_2=True, B1=True),
+        )
         proc = cli("reconcile", run_dir)
-        assert proc.stdout.splitlines()[0] == "RECONCILE: f1 f2 V1"
+        assert proc.stdout.splitlines()[0] == "RECONCILE: T1.2 B1 f1 f2 V1"
         brief = (run_dir / "tmp" / result.RECONCILE_BRIEF).read_text()
-        assert "Refunds round to two decimals" in brief
-        assert "T1.1" in brief
+        assert [line for line in brief.splitlines() if line.startswith("## ")] == [
+            "## Confirmed claims", "## Review findings", "## The PR's claims",
+            "## Evidence you may cite",
+        ]
+        claimed = [line.split(" ")[1] for line in section(brief, "## Confirmed claims")
+                   if line.startswith("### ")]
+        assert claimed == ["T1.2", "B1"]
+        assert section(brief, "## Review findings") == [
+            "- f1 (high): Refund rounds wrong", "- f2 (low): A finding",
+        ]
+        assert section(brief, "## The PR's claims") == [
+            "- V1: Refunds round to two decimals",
+        ]
+        confirmed, *citable = section(brief, "## Evidence you may cite")
+        assert confirmed.endswith(": T1.2, B1")
+        assert [line.split(" ")[1] for line in citable] == ["T1.1", "B2"]
 
     def test_a_missing_reconciliation_blocks_the_save_and_names_the_ids(
         self, run_dir, tmp_path
