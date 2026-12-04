@@ -1042,7 +1042,7 @@ class TestFullScript:
         """
         review = _make_review_json(
             reviewer="security",
-            findings=[_make_finding(file="src/auth.py", line=10)],
+            findings=[_make_finding(severity="critical", file="src/auth.py", line=10)],
         )
         _write_review_json(tmp_path, "security", review)
 
@@ -1076,7 +1076,10 @@ class TestFullScript:
             "orchestrator_notes",
         }
         assert ctx["schema"] == 4
-        assert "security-review" in ctx["reviews_by_agent"]
+        [finding] = ctx["reviews_by_agent"]["security-review"]["findings"]
+        assert finding["id"] == "f1"
+        assert finding["severity"] == "critical"
+        assert finding.get("channel", "blocking") == "blocking"
         assert ctx["changed_files"] == ["src/auth.py", "src/db.py"]
         assert ctx["change_purpose"] == "Fix auth bug"
         assert ctx["pr_id"] == "42"
