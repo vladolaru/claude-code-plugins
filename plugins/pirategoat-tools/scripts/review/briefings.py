@@ -966,7 +966,8 @@ def _step_5_dispatch_plan(mode, state, context, config, output_dir):
                 f"in `{_artifact_display(od, 'review_findings_json')}`; "
                 "dispatch, reconciliation, the review record step and the "
                 "decision critic do not run.",
-                "Continue with the next step printed below.",
+                "Continue with step 7, which saves the review baseline; "
+                "step 11 then writes the report that nothing was reviewed.",
             ],
             "handoff": None,
         }
@@ -1352,6 +1353,24 @@ def _step_7_save_baseline(mode, state, context, config, output_dir):
     actions.append("")
     actions.append("The script wrote `.branch-review-baseline.json` in the target directory "
                    "with the current HEAD SHA, timestamp, review type, and git range.")
+
+    if state.get(NOTHING_REVIEWABLE_STATE_KEY):
+        # Step 5 dispatched no reviewer, so there is nothing to wait for;
+        # the wait guidance below would send the orchestrator to step 8,
+        # which this run routes around.
+        actions.extend([
+            "",
+            "No reviewer was dispatched: no changed file is reviewable, so "
+            "there is nothing to wait for. Continue with step 11, which "
+            "writes the report that nothing was reviewed.",
+        ])
+        return {
+            "phase": "EXECUTION",
+            "title": "Save Review Baseline",
+            "situation": situation,
+            "actions": actions,
+            "handoff": None,
+        }
 
     actions.append("")
     actions.append("**Wait for agents before step 8.**")

@@ -6,6 +6,7 @@ steps 6, 8, 9 and 10, and step 11 publishes NOT_APPLICABLE as a success.
 """
 
 import json
+import re
 import sys
 
 import pytest
@@ -30,28 +31,40 @@ def _run_step(mod, monkeypatch, step, out):
     mod.main()
 
 
+def _lockfile_only_run(mod, monkeypatch, tmp_path):
+    """A full-mode run through step 5 whose only change is a lock file."""
+    repo = tmp_path / "repo"
+    init_repo(repo)
+    add_commit(repo, "package-lock.json")
+    out = tmp_path / "out"
+    monkeypatch.chdir(repo)
+    _run_step(mod, monkeypatch, 1, out)
+    ctx = {
+        "git": {
+            "git_range": "HEAD~1..HEAD",
+            "changed_files": ["package-lock.json"],
+            "changed_files_csv": "package-lock.json",
+            "commit_count": 1,
+        },
+        "pr_size": {"files": 1, "lines": 1, "category": "tiny"},
+    }
+    (out / "review-context.json").write_text(json.dumps(ctx))
+    _run_step(mod, monkeypatch, 5, out)
+    return out
+
+
+def _next_step(stdout):
+    """The step number on the printed `Next:` line."""
+    match = re.search(r"Next: Step (\d+)", stdout)
+    assert match, stdout
+    return int(match.group(1))
+
+
 class TestStepFiveSettlesReviewability:
     def test_a_lockfile_only_change_records_the_abstention(
         self, pipeline_mod, tmp_path, monkeypatch
     ):
-        repo = tmp_path / "repo"
-        init_repo(repo)
-        add_commit(repo, "package-lock.json")
-        out = tmp_path / "out"
-        monkeypatch.chdir(repo)
-        _run_step(pipeline_mod, monkeypatch, 1, out)
-        ctx = {
-            "git": {
-                "git_range": "HEAD~1..HEAD",
-                "changed_files": ["package-lock.json"],
-                "changed_files_csv": "package-lock.json",
-                "commit_count": 1,
-            },
-            "pr_size": {"files": 1, "lines": 1, "category": "tiny"},
-        }
-        (out / "review-context.json").write_text(json.dumps(ctx))
-
-        _run_step(pipeline_mod, monkeypatch, 5, out)
+        out = _lockfile_only_run(pipeline_mod, monkeypatch, tmp_path)
 
         state = json.loads(_artifact(out, "pipeline_state").read_text())
         assert state["nothing_reviewable"] == {"skip_reason": REASON}
@@ -183,3 +196,80 @@ class TestStepElevenGuidanceReadsCleanForAnAbstention:
         assert "⚠️" not in text
         assert "key findings" not in text
         assert "(No changed file" not in text
+
+
+class TestRoutingAroundTheSkippedSteps:
+    """After an abstention the run goes 5 → 7 → 11, and only that way."""
+
+    def test_the_printed_route_is_five_seven_eleven(
+        self, pipeline_mod, tmp_path, monkeypatch, capsys
+    ):
+        out = _lockfile_only_run(pipeline_mod, monkeypatch, tmp_path)
+        after_five = _next_step(capsys.readouterr().out.split("Step 5 —", 1)[1])
+        assert after_five == 7
+
+        _run_step(pipeline_mod, monkeypatch, after_five, out)
+        after_seven = _next_step(capsys.readouterr().out)
+        assert after_seven == 11
+        _run_step(pipeline_mod, monkeypatch, after_seven, out)
+
+        state = json.loads(_artifact(out, "pipeline_state").read_text())
+        skipped = {
+            entry["step"]: entry["condition"] for entry in state["skipped_steps"]
+        }
+        assert {step: skipped.get(step) for step in (6, 8, 9, 10)} == {
+            step: "has_reviewable_files" for step in (6, 8, 9, 10)
+        }
+
+    @pytest.mark.parametrize("step, next_step", [(6, 7), (8, 7), (10, 7)])
+    def test_a_routed_around_step_refuses_to_run(
+        self, pipeline_mod, tmp_path, monkeypatch, capsys, step, next_step
+    ):
+        out = _lockfile_only_run(pipeline_mod, monkeypatch, tmp_path)
+        capsys.readouterr()
+
+        with pytest.raises(SystemExit) as exit_info:
+            _run_step(pipeline_mod, monkeypatch, step, out)
+
+        assert exit_info.value.code == 1
+        err = capsys.readouterr().err
+        assert "nothing reviewable" in err
+        assert f"--step {next_step}" in err
+        assert not _artifact(out, "reconciliation_context").exists()
+        ledger = json.loads(_artifact(out, "review_findings_json").read_text())
+        assert ledger["verdict"] == "not_applicable"
+
+    def test_after_the_baseline_the_refusal_points_at_step_eleven(
+        self, pipeline_mod, tmp_path, monkeypatch, capsys
+    ):
+        out = _lockfile_only_run(pipeline_mod, monkeypatch, tmp_path)
+        _run_step(pipeline_mod, monkeypatch, 7, out)
+        capsys.readouterr()
+
+        with pytest.raises(SystemExit):
+            _run_step(pipeline_mod, monkeypatch, 8, out)
+
+        assert "--step 11" in capsys.readouterr().err
+
+
+class TestStepSevenAfterAnAbstention:
+    @pytest.mark.parametrize("host", ["claude", "codex"])
+    def test_there_is_no_one_to_wait_for(self, pipeline_mod, tmp_path, host):
+        state = {"nothing_reviewable": {"skip_reason": REASON}}
+        guidance = pipeline_mod._step_7_save_baseline(
+            "full", state, {}, {"host": host}, str(tmp_path)
+        )
+        text = "\n".join(guidance["situation"] + guidance["actions"])
+        assert "Wait for agents" not in text
+        assert "watchdog" not in text.lower()
+        assert "step 8" not in text.lower()
+        assert "step 11" in text.lower()
+
+    def test_step_5_names_the_route(self, pipeline_mod, tmp_path):
+        state = {"nothing_reviewable": {"skip_reason": REASON}}
+        guidance = pipeline_mod._step_5_dispatch_plan(
+            "pr", state, {}, {}, str(tmp_path)
+        )
+        text = "\n".join(guidance["actions"]).lower()
+        assert "step 7" in text and "step 11" in text
+        assert "continue with the next step printed below" not in text

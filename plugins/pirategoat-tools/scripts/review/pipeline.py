@@ -264,6 +264,40 @@ def compute_next_step(current_step, active_steps):
     }
 
 
+def routed_around_refusal(step, mode, config, state, context):
+    """Why `step` must not run in this run, or None when it may.
+
+    Steps gated on HAS_REVIEWABLE_FILES (dispatch, reconciliation, the
+    review record and the critic) have no input once step 5 records that
+    nothing is reviewable, and running one anyway would dispatch the
+    reconciliator over an empty run and overwrite the abstention. The
+    router never prints them, so this only catches a step invoked by hand;
+    the message names the step the run actually continues with: the next
+    active step after the last one completed.
+    """
+    step_def = _STEP_MAP[step]
+    if step_def["condition"] != HAS_REVIEWABLE_FILES or _eval_condition(
+        HAS_REVIEWABLE_FILES, mode, config, state, context
+    ):
+        return None
+    completed = [s for s in state.get("completed_steps", []) if isinstance(s, int)]
+    next_info = compute_next_step(
+        max(completed, default=step), get_active_steps(mode, config, state, context)
+    )
+    skip_reason = (state.get(NOTHING_REVIEWABLE_STATE_KEY) or {}).get("skip_reason", "")
+    refusal = (
+        f"Step {step} ({step_def['title']}) does not run: this run has "
+        f"nothing reviewable. {skip_reason}".rstrip()
+    )
+    if next_info is None:
+        return refusal + " Every remaining step has run."
+    return (
+        f"{refusal} Continue with step {next_info['step']} "
+        f"({next_info['title']}): python3 {SCRIPTS_DIR / 'pipeline.py'} "
+        f"--step {next_info['step']} --output-dir <OUTPUT_DIR>"
+    )
+
+
 # ---------------------------------------------------------------------------
 # State Management
 # ---------------------------------------------------------------------------
@@ -907,6 +941,10 @@ def main():
     # Validate step number
     if step not in _STEP_MAP:
         print(f"ERROR: Invalid step {step}. Valid steps: 1-12", file=sys.stderr)
+        sys.exit(1)
+    refusal = routed_around_refusal(step, mode, config, state, context)
+    if refusal:
+        print(f"ERROR: {refusal}", file=sys.stderr)
         sys.exit(1)
 
     # --- Step-specific orchestration ---
