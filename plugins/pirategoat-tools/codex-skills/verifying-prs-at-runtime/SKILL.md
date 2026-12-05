@@ -86,7 +86,7 @@ python3 "$PLUGIN_ROOT/scripts/review/run_paths.py" latest --kind pr --repo-root 
 
 Call the printed path `<REVIEW_RUN>`. Attach it only when both hold:
 
-- `<REVIEW_RUN>/pipeline-result.json` has a `verdict` of `APPROVE`, `COMMENT` or `REQUEST_CHANGES`;
+- `<REVIEW_RUN>/pipeline-result.json` has a `verdict` of `APPROVE`, `COMMENT`, `REQUEST_CHANGES` or `NOT_APPLICABLE` (no changed file was reviewable: attach it anyway; the verdict line names it, and it sets no floor);
 - `<REVIEW_RUN>/review-context.json` has a `git.head_sha` equal to the tested commit.
 
 Otherwise run without a review and say so in one line ("No review of this commit; running without review input"). A review of another commit describes code that is not the code under test, and `save` refuses one.

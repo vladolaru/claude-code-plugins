@@ -137,6 +137,10 @@ FINDINGS_PASS_SEVERITIES = tuple(
 # With no review attached a runtime run can comment or request changes,
 # never approve: nobody read the code.
 NO_REVIEW_FLOOR = "COMMENT"
+# The published verdicts a review run may be attached with. NOT_APPLICABLE
+# (no changed file was reviewable) is attached but sets no floor; the
+# skill's attach rule names the same set (tests/pr_test/test_skill_contract.py).
+ATTACHABLE_REVIEW_VERDICTS = PUBLISHED_VERDICTS + (PUBLISHED_NOT_APPLICABLE,)
 # Draft filenames under the run's tmp/. The skill's reference files spell
 # the same names; tests/pr_test/test_skill_contract.py holds them together.
 DRAFT_FILES = {
@@ -930,8 +934,8 @@ def _review_verdict(review_run, head_sha, problems):
         )
         return None
     verdict = payload.get("verdict")
-    if verdict not in PUBLISHED_VERDICTS and verdict != PUBLISHED_NOT_APPLICABLE:
-        allowed = ", ".join(PUBLISHED_VERDICTS + (PUBLISHED_NOT_APPLICABLE,))
+    if verdict not in ATTACHABLE_REVIEW_VERDICTS:
+        allowed = ", ".join(ATTACHABLE_REVIEW_VERDICTS)
         problems.append(
             f"review_run verdict is {verdict!r} (allowed: {allowed}); attach "
             "only a review that published one, or set "
