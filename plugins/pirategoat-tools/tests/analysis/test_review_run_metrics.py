@@ -7537,25 +7537,26 @@ class TestFormattingAndCli:
     ):
         clone, upload = shared_telemetry_clone
         version_dir = clone / telemetry_share.LAYOUT_PREFIX
-        # Two uploaders can review the same repository.
+        # A shared report spans repositories and uses the uploader's login.
         upload("alice", "shared-alice", version_dir / "alice")
-        upload("alice", "shared-bob", version_dir / "bob")
+        upload("carol", "shared-bob", version_dir / "bob")
+        # A regular artifact directly under v1 has no uploader.
+        upload("ignored", "direct-v1", version_dir)
 
         # Git recreates committed links to directories and files on checkout.
         outside = tmp_path / "outside-the-clone"
-        upload("alice", "shared-mallory", outside)
+        upload("mallory", "shared-mallory", outside)
         (version_dir / "mallory").symlink_to(outside)
         # A link under an earlier login would steal Alice's attribution.
         earlier_uploader = version_dir / "aaron"
         earlier_uploader.mkdir()
         for suffix in (".manifest.json", ".jsonl"):
-            # A regular artifact directly under v1 has no uploader.
-            outside_artifact = outside / f"shared-mallory{suffix}"
-            shutil.copyfile(outside_artifact, version_dir / outside_artifact.name)
             (earlier_uploader / f"shared-alice{suffix}").symlink_to(
                 Path("..") / "alice" / f"shared-alice{suffix}"
             )
-            (version_dir / "bob" / outside_artifact.name).symlink_to(outside_artifact)
+            (version_dir / "bob" / f"shared-mallory{suffix}").symlink_to(
+                outside / f"shared-mallory{suffix}"
+            )
         output = tmp_path / "shared-report.json"
 
         result = main(
