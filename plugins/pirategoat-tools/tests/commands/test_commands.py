@@ -175,16 +175,22 @@ class TestDependencyRefreshFlagDocumented:
 
         # Examples also mention the flag. The prose before them tells the
         # orchestrator when to pass it to the pipeline.
-        guidance = (
-            paragraph.split("\n- ", 1)[0]
+        statements = (
+            sentence
             for paragraph in text[:invocation.start()].split("\n\n")
+            for sentence in re.split(r"(?<=[.!?])\s+", paragraph.split("\n- ", 1)[0])
+        )
+        user_request = re.compile(
+            r"\b(?:if|when)\s+the\s+user\b.*?\b(?:asks?|requests?)\b.*?\b(?:refresh|install)\b",
+            re.IGNORECASE | re.DOTALL,
         )
         assert any(
-            "`pipeline.py`" in paragraph
-            and "`--refresh-deps`" in paragraph
-            and re.search(r"\bonly\b[^.!?]*\buser asked\b", paragraph)
-            for paragraph in guidance
+            "`pipeline.py`" in sentence
+            and re.search(r"\b(?:add|pass|include)\s+`--refresh-deps`", sentence, re.IGNORECASE)
+            and user_request.search(sentence)
+            for sentence in statements
         ), f"{command}: missing opt-in guidance for --refresh-deps"
+        assert "add the flag on every run" not in " ".join(text.lower().split())
 
 
 class TestDurableReviewRunDirectories:
