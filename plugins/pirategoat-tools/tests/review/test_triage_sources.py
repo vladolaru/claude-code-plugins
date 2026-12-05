@@ -67,33 +67,34 @@ class TestTemplateSubtraction:
 
 
 class TestFindPrTemplate:
-    def test_reads_every_github_location_and_concatenates(self, tmp_path):
-        (tmp_path / ".github").mkdir()
-        (tmp_path / ".github" / "PULL_REQUEST_TEMPLATE.md").write_text("root template\n")
-        (tmp_path / ".github" / "PULL_REQUEST_TEMPLATE").mkdir()
-        (tmp_path / ".github" / "PULL_REQUEST_TEMPLATE" / "bug.md").write_text("bug template\n")
-        (tmp_path / "docs").mkdir()
-        (tmp_path / "docs" / "pull_request_template.md").write_text("docs template\n")
-        text = ts.find_pr_template(tmp_path)
-        assert "root template" in text and "bug template" in text and "docs template" in text
-
     def test_absent_template_is_empty(self, tmp_path):
         """No template in the checkout, and no checkout at all."""
         assert ts.find_pr_template(tmp_path) == ""
         assert ts.find_pr_template(tmp_path / "missing") == ""
 
-    def test_reads_templates_from_every_supported_multiple_template_directory(self, tmp_path):
-        for template_directory, text in (
-            (".github/PULL_REQUEST_TEMPLATE", "github directory template\n"),
-            ("PULL_REQUEST_TEMPLATE", "root directory template\n"),
-            ("docs/PULL_REQUEST_TEMPLATE", "docs directory template\n"),
+    def test_concatenates_templates_from_single_files_and_directories(self, tmp_path):
+        for relative_path, text in (
+            (".github/PULL_REQUEST_TEMPLATE.md", "Github single template"),
+            ("docs/pull_request_template.md", "Docs single template"),
+            (".github/PULL_REQUEST_TEMPLATE/bug.md", "Github directory template"),
+            ("PULL_REQUEST_TEMPLATE/bug.md", "Root directory template"),
+            ("docs/PULL_REQUEST_TEMPLATE/bug.md", "Docs directory template"),
         ):
-            directory = tmp_path / template_directory
-            directory.mkdir(parents=True)
-            (directory / "bug.md").write_text(text)
-        combined = ts.find_pr_template(tmp_path)
-        for label in ("github", "root", "docs"):
-            assert f"{label} directory template" in combined, label
+            path = tmp_path / relative_path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+
+        # The alternate spellings also resolve on a case-insensitive
+        # filesystem. Their entries precede the directory templates.
+        github_count = 1 + (tmp_path / ".github/pull_request_template.md").exists()
+        docs_count = 1 + (tmp_path / "docs/PULL_REQUEST_TEMPLATE.md").exists()
+        assert ts.find_pr_template(tmp_path) == "\n".join([
+            *(["Github single template"] * github_count),
+            *(["Docs single template"] * docs_count),
+            "Github directory template",
+            "Root directory template",
+            "Docs directory template",
+        ])
 
 
 TRAILER_CASES = [

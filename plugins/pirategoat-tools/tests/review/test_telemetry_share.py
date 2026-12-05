@@ -13,6 +13,7 @@ import pytest
 from review import critic_adjustments, telemetry_share
 from review.evidence_manifest import build_evidence_manifest
 from review.findings_ledger import DROP_REASONS_FINDING, NOTE_OUTCOMES
+from review.telemetry import ReviewTelemetry
 from review.verdict_rules import VALID_SEVERITIES
 
 from helpers.gh_shim import (
@@ -27,28 +28,20 @@ from helpers.review_fixtures import canonical_findings_ledger
 from helpers.telemetry_run import RECORDED_UNDISCLOSED, write_complete_run, write_evidence_artifacts
 
 
-def test_evidence_fixture_exercises_every_critic_verdict(tmp_path):
-    # REVISE is the one verdict `write_evidence_artifacts` gives adjustments
-    # for; the other VALID_CRITIC_VERDICTS values exercise no extra code
-    # path here (they're read back verbatim by `evidence["critic"]["verdict"]`).
-    verdict = "REVISE"
-    write_evidence_artifacts(tmp_path, canonical_findings_ledger(VALID_SEVERITIES), verdict=verdict)
+def test_revise_evidence_carries_ledger_verdict_and_evidence_vocabulary(tmp_path):
+    write_evidence_artifacts(
+        tmp_path, canonical_findings_ledger(VALID_SEVERITIES),
+        verdict="REVISE", verdict_before="approve",
+    )
     evidence = build_evidence_manifest(str(tmp_path))
-    assert evidence["critic"]["verdict"] == verdict
+    assert evidence["critic"]["verdict"] == "REVISE"
+    assert evidence["critic"]["verdict_before_adjustments"] == "approve"
     assert {row["severity"] for row in evidence["findings"]} == set(VALID_SEVERITIES)
     assert {row["reason"] for row in evidence["dropped_findings"]} == set(DROP_REASONS_FINDING)
     assert evidence["orchestrator_notes"] == {outcome: 1 for outcome in NOTE_OUTCOMES}
     assert set(evidence["critic"]["adjustments"]) == set(critic_adjustments.ACTIONS)
     assert {outcome for counts in evidence["critic"]["adjustments"].values()
             for outcome in critic_adjustments.OUTCOMES if counts[outcome]} == set(critic_adjustments.OUTCOMES)
-
-
-def test_evidence_fixture_exercises_every_prior_ledger_verdict(tmp_path):
-    # One representative prior verdict; the fixture's non-hollowness for the
-    # ratchet is proven by RECORDED_UNDISCLOSED in TestRedaction.
-    verdict = "approve"
-    write_evidence_artifacts(tmp_path, canonical_findings_ledger(VALID_SEVERITIES), verdict_before=verdict)
-    assert build_evidence_manifest(str(tmp_path))["critic"]["verdict_before_adjustments"] == verdict
 
 
 @pytest.fixture(autouse=True)
@@ -212,6 +205,16 @@ def telemetry_run(tmp_path):
     return write_complete_run(
         repo, output_dir, tmp_path / "logs", run_id="20260901T102400Z-telemetry"
     )
+
+
+@pytest.fixture
+def started_run(tmp_path):
+    repo = init_bare_repo(tmp_path / "widget", "https://github.com/acme/widget.git")
+    output_dir = tmp_path / "review-output"
+    output_dir.mkdir()
+    run = ReviewTelemetry(str(output_dir), log_dir=str(tmp_path / "logs"))
+    run.start(mode="pr", repo_path=str(repo), identifier="42", run_id="run-id")
+    return run
 
 
 def _install_gh_shim(tmp_path, monkeypatch, **shim_options):
@@ -804,23 +807,6 @@ class TestRedaction:
         for absolute_prefix in ("/Users/", "/home/", "/private/", str(tmp_path)):
             assert absolute_prefix not in serialized
 
-    def test_local_files_stay_byte_identical(self, telemetry_run):
-        manifest_path = telemetry_run["manifest_path"]
-        log_path = telemetry_run["log_path"]
-        manifest_bytes = manifest_path.read_bytes()
-        log_bytes = log_path.read_bytes()
-        manifest = json.loads(manifest_bytes)
-        jsonl_lines = log_bytes.decode("utf-8").splitlines(keepends=True)
-        manifest_before = copy.deepcopy(manifest)
-        lines_before = list(jsonl_lines)
-
-        telemetry_share.redact_payloads(manifest, jsonl_lines)
-
-        assert manifest == manifest_before
-        assert jsonl_lines == lines_before
-        assert manifest_path.read_bytes() == manifest_bytes
-        assert log_path.read_bytes() == log_bytes
-
     @pytest.mark.parametrize(
         "leaked",
         (
@@ -972,6 +958,10 @@ class TestUploadRun:
         # for any artifact above ~96 KiB — real manifests reach hundreds of
         # KiB — and subprocess would raise E2BIG before gh even started.
         call_log = _install_gh_shim(tmp_path, monkeypatch)
+        manifest_path = telemetry_run["manifest_path"]
+        log_path = telemetry_run["log_path"]
+        manifest_bytes = manifest_path.read_bytes()
+        log_bytes = log_path.read_bytes()
         manifest, jsonl_lines = _payloads(telemetry_run)
         redacted_manifest, redacted_jsonl = telemetry_share.redact_payloads(
             manifest, jsonl_lines
@@ -1000,6 +990,8 @@ class TestUploadRun:
             request = json.loads(body)
             assert set(request) == {"message", "content"}  # no sha: new file
             assert base64.b64decode(request["content"]) == payload
+        assert manifest_path.read_bytes() == manifest_bytes
+        assert log_path.read_bytes() == log_bytes
 
     @pytest.mark.parametrize("login", ("null", "a-b-c"))
     def test_json_looking_logins_are_raw_text(
@@ -1151,31 +1143,37 @@ class TestMaybeUpload:
         ),
     )
     def test_each_consent_state_gates_correctly(
-        self, monkeypatch, sharing, consent, expected
+        self, started_run, tmp_path, monkeypatch, sharing, consent, expected
     ):
-        monkeypatch.setattr(
-            telemetry_share, "load_user_settings",
-            lambda: {"telemetry": {"sharing": sharing, "repos": {FIXTURE_REPO: consent}}},
-        )
-        monkeypatch.setattr(
-            telemetry_share, "recorded_repo", lambda _output_dir: FIXTURE_REPO,
-        )
-        monkeypatch.setattr(
-            telemetry_share, "_upload_run", lambda _output_dir, _repo: "shared run-id"
-        )
+        started_run.finalize(step=11, phase="OUTPUT", title="Present Results")
+        write_user_config(tmp_path / "xdg", {
+            "telemetry": {"sharing": sharing, "repos": {FIXTURE_REPO: consent}},
+        })
 
-        assert telemetry_share.maybe_upload("/run") == expected
+        if expected == "shared run-id":
+            fake, calls = _fake_run_gh()
+            monkeypatch.setattr(telemetry_share, "_run_gh", fake)
+        else:
+            monkeypatch.setattr(telemetry_share, "_run_gh", _unreachable_gh)
+
+        assert telemetry_share.maybe_upload(started_run.output_dir) == expected
+        if expected == "shared run-id":
+            root = f"repos/{telemetry_share.REMOTE_REPO}/contents/v1/vlad/run-id"
+            assert _fake_put_paths(calls) == [f"{root}.manifest.json", f"{root}.jsonl"]
 
     def test_consent_binds_to_the_recorded_run_identity_not_the_cwd(
-        self, telemetry_run, tmp_path, monkeypatch
+        self, started_run, tmp_path, monkeypatch
     ):
-        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-binding"))
+        started_run.finalize(step=11, phase="OUTPUT", title="Present Results")
+        cwd_repo = init_bare_repo(
+            tmp_path / "other", "https://github.com/other/project.git"
+        )
+        monkeypatch.chdir(cwd_repo)
+        monkeypatch.setattr(telemetry_share, "_run_gh", _unreachable_gh)
         telemetry_share.record_sharing("enabled")
         telemetry_share.record_repo("github.com/other/project", "include")
 
-        outcome = telemetry_share.maybe_upload(str(telemetry_run["output_dir"]))
-
-        assert outcome == "skipped: repo consent unset"
+        assert telemetry_share.maybe_upload(started_run.output_dir) == "skipped: repo consent unset"
 
     def test_identity_less_run_fails_closed(self, tmp_path, monkeypatch):
         monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-identity"))
@@ -1187,10 +1185,8 @@ class TestMaybeUpload:
 
 
 class TestRecordedRepo:
-    def test_reads_the_runs_recorded_identity(self, telemetry_run):
-        assert telemetry_share.recorded_repo(
-            str(telemetry_run["output_dir"])
-        ) == "github.com/acme/widget"
+    def test_reads_the_runs_recorded_identity(self, started_run):
+        assert telemetry_share.recorded_repo(started_run.output_dir) == "github.com/acme/widget"
 
     def test_missing_marker_reads_as_empty(self, tmp_path):
         assert telemetry_share.recorded_repo(str(tmp_path)) == ""
