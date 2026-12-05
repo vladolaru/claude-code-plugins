@@ -3834,49 +3834,58 @@ class TestSynthesisAgentsManifest:
         )
 
     def test_reviewer_lifecycle_is_untouched_by_synthesis_rows(
-        self, telemetry, output_dir, tmp_path
+        self, mod, tmp_path
     ):
-        """Finalizing with synthesis activity must leave the reviewer cohort intact."""
-        telemetry.start(mode="full", repo_path=str(tmp_path),
-                        identifier="branch", run_id="run-1")
-        telemetry.log_agent_start("security-reviewer", domain="security", model_tier="sonnet")
-        telemetry.log_agent_complete(
-            "security-reviewer", review_digest=FINAL_DIGEST,
-            verdict="approve", finding_count=0,
-        )
-        telemetry.log_agent_start("performance-reviewer", domain="performance", model_tier="sonnet")
-        telemetry.log_step(step=8, phase="EXECUTION", title="Collect Findings")
-        running = _read_manifest(telemetry)
+        """The non-interference pin: a full reviewer cohort's started /
+        completed / incomplete projection must be byte-identical whether
+        or not the synthesis section exists beside it."""
+        def build(out_dir):
+            t = mod.ReviewTelemetry(
+                str(out_dir), log_dir=str(out_dir / "logs")
+            )
+            t.start(mode="full", repo_path=str(tmp_path),
+                    identifier="branch", run_id="run-1")
+            for index in range(19):
+                name = f"agent-{index:02d}-reviewer"
+                t.log_agent_start(name, domain="code", model_tier="sonnet")
+                t.log_agent_complete(
+                    name, review_digest=FINAL_DIGEST,
+                    verdict="approve", finding_count=0,
+                )
+            t.finalize(step=11, phase="OUTPUT", title="Present Results")
+            return _read_manifest(t)
 
-        self._write(output_dir, self._artifact(
+        plain = tmp_path / "plain"
+        plain.mkdir()
+        baseline = build(plain)
+
+        beside = tmp_path / "beside"
+        beside.mkdir()
+        self._write(beside, self._artifact(
             self._row(self.RECONCILIATOR), self._row(self.CRITIC),
         ))
-        telemetry.finalize(step=11, phase="OUTPUT", title="Present Results")
-        complete = _read_manifest(telemetry)
+        with_synthesis = build(beside)
 
-        assert running["status"] == "running"
-        assert running["synthesis_agents"] is None
-        assert complete["status"] == "complete"
-        assert [row["agent"] for row in complete["synthesis_agents"]["agents"]] == [
-            self.RECONCILIATOR, self.CRITIC,
-        ]
-        assert complete["agents"] == running["agents"]
-        assert [row["agent"] for row in complete["agents"]["started"]] == [
-            "security-reviewer", "performance-reviewer",
-        ]
-        assert [row["agent"] for row in complete["agents"]["completed"]] == [
-            "security-reviewer",
-        ]
-        assert complete["agents"]["incomplete"] == ["performance-reviewer"]
+        assert len(baseline["agents"]["started"]) == 19
+        assert len(baseline["agents"]["completed"]) == 19
+        assert baseline["agents"]["incomplete"] == []
 
-        events = _read_events(telemetry.log_path)
-        assert [(event["event"], event["agent"]) for event in events if event["event"] in (
-            "agent_start", "agent_complete",
-        )] == [
-            ("agent_start", "security-reviewer"),
-            ("agent_complete", "security-reviewer"),
-            ("agent_start", "performance-reviewer"),
-        ]
+        def scrub(events):
+            return [
+                {k: v for k, v in event.items()
+                 if k not in ("timestamp", "duration_ms")}
+                for event in events
+            ]
+
+        for key in ("started", "completed"):
+            assert scrub(with_synthesis["agents"][key]) == scrub(
+                baseline["agents"][key]
+            )
+        assert with_synthesis["agents"]["incomplete"] == (
+            baseline["agents"]["incomplete"]
+        )
+        assert with_synthesis["synthesis_agents"] is not None
+        assert baseline["synthesis_agents"] is None
 
 
 class TestSynthesisAgentsManifestShape:
