@@ -5,6 +5,7 @@ abstention as the findings ledger (verdict not_applicable), routing skips
 steps 6, 8, 9 and 10, and step 11 publishes NOT_APPLICABLE as a success.
 """
 
+import contextlib
 import json
 import re
 import sys
@@ -61,6 +62,9 @@ def _next_step(stdout):
     return int(match.group(1))
 
 
+MALFORMED_PLAN = '{"agents": "not a list"}'
+
+
 def _plan(reviewable, *, dispatched=False):
     """A dispatch plan: every registry row skipped unless `dispatched`."""
     return {
@@ -90,20 +94,24 @@ class TestStepFiveSettlesReviewability:
         pytest.param(False, _plan(0), id="planner-failed-over-an-earlier-empty-plan"),
         pytest.param(True, _plan(0, dispatched=True), id="a-reviewer-finds-its-own-scope"),
         pytest.param(True, _plan(2), id="reviewable-files"),
+        pytest.param(True, MALFORMED_PLAN, id="a-plan-that-does-not-load"),
     ])
     def test_only_this_attempts_plan_with_no_one_to_dispatch_abstains(
         self, tmp_path, monkeypatch, planner_ok, plan
     ):
-        """Anything else is an ordinary review, and retires a rerun's stale
-        abstention: an earlier attempt's plan must not end this run, and a
-        reviewer the plan dispatches (a repo reviewer with no `applies_to`
-        finds its own scope) must not be dropped."""
+        """Anything else is an ordinary review, and no attempt keeps an
+        earlier one's abstention, even one that fails: an earlier attempt's
+        plan must not end this run, and a reviewer the plan dispatches (a
+        repo reviewer with no `applies_to` finds its own scope) must not be
+        dropped."""
         out = str(tmp_path)
         findings_save.save_not_applicable(out, "1", REASON)
         if plan is not None:
             plan_path = run_paths.artifact_path(out, "dispatch_plan")
             plan_path.parent.mkdir(exist_ok=True)
-            plan_path.write_text(json.dumps(plan))
+            plan_path.write_text(
+                plan if plan == MALFORMED_PLAN else json.dumps(plan)
+            )
         monkeypatch.setattr(
             orchestration_mod, "_run_subprocess", lambda *a, **k: ("", planner_ok)
         )
@@ -112,7 +120,11 @@ class TestStepFiveSettlesReviewability:
             "resolved_params": {"git_range": "HEAD~1..HEAD"},
         }
 
-        orchestration_mod._orchestrate_step_5("full", {}, state, {}, out)
+        with (
+            pytest.raises(ValueError) if plan == MALFORMED_PLAN
+            else contextlib.nullcontext()
+        ):
+            orchestration_mod._orchestrate_step_5("full", {}, state, {}, out)
 
         assert "nothing_reviewable" not in state
         assert not run_paths.artifact_path(out, "review_findings_json").exists()
@@ -318,7 +330,6 @@ class TestRoutingAroundTheSkippedSteps:
         """The skip record follows the current route: a step-5 rerun over a
         range that now holds code re-decides every later step."""
         out = _lockfile_only_run(pipeline_mod, monkeypatch, tmp_path)
-        _run_step(pipeline_mod, monkeypatch, 7, out)
         add_commit(tmp_path / "repo", "app.py")
         ctx = json.loads((out / "review-context.json").read_text())
         ctx["git"].update(
@@ -366,18 +377,23 @@ class TestRoutingAroundTheSkippedSteps:
 
         assert "--step 11" in capsys.readouterr().err
 
+    @pytest.mark.parametrize("completed", [
+        pytest.param([1, 3, 5, 6], id="reviewers-dispatched"),
+        pytest.param([1, 3, 5, 7, 11], id="abstention-published"),
+    ])
     @pytest.mark.parametrize("step", [1, 5])
-    def test_no_step_before_dispatch_runs_once_reviewers_were_dispatched(
-        self, pipeline_mod, tmp_path, monkeypatch, capsys, step
+    def test_no_step_before_dispatch_runs_once_a_later_step_ran(
+        self, pipeline_mod, tmp_path, monkeypatch, capsys, step, completed
     ):
-        """Reviewers, the reconciliation and the critic are bound to the plan
-        step 5 made, so re-planning under them is refused, never cleaned up
-        after; step 1 is refused before it resets the state."""
+        """Every step after 5 is bound to the plan or abstention step 5 made
+        (the reviewers, or an abstention's baseline and published result),
+        so re-planning under them is refused, never cleaned up after; step 1
+        is refused before it resets the state."""
         out = tmp_path / "out"
         out.mkdir()
         monkeypatch.chdir(tmp_path)
         pipeline_mod.write_config(str(out), {"mode": "full"})
-        pipeline_mod.write_state(str(out), {"completed_steps": [1, 3, 5, 6]})
+        pipeline_mod.write_state(str(out), {"completed_steps": completed})
         before = _artifact(out, "pipeline_state").read_text()
 
         with pytest.raises(SystemExit) as exit_info:

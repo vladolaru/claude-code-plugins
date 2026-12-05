@@ -1273,6 +1273,11 @@ def _orchestrate_step_5(mode, config, state, context, output_dir):
     git = context.get("git", {})
     git_range = state.get("resolved_params", {}).get("git_range") or git.get("git_range", "")
     plan = None
+    # Each attempt starts with no abstention, so no failure below (a plan
+    # that does not load raises) can leave an earlier attempt's for step 11
+    # to publish over a range that may have changed.
+    state.pop(NOTHING_REVIEWABLE_STATE_KEY, None)
+    critic_adjustments.retire_not_applicable(output_dir)
     state["dispatch_plan_summary"] = {}
     state["dispatch_plan_agents"] = []
     state["dispatch_plan_warnings"] = []
@@ -1359,15 +1364,13 @@ def _settle_reviewability(config, state, context, output_dir, plan):
     a `no_domain_files` skip. An abstaining run ends here: the ledger
     records `not_applicable` and the router skips dispatch,
     reconciliation, the record step and the critic. Anything else is an
-    ordinary review, and retires a rerun's stale abstention.
+    ordinary review.
     """
     summary = plan.get("scope_summary") if isinstance(plan, dict) else None
     reviewable = summary.get("reviewable_files") if isinstance(summary, dict) else None
     if reviewable != 0 or any(
         agent["status"] in DISPATCHED_STATUSES for agent in plan["agents"]
     ):
-        state.pop(NOTHING_REVIEWABLE_STATE_KEY, None)
-        critic_adjustments.retire_not_applicable(output_dir)
         return
     git = context.get("git", {})
     changed = [

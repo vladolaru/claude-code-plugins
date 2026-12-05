@@ -1418,7 +1418,7 @@ def write_findings(output_dir, findings):
 def retire_not_applicable(output_dir):
     """Delete the ledger when it is the pipeline's abstention, and only then.
 
-    A step-5 rerun that finds something to review must not leave an earlier
+    Every step-5 attempt calls it first, so no attempt leaves an earlier
     attempt's not_applicable ledger for step 11 to publish, while a
     reconciliator's ledger is never step 5's to delete. The read, the check
     and the delete happen under the output-directory lock, which excludes
@@ -1426,8 +1426,8 @@ def retire_not_applicable(output_dir):
     without it, and it cannot be taken there because the lock is not
     reentrant and `adjudicate()` holds it around that write. No unlocked
     write can race this one: the abstention's own save is step 5's, run in
-    sequence, and the reconciliator's save comes after step 6, past which
-    step 5 is refused (`pipeline.step_refusal`).
+    sequence, and the reconciliator's save comes after step 6, and once any
+    step after 5 has run step 5 is refused (`pipeline.step_refusal`).
     """
     path = artifact_path(output_dir, "review_findings_json")
     with atomic_io.output_dir_lock(output_dir):

@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- A review whose changed files are all filtered as noise (lock files, build output, binaries) now ends after planning with a `NOT_APPLICABLE` verdict, instead of running the reconciliator and the critic and approving code no reviewer read; a repository reviewer that applies to every change still runs.
-- The review pipeline refuses to re-run a step from 1 to 5 once step 6 has dispatched reviewers, since everything after it is bound to that dispatch plan; review a changed range in a fresh run instead.
+- A review whose changed files are all filtered as noise (lock files, build output, binaries) now skips the reviewers, the reconciliator and the critic after planning and publishes a short `NOT_APPLICABLE` note, instead of approving code no reviewer read; a repository reviewer that applies to every change still runs.
+- The review pipeline refuses to re-run a step from 1 to 5 once any later step has run, since everything after step 5 is bound to its plan; review a changed range in a fresh run instead.
 - `/pr-test` and `/pr-review-and-test` accept a `NOT_APPLICABLE` review; it sets no verdict floor, so the run settles on what it tested.
 
 ## [1.125.1] - 2026-12-05

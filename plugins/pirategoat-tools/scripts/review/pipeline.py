@@ -271,11 +271,12 @@ def step_refusal(step, mode, config, state, context, output_dir):
     The router only goes forward, so both refusals catch a step invoked by
     hand.
 
-    A step before dispatch (1 to 5) once step 6 has dispatched reviewers:
-    their reviews, the reconciliation context and the critic are all bound
-    to the plan step 5 made, so re-planning under them is unsound for any
-    run. A changed range is a fresh review run in its own directory. Before
-    dispatch, steps 1 to 5 may be retried.
+    A step before dispatch (1 to 5) once any later step has run: every
+    step after 5 is bound to the plan or the abstention step 5 made (step
+    6's assignments, the reviews, the reconciliation and the critic, or an
+    abstention's baseline and published result), so re-planning under them
+    is unsound for any run. A changed range is a fresh review run in its
+    own directory. Until a later step runs, steps 1 to 5 may be retried.
 
     A step gated on HAS_REVIEWABLE_FILES (dispatch, reconciliation, the
     review record and the critic) once step 5 records that nothing is
@@ -286,13 +287,14 @@ def step_refusal(step, mode, config, state, context, output_dir):
     """
     step_def = _STEP_MAP[step]
     completed = [s for s in state.get("completed_steps", []) if isinstance(s, int)]
-    if step < 6 and 6 in completed:
+    later = [s for s in completed if s > 5]
+    if step < 6 and later:
         return (
-            f"Step {step} ({step_def['title']}) does not run: step 6 already "
-            "dispatched reviewers, and their reviews, the reconciliation and "
-            "the critic are bound to this run's dispatch plan. To review "
-            "again, start a fresh review run: invoking the review command "
-            "again allocates a new run directory."
+            f"Step {step} ({step_def['title']}) does not run: step "
+            f"{min(later)} already ran, and every step after 5 is bound to "
+            "this run's dispatch plan. To review again, start a fresh review "
+            "run: invoking the review command again allocates a new run "
+            "directory."
         )
     if step_def["condition"] != HAS_REVIEWABLE_FILES or _eval_condition(
         HAS_REVIEWABLE_FILES, mode, config, state, context
