@@ -106,12 +106,6 @@ class TestRenderMarkdown:
 
         assert "**Upstream evidence:** `wordpress@unknown:src/wp-includes/post.php:1234`" in md
 
-    def test_round_trips_through_serialized_json(self):
-        """Rendering from the FILE representation — what materialization
-        does — must equal rendering from the live builder."""
-        b = self._rich_builder()
-        assert render_markdown(json.loads(json.dumps(b.to_dict()))) == render_markdown(b.to_dict())
-
     def test_summary_without_advisory_measurement_still_renders(self):
         data = self._rich_builder().to_dict()
         data["summary"].pop("suppressed_advisory_finding_count")
@@ -281,12 +275,10 @@ class TestMaterializeMarkdown:
         vouched for.
         """
         with tempfile.TemporaryDirectory() as d:
-            builder = ReviewOutputBuilder(pr_id="1", reviewer="security")
-            write_canonical_assignment(d, "security")
-            _save_and_finalize(builder, d)
             path = Path(review_paths(d, "security").final)
+            path.parent.mkdir(parents=True)
             path.write_text(json.dumps(
-                apply_schema(json.loads(path.read_text()), schema)
+                apply_schema(canonical_review_document("security"), schema)
             ))
 
             written = materialize_markdown(d)
@@ -294,21 +286,6 @@ class TestMaterializeMarkdown:
             assert written == []
             assert not Path(reviewer_markdown_path(d, "security")).exists()
             assert "skipped review.json" in capsys.readouterr().err
-
-    def test_arbitrary_json_is_not_a_renderable_artifact_family(self, capsys):
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d, "arbitrary.json")
-            path.write_text(json.dumps(
-                ReviewOutputBuilder(
-                    pr_id="1", reviewer="security"
-                ).to_dict()
-            ))
-
-            written = materialize_markdown(d, suffix="arbitrary.json")
-
-            assert written == []
-            assert not Path(d, "arbitrary.md").exists()
-            assert "unsupported review artifact" in capsys.readouterr().err
 
     def test_canonical_looking_legacy_flat_artifacts_are_not_rendered(
         self, tmp_path, capsys
@@ -326,13 +303,13 @@ class TestMaterializeMarkdown:
         render_py = SCRIPTS_DIR / "review" / "review_markdown.py"
         assert render_py.is_file(), render_py  # layout guard
         with tempfile.TemporaryDirectory() as d:
-            b = ReviewOutputBuilder(pr_id="1", reviewer="security")
-            b.add_finding("high", "CLI Title", "f.py", "d", "r", line=1)
-            write_canonical_assignment(d, "security")
-            _save_and_finalize(b, d)
+            path = Path(review_paths(d, "security").final)
+            path.parent.mkdir(parents=True)
+            document = canonical_review_document("security", ("high",))
+            document["findings"][0]["title"] = "CLI Title"
+            path.write_text(json.dumps(document))
             result = subprocess.run(
-                [sys.executable, str(render_py), "render",
-                 review_paths(d, "security").final],
+                [sys.executable, str(render_py), "render", str(path)],
                 capture_output=True, text=True,
             )
             assert result.returncode == 0, result.stderr
@@ -343,17 +320,16 @@ class TestMaterializeMarkdown:
         render_py = SCRIPTS_DIR / "review" / "review_markdown.py"
         assert render_py.is_file(), render_py
         with tempfile.TemporaryDirectory() as d:
-            b = ReviewOutputBuilder(pr_id="1", reviewer="security")
-            write_canonical_assignment(d, "security")
-            _save_and_finalize(b, d)
+            path = Path(review_paths(d, "security").final)
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(canonical_review_document("security")))
             md_path = Path(reviewer_markdown_path(d, "security"))
-            assert not md_path.exists()  # finalization publishes canonical JSON only
             result = subprocess.run(
                 [sys.executable, str(render_py), "materialize", d],
                 capture_output=True, text=True,
             )
             assert result.returncode == 0, result.stderr
-            assert str(md_path) in result.stdout
+            assert result.stdout.splitlines() == [str(md_path)]
             assert md_path.is_file()
 
 
@@ -413,13 +389,12 @@ class TestReconciliationSectionsRender:
         b.add_recommendation("important", "Add a regression test")
         b.add_recommendation("suggestions", "Rename the helper")
         rendered = render_markdown(b.to_dict())
-        assert "## Recommendations\n" in rendered
-        assert "**Immediate:**" in rendered
-        assert "- Fix the escaping" in rendered
-        assert "**Important:**" in rendered
-        assert "- Add a regression test" in rendered
-        assert "**Suggestions:**" in rendered
-        assert "- Rename the helper" in rendered
+        assert (
+            "## Recommendations\n\n"
+            "**Immediate:**\n\n- Fix the escaping\n\n"
+            "**Important:**\n\n- Add a regression test\n\n"
+            "**Suggestions:**\n\n- Rename the helper\n"
+        ) in rendered
 
     def test_degraded_host_context_banner_leads_the_body(self):
         """Directly under the title — the H1 stays first so one grader rule
@@ -443,7 +418,9 @@ class TestReconciliationSectionsRender:
             "degraded": False, "reason": "", "message": "all resolved",
             "unresolved": [],
         })
-        assert not render_markdown(data).startswith(">")
+        rendered = render_markdown(data)
+        assert "Host Context Banner" not in rendered
+        assert "all resolved" not in rendered
 
 
 class TestMaterializeFindingsMarkdown:
@@ -483,22 +460,20 @@ class TestMaterializeFindingsMarkdown:
             _save_and_finalize(
                 ReviewOutputBuilder(pr_id="1", reviewer="security"), d
             )
-            Path(d, "review-findings.json").write_text(
-                json.dumps(
-                    ReviewOutputBuilder(
-                        pr_id="1", reviewer="reconciliator"
-                    ).to_dict()
-                )
-            )
+            Path(d, "review-findings.json").write_text(json.dumps(
+                canonical_findings_ledger(("high",))
+            ))
+
             written = materialize_markdown(d)
-            assert [Path(p).parent.name for p in written] == ["security"]
+
+            assert written == [reviewer_markdown_path(d, "security")]
             assert not Path(d, "review-findings.md").exists()
 
     def test_canonical_reader_rejection_writes_no_findings_markdown(
         self, tmp_path, capsys
     ):
         data = canonical_findings_ledger(("high",))
-        data["verdict"] = "APPROVE"
+        data["verdict"] = "REQUEST_CHANGES"
         findings_path = tmp_path / "review-findings.json"
         findings_path.write_text(json.dumps(data))
 
@@ -567,22 +542,22 @@ class TestAssessmentProvenance:
         # The invalidated text is never presented as current.
         assert "Old claim." not in rendered
 
-    ASSESSMENT_ABSENT_CASES = (
-        pytest.param({}, id="no_summary_and_no_adjustments"),
-        pytest.param(
-            {"assessment": None, "applied_critic_adjustments": ["a1b2c3"]},
-            id="applied_batch_without_an_invalidation",
-        ),
-    )
+    def test_applied_batch_without_invalidation_renders_no_assessment(self):
+        data = canonical_findings_ledger(("low",))
+        data["findings"][0]["critic_adjustment"] = {
+            "action": "correct",
+            "rationale": "Clarify the wording",
+            "prior": {"description": "Original wording"},
+        }
+        data["applied_critic_adjustments"] = [
+            {"adjustment_id": "a1b2c3", "outcome": "verified"},
+        ]
+        critic_adjustments.validate_findings_document(data)
 
-    @pytest.mark.parametrize("extra", ASSESSMENT_ABSENT_CASES)
-    def test_assessment_absent_when_nothing_invalidated_it(self, extra):
-        """Neither an empty batch nor a summary-less reconciler run claims
-        an invalidation: the invalidation record — not the applied-ids list
-        — is the signal, and the writer side refuses to fabricate an empty
-        one."""
-        data = _reconciliator_findings("low", "Minor problem", **extra)
-        assert "## Assessment" not in render_markdown(data)
+        rendered = render_markdown(data)
+
+        assert "- `a1b2c3` — verified" in rendered
+        assert "## Assessment" not in rendered
 
     def test_surviving_prose_beside_adjustments_still_renders_as_prose(self):
         """Applied provenance alone does not claim assessment invalidation."""

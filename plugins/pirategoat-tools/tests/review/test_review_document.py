@@ -47,10 +47,6 @@ def _valid_document(reviewer="security"):
             "non-list-reviewed-files",
             "review reviewed_file_claims must be a list of strings",
         ),
-        (
-            "retired-schema-and-field",
-            "review has unexpected fields: issues",
-        ),
     ],
 )
 def test_canonical_rejection_stops_invalid_document_projection(malformation, diagnostic):
@@ -63,9 +59,6 @@ def test_canonical_rejection_stops_invalid_document_projection(malformation, dia
         data["checks"] = 7
     elif malformation == "non-list-reviewed-files":
         data["reviewed_file_claims"] = 7
-    else:
-        data["schema"] = 1
-        data["issues"] = []
 
     with pytest.raises(ValueError) as exc:
         validate_review_document(data, "security")

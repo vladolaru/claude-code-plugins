@@ -133,11 +133,15 @@ class TestAPIContractReviewerReturnSideHooks:
     change to what callers do with a filter's result breaks extensions even
     when the apply_filters() call itself is untouched."""
 
-    def test_treats_established_runtime_behavior_as_contract(self):
-        # The body, not the frontmatter description, carries the rule.
-        body = _agent_definition("api-contract-reviewer.md").split("---", 2)[2]
+    def test_compares_caller_handling_of_filter_results(self):
+        consumer_test = _agent_definition("api-contract-reviewer.md").split(
+            "**The Consumer Test:**", 1
+        )[1].split("**What counts as", 1)[0]
 
-        assert "established runtime behavior" in body.lower()
+        assert (
+            "Compare the caller's handling of the filter's returned value "
+            "before and after the diff."
+        ) in consumer_test
 
 
 class TestDismissalDisciplineContract:
@@ -146,10 +150,15 @@ class TestDismissalDisciplineContract:
     an unverified frequency claim, because the verification rules were scoped
     to floored findings and three regression categories only."""
 
-    def test_reconciliator_has_general_dismissal_discipline(self):
-        assert "## Dismissal & Mitigation Discipline (ALL findings)" in (
-            _agent_definition("review-reconciliator.md")
-        )
+    def test_dismissal_on_frequency_claim_requires_structural_evidence(self):
+        discipline = _agent_definition("review-reconciliator.md").split(
+            "## Dismissal & Mitigation Discipline (ALL findings)", 1
+        )[1].split("\n## ", 1)[0]
+
+        assert (
+            "Demoting or dropping on such grounds requires a cited file:line "
+            "structural reason"
+        ) in discipline
 
 
 class TestConfirmedNoteMovesSeverity:
@@ -176,13 +185,22 @@ class TestVerificationMethodContract:
     reconciliator weighs checks by method, and reviewers record absence
     claims as checks."""
 
-    def test_reconciliator_has_verification_method_weighting(self):
-        assert "## Verification-Method Weighting" in (
-            _agent_definition("review-reconciliator.md")
-        )
+    def test_repeated_verification_methods_count_as_one_probe(self):
+        weighting = _agent_definition("review-reconciliator.md").split(
+            "## Verification-Method Weighting & Conflicts", 1
+        )[1].split("\n## ", 1)[0]
 
-    def test_protocol_has_absence_claim_rules(self):
-        assert "## Absence Claims" in _agent_definition("shared/reviewer-protocol.md")
+        assert "are **one probe** regardless of how many agents repeated it" in weighting
+
+    def test_protocol_requires_checks_for_material_absence_claims(self):
+        absence_claims = _agent_definition("shared/reviewer-protocol.md").split(
+            "## Absence Claims", 1
+        )[1].split("\n## ", 1)[0]
+
+        assert (
+            "Record a material negative or blast-radius conclusion with "
+            "`builder.record_check("
+        ) in absence_claims
 
 
 class TestUnchangedCallerScopeContract:
@@ -199,7 +217,8 @@ class TestUnchangedCallerScopeContract:
         text = _agent_definition("reliability-reviewer.md")
         rule0 = text[text.index("## RULE 0"):text.index("## Core Mission")]
 
-        assert "`debug`" in rule0
+        assert "A `debug`-level log is not detection" in rule0
+        assert "treat it as invisible unless you have confirmed something consumes it" in rule0
 
 
 # The cross-validators, codex-reviewer.md and gemini-reviewer.md, carry a

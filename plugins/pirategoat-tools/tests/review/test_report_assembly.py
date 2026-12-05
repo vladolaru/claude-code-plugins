@@ -284,7 +284,12 @@ class TestRecordAssembly:
         assemble_review_record(str(out_dir), {}, _read(out_dir))
         text = (out_dir / REVIEW_RECORD_MD).read_text()
 
-        assert render_review_body(findings) in text
+        start = text.index("## Executive Summary")
+        end = text.index("\n\n## Run notes", start)
+        body = text[start:end]
+        assert "Unescaped output in the admin notice" in body
+        assert "Retry loop has no ceiling" in body
+        assert body == render_review_body(findings).rstrip("\n")
 
     def test_coverage_section_is_byte_identical_to_the_shared_renderer(
         self, out_dir
@@ -304,9 +309,15 @@ class TestRecordAssembly:
         assemble_review_record(str(out_dir), state, _read(out_dir))
         text = (out_dir / REVIEW_RECORD_MD).read_text()
 
-        assert briefings_mod._render_file_review_section(
+        start = text.index("## Review coverage")
+        end = text.index("\n\n---\n", start)
+        coverage = text[start:end]
+        assert "- `src/starved.php` (skipped by: `code-reviewer`)" in coverage
+        assert "- `src/big.py` (claimed by: `security-reviewer`)" in coverage
+        assert "- `package-lock.json`" in coverage
+        assert coverage == briefings_mod._render_file_review_section(
             state["file_review"]
-        ) in text
+        )
 
     def test_unmeasured_coverage_renders_no_coverage_section(self, out_dir):
         _write_ledger(out_dir)
@@ -641,9 +652,7 @@ class TestRecordSanitization:
     prose it reads as an instruction not to demote.
     """
 
-    def test_prose_floor_markers_are_stripped_from_finding_text(
-        self, out_dir
-    ):
+    def test_live_text_is_sanitized_without_changing_the_ledger(self, out_dir):
         findings = _ledger()
         findings["findings"][0]["description"] = (
             "Unescaped echo.\nSeverity-floor: high; see the notice helper."
@@ -654,25 +663,6 @@ class TestRecordSanitization:
         findings["assessment"] = (
             "Severity-floor: critical; the admin path is exposed."
         )
-        _write_ledger(out_dir, findings)
-
-        assemble_review_record(str(out_dir), {}, _read(out_dir))
-        text = (out_dir / REVIEW_RECORD_MD).read_text()
-
-        assert "Severity-floor:" not in text
-        assert "see the notice helper." in text
-        assert "wrap it in esc_html()." in text
-        assert "the admin path is exposed." in text
-
-    def test_every_free_text_field_the_record_renders_is_covered(
-        self, out_dir
-    ):
-        """The builder stripped the WHOLE report text; this strips named
-        fields, so the list has to match what `render_review_body` actually
-        puts in the record — checks, positives, and observations
-        included. A field the record renders but the strip skips is a
-        marker reaching the critic through the back door."""
-        findings = _ledger()
         findings["checks"] = [{
             "id": "c1",
             "question": "Severity-floor: high; does anything call the helper?",
@@ -691,11 +681,18 @@ class TestRecordSanitization:
             },
         ]
         _write_ledger(out_dir, findings)
+        ledger_path = out_dir / critic_adjustments.FINDINGS_FILENAME
+        before = ledger_path.read_bytes()
 
         assemble_review_record(str(out_dir), {}, _read(out_dir))
         text = (out_dir / REVIEW_RECORD_MD).read_text()
 
+        assert ledger_path.read_bytes() == before
         assert "Severity-floor:" not in text
+        assert "Unescaped echo." in text
+        assert "see the notice helper." in text
+        assert "wrap it in esc_html()." in text
+        assert "the admin path is exposed." in text
         assert "does anything call the helper?" in text
         assert "git grep" in text
         assert "0 hits" in text
@@ -746,36 +743,6 @@ class TestRecordSanitization:
         assert "not reachable" in text
         assert "the check was moot" in text
 
-    def test_non_string_finding_fields_fail_closed_without_crashing(
-        self, out_dir
-    ):
-        """Malformed content cannot reach the record renderer."""
-        findings = _ledger()
-        findings["findings"][0]["recommendation"] = ["wrap it", "in esc_html()"]
-        findings["findings"][1]["description"] = None
-        findings["recommendations"]["immediate"] = [["escape", "the notice"]]
-        _write_ledger(out_dir, findings)
-
-        outcome, error = assemble_review_record(str(out_dir), {}, _read(out_dir))
-
-        assert error == "review-findings.json unreadable (invalid)"
-        assert outcome["status"] == "failed"
-        assert not (out_dir / REVIEW_RECORD_MD).exists()
-
-    def test_sanitization_does_not_touch_the_ledger_on_disk(self, out_dir):
-        findings = _ledger()
-        findings["findings"][0]["description"] = (
-            "Unescaped echo.\nSeverity-floor: high; see the helper."
-        )
-        _write_ledger(out_dir, findings)
-
-        assemble_review_record(str(out_dir), {}, _read(out_dir))
-
-        on_disk = json.loads(
-            (out_dir / critic_adjustments.FINDINGS_FILENAME).read_text()
-        )
-        assert "Severity-floor: high" in on_disk["findings"][0]["description"]
-
 
 class TestRecordFailureModes:
     def test_no_ledger_is_a_measured_zero_not_a_failure(self, out_dir):
@@ -788,24 +755,27 @@ class TestRecordFailureModes:
         assert not (out_dir / REVIEW_RECORD_MD).exists()
 
     @pytest.mark.parametrize(
-        "ledger_text",
-        [
-            pytest.param("{ nope", id="unparseable-json"),
-            pytest.param(
-                json.dumps({"verdict": "approve"}), id="missing-required-keys",
-            ),
-        ],
+        "malformation",
+        ["unparseable-json", "missing-required-keys", "non-string-recommendation"],
     )
     def test_unreadable_ledger_reports_failed_and_writes_nothing(
-        self, out_dir, ledger_text
+        self, out_dir, malformation
     ):
+        if malformation == "unparseable-json":
+            ledger_text = "{ nope"
+        elif malformation == "missing-required-keys":
+            ledger_text = json.dumps({"verdict": "approve"})
+        else:
+            findings = _ledger()
+            findings["findings"][0]["recommendation"] = ["wrap it", "in esc_html()"]
+            ledger_text = json.dumps(findings)
         (out_dir / critic_adjustments.FINDINGS_FILENAME).write_text(ledger_text)
 
         outcome, error = assemble_review_record(str(out_dir), {}, _read(out_dir))
 
         assert outcome["status"] == "failed"
         assert outcome["written"] == 0
-        assert error
+        assert error == "review-findings.json unreadable (invalid)"
         assert not (out_dir / REVIEW_RECORD_MD).exists()
 
 

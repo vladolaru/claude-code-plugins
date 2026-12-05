@@ -239,10 +239,14 @@ class TestSecurityHardening:
         # A committed .pirategoat/config.json symlink pointing outside the repo
         # must not be opened/parsed.
         repo = tmp_path / "repo"
-        (repo / ".pirategoat").mkdir(parents=True)
-        outside = tmp_path / "outside.json"
-        outside.write_text(json.dumps({"review": {"rules": [{"id": "x", "path": "a.md"}]}}))
+        _touch(repo, "a.md")
+        _write_config(repo, {"review": {"rules": [{"id": "x", "path": "a.md"}]}})
         link = repo / ".pirategoat" / "config.json"
+        admitted = mod.load_review_config(str(repo), changed_files=[])
+        assert [rule["id"] for rule in admitted["rules"]] == ["x"]
+
+        outside = tmp_path / "outside.json"
+        link.rename(outside)
         try:
             link.symlink_to(outside)
         except (OSError, NotImplementedError):

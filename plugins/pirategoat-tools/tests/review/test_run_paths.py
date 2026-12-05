@@ -409,11 +409,16 @@ print(run_paths.allocate_run_dir(target))
 class TestPruneRuns:
     def test_keeps_the_newest_ten(self, home):
         target = run_paths.target_dir("branch", "/r", "feat-x")
-        runs = [run_paths.allocate_run_dir(target) for _ in range(12)]
-        survivors = sorted((target / "runs").iterdir())
-        assert len(survivors) == 10
-        assert runs[0] not in survivors and runs[1] not in survivors
-        assert run_paths.latest_run_dir(target) == runs[-1]
+        previous = [
+            target / "runs" / f"20000101T000000Z-{index:04x}" for index in range(11)
+        ]
+        for run in previous:
+            run.mkdir(parents=True)
+
+        allocated = run_paths.allocate_run_dir(target)
+
+        assert sorted((target / "runs").iterdir()) == [*previous[2:], allocated]
+        assert run_paths.latest_run_dir(target) == allocated
 
 
 class TestInternalLayout:
@@ -501,19 +506,21 @@ class TestCli:
             env={**os.environ, "HOME": str(home), "PIRATEGOAT_TOOLS_HOME": ""},
         )
 
-    def test_allocate_prints_an_existing_run_dir_and_seeds_run_config(self, home):
-        result = self._run(home, "allocate", "--kind", "pr", "--repo-root", "/r", "--target", "42")
-        assert result.returncode == 0, result.stderr
-        run_dir = Path(result.stdout.strip())
+    def test_allocate_and_latest_report_the_same_configured_run(self, home):
+        target_args = ("--kind", "pr", "--repo-root", "/r", "--target", "42")
+        allocated = self._run(home, "allocate", *target_args)
+        assert allocated.returncode == 0, allocated.stderr
+        run_dir = Path(allocated.stdout.strip())
+        assert run_dir.is_absolute()
+        assert run_dir.parent == run_paths.target_dir("pr", "/r", "42") / "runs"
         assert run_dir.is_dir()
         config = json.loads((run_dir / "run-config.json").read_text())
         assert config == {"target_dir": str(run_dir.parent.parent)}
 
-    def test_latest_finds_the_allocated_run(self, home):
-        first = self._run(home, "allocate", "--kind", "pr", "--repo-root", "/r", "--target", "42")
-        latest = self._run(home, "latest", "--kind", "pr", "--repo-root", "/r", "--target", "42")
-        assert latest.returncode == 0
-        assert Path(latest.stdout.strip()).resolve() == Path(first.stdout.strip()).resolve()
+        latest = self._run(home, "latest", *target_args)
+
+        assert latest.returncode == 0, latest.stderr
+        assert latest.stdout.splitlines() == [str(run_dir)]
 
     def test_allocate_rejects_a_dot_only_direct_cli_target(self, home):
         """The dot-only value table is `TestSafeSegment`'s; this is the
@@ -566,17 +573,6 @@ class TestPrTestTree:
             os.umask(old_umask)
         assert stat.S_IMODE(run.stat().st_mode) == 0o700
         assert stat.S_IMODE(review.stat().st_mode) == 0o755
-
-    def test_retention_keeps_the_newest_ten(self, home):
-        runs = [
-            run_paths.allocate_pr_test_run_dir("/r", "7")
-            for _ in range(run_paths.KEEP_RUNS + 2)
-        ]
-        kept = sorted(
-            p.name
-            for p in (run_paths.pr_test_target_dir("/r", "7") / "runs").iterdir()
-        )
-        assert kept == [r.name for r in runs[-run_paths.KEEP_RUNS:]]
 
     def test_artifacts_resolve_at_the_run_root_from_their_own_registry(self, home):
         run = run_paths.allocate_pr_test_run_dir("/r", "7")

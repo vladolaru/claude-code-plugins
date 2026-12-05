@@ -29,24 +29,16 @@ def _context(output_dir):
 
 
 def test_add_note_appends_with_the_next_id(tmp_path):
-    _write_context(tmp_path)
-    assert add_note(tmp_path, "security f1 and code f1 look like one concern") == {
-        "id": "n1", "note": "security f1 and code f1 look like one concern",
-    }
-    assert add_note(tmp_path, "  the @since claim is disputed  ")["id"] == "n2"
-    assert _context(tmp_path)["orchestrator_notes"] == [
-        {"id": "n1", "note": "security f1 and code f1 look like one concern"},
-        {"id": "n2", "note": "the @since claim is disputed"},
-    ]
-
-
-def test_add_note_keeps_the_rest_of_the_context(tmp_path):
     path = _write_context(tmp_path)
-    data = json.loads(path.read_text())
-    data["reviews_by_agent"] = {"security-review": {"findings": []}}
-    path.write_text(json.dumps(data))
-    add_note(tmp_path, "x")
-    assert _context(tmp_path)["reviews_by_agent"] == {"security-review": {"findings": []}}
+    original = json.loads(path.read_text())
+    original["reviews_by_agent"] = {"security-review": {"findings": []}}
+    path.write_text(json.dumps(original))
+    first = {"id": "n1", "note": "security f1 and code f1 look like one concern"}
+    second = {"id": "n2", "note": "the @since claim is disputed"}
+
+    assert add_note(tmp_path, first["note"]) == first
+    assert add_note(tmp_path, "  the @since claim is disputed  ") == second
+    assert _context(tmp_path) == {**original, "orchestrator_notes": [first, second]}
 
 
 @pytest.mark.parametrize("notes", [
@@ -91,29 +83,6 @@ def test_add_note_refuses_a_missing_context(tmp_path):
         add_note(tmp_path, "x")
 
 
-def test_cli_records_and_names_the_note(tmp_path):
-    _write_context(tmp_path)
-    result = subprocess.run(
-        [sys.executable, str(SCRIPT), "--output-dir", str(tmp_path),
-         "--note", "the retry helper is reused by the cron path"],
-        capture_output=True, text=True, timeout=10,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.strip() == "RECORDED NOTE: n1"
-    assert _context(tmp_path)["orchestrator_notes"][0]["id"] == "n1"
-
-
-def test_cli_rejects_and_writes_nothing(tmp_path):
-    _write_context(tmp_path)
-    result = subprocess.run(
-        [sys.executable, str(SCRIPT), "--output-dir", str(tmp_path), "--note", " "],
-        capture_output=True, text=True, timeout=10,
-    )
-    assert result.returncode == 1
-    assert result.stdout.startswith("REJECTED: ")
-    assert _context(tmp_path)["orchestrator_notes"] == []
-
-
 def test_cli_records_every_repeated_note_flag_in_order(tmp_path):
     """Run A (2026-09-14) passed three --note flags in one call and the CLI
     kept only the last one, printing a success line for it; two claims
@@ -130,10 +99,11 @@ def test_cli_records_every_repeated_note_flag_in_order(tmp_path):
     assert result.stdout.splitlines() == [
         "RECORDED NOTE: n1", "RECORDED NOTE: n2", "RECORDED NOTE: n3",
     ]
-    notes = _context(tmp_path)["orchestrator_notes"]
-    assert [n["id"] for n in notes] == ["n1", "n2", "n3"]
-    assert notes[0]["note"].startswith("V3:")
-    assert notes[2]["note"].startswith("V2:")
+    assert _context(tmp_path)["orchestrator_notes"] == [
+        {"id": "n1", "note": "V3: the preset's babel-jest entry is unreachable"},
+        {"id": "n2", "note": "the history-insights high is false: the suite passes 30/30"},
+        {"id": "n3", "note": "V2: the barrel import adds no checkout bundle weight"},
+    ]
 
 
 def test_cli_with_one_unusable_note_among_several_writes_nothing(tmp_path):
