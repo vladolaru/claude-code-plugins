@@ -860,9 +860,9 @@ class TestSynthesisMarkersAreInvisible:
        and neither synthesis agent is ever in one.
 
     Namespacing makes the first test near-trivial, which is the point —
-    the invariant should be cheap to hold. The second test deliberately
-    plants messages under the reviewer marker paths to prove plan
-    membership still holds if synthesis uses the wrong paths.
+    the invariant should be cheap to hold. The second test checks plan
+    membership with real synthesis markers and then with additional
+    markers under reviewer paths.
     """
 
     SYNTHESIS_MARKERS = (
@@ -892,14 +892,17 @@ class TestSynthesisMarkersAreInvisible:
     def test_dispatch_plan_iteration_holds_without_namespacing(
         self, mod, tmp_path
     ):
-        """Reviewer markers for agents absent from the plan are ignored."""
+        """Only planned reviewers count, regardless of the marker paths."""
         _write_plan(tmp_path, [{"name": "code-reviewer", "status": "DISPATCH"}])
         _start_agent(tmp_path, "code-reviewer")
         _finish_agent(tmp_path, "code-reviewer")
 
         before = mod.check_status(str(tmp_path))
-        self._plant_reviewer_markers_for_synthesis(tmp_path)
-
         assert before["dispatched_names"] == ["code-reviewer"]
         assert before["finished"] == 1
+
+        self._plant(tmp_path)
+        assert mod.check_status(str(tmp_path)) == before
+
+        self._plant_reviewer_markers_for_synthesis(tmp_path)
         assert mod.check_status(str(tmp_path)) == before
