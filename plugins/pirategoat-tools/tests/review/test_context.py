@@ -528,13 +528,6 @@ def test_fill_review_config_populates_context(tmp_path, monkeypatch):
 class TestRefreshHostContextMode:
     """--refresh-host-context re-resolves host_context in place."""
 
-    def _init_repo(self, path):
-        subprocess.run(["git", "init"], cwd=path, capture_output=True, check=True)
-        subprocess.run(["git", "config", "user.email", "t@e.com"],
-                       cwd=path, capture_output=True, check=True)
-        subprocess.run(["git", "config", "user.name", "T"],
-                       cwd=path, capture_output=True, check=True)
-
     def _run(self, *args, cwd):
         cmd = [sys.executable, str(SCRIPT_PATH)] + list(args)
         return subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
@@ -542,7 +535,7 @@ class TestRefreshHostContextMode:
     def test_refresh_updates_host_context_and_preserves_fields(self, tmp_path, isolated_discovery_home):
         repo = tmp_path / "repo"
         repo.mkdir()
-        self._init_repo(repo)
+        subprocess.run(["git", "init"], cwd=repo, capture_output=True, check=True)
         out_dir = tmp_path / "out"
         out_dir.mkdir()
         ctx = {
@@ -568,7 +561,6 @@ class TestRefreshHostContextMode:
     def test_refresh_with_corrupt_context_fails_without_overwriting(self, tmp_path):
         repo = tmp_path / "repo"
         repo.mkdir()
-        self._init_repo(repo)
         out_dir = tmp_path / "out"
         out_dir.mkdir()
         ctx_path = out_dir / "review-context.json"
