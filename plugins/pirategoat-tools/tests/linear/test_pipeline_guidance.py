@@ -372,7 +372,7 @@ class TestModeGuidanceDifferences:
 
         g_fix = mod.get_step_guidance(7, "fix", {}, FIX_CTX,
                                       config={}, output_dir="/tmp/test")
-        assert not re.search(r"\bstep\s+15\b", "\n".join(g_fix["actions"]), re.IGNORECASE)
+        assert not re.search(r"\bstep\s+15\b", _guidance_text(g_fix), re.IGNORECASE)
 
     def test_step_15_mode_in_schema(self, mod):
         """Step 15 guidance should include the current mode in the result schema."""

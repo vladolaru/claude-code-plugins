@@ -61,7 +61,9 @@ class TestEmitterBasics:
         emitter = mod.PipelineEventEmitter(str(tmp_path))
         emitter.emit("test_event", {})
         event, = _read_events(tmp_path)
-        assert datetime.fromisoformat(event["ts"]).utcoffset() == timedelta(0)
+        timestamp = event["ts"]
+        assert timestamp[10:11] == "T"
+        assert datetime.fromisoformat(timestamp).utcoffset() == timedelta(0)
 
     def test_preserves_extra_fields(self, mod, tmp_path):
         emitter = mod.PipelineEventEmitter(str(tmp_path))

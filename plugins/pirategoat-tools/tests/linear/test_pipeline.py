@@ -525,25 +525,24 @@ class TestCLI:
         )
         assert result.returncode != 0
 
-    def test_step_2_reads_existing_state(self, tmp_path):
-        # Set up state and config as if step 1 already ran
+    def test_resume_uses_persisted_state_and_mode(self, tmp_path):
+        # After clarity assessment, only fix mode proceeds to Write Plan.
         config = {"mode": "fix", "interactive": False}
-        state = {"completed_steps": [1], "run_id": "test"}
+        state = {"completed_steps": list(range(1, 8)), "run_id": "test"}
         (tmp_path / "run-config.json").write_text(json.dumps(config))
         (tmp_path / "pipeline-state.json").write_text(json.dumps(state))
         (tmp_path / "issue-context.json").write_text(json.dumps({"issue_id": "TEST-1"}))
 
         result = subprocess.run(
             [sys.executable, str(PIPELINE_SCRIPT),
-             "--step", "2",
+             "--step", "8",
              "--output-dir", str(tmp_path), "--issue-id", "TEST-1"],
             capture_output=True, text=True, timeout=10, cwd=tmp_path,
         )
         assert result.returncode == 0, result.stderr
-        assert "Step 2" in result.stdout
-        assert "Next: Step 3 — Check Existing Work" in result.stdout
-        assert "--step 3 --output-dir <OUTPUT_DIR> --issue-id <ISSUE_ID>" in result.stdout
+        assert "Step 8" in result.stdout
+        assert "Next: Step 9 — Write Plan" in result.stdout
+        assert "--step 9 --output-dir <OUTPUT_DIR> --issue-id <ISSUE_ID>" in result.stdout
         saved = json.loads((tmp_path / "pipeline-state.json").read_text())
         assert saved["run_id"] == "test"
-        assert saved["completed_steps"] == [1, 2]
-        assert json.loads((tmp_path / "run-config.json").read_text())["mode"] == "fix"
+        assert saved["completed_steps"] == list(range(1, 9))

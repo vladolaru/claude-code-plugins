@@ -295,9 +295,6 @@ class TestAdvanceConvergence:
             pytest.param(3, 3, [("P1", "fixed")], False, 5, None, id="p1-fixed-extends-by-2"),
             pytest.param(3, 3, [("P2", "fixed")], False, 4, None, id="p2-fixed-extends-by-1"),
             pytest.param(
-                3, 3, [("P1", "deferred")], True, 3, None, id="p1-deferred-does-not-extend",
-            ),
-            pytest.param(
                 15, 15, [("P1", "fixed")], True, 15, "hard_limit", id="p1-at-hard-limit",
             ),
             pytest.param(
@@ -316,6 +313,23 @@ class TestAdvanceConvergence:
             assert updated_state["termination"] == expect_termination
         if not expect_terminated:
             assert f"round {round_num + 1}" in result.stdout.lower()
+
+    def test_deferred_only_advance_persists_finding_without_extending(self, tmp_path):
+        result, state = _advance(tmp_path, 3, 3, [("P1", "deferred")])
+
+        assert result.returncode == 0, result.stderr
+        assert state["terminated"] is True
+        assert state["max_rounds"] == 3
+        assert state["termination"] == "all_rejected"
+        deferred = {
+            "id": "r3_f1", "severity": "P1", "title": "T",
+            "location": "a.py:1", "reasoning": "Out of scope.",
+        }
+        output_dir = tmp_path / "code-review"
+        ledger = iterative_artifact_path(output_dir, "deferred")
+        assert [json.loads(line) for line in ledger.read_text().splitlines()] == [deferred]
+        published = json.loads(iterative_artifact_path(output_dir, "result").read_text())
+        assert published["deferred_items"] == [deferred]
 
 
 class TestAdvanceResultFile:

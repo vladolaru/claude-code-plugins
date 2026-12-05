@@ -98,6 +98,7 @@ class TestParseOutput:
             "priority": 2,
         }]})
         findings, _ = parse_output(output, round_num=1)
+        assert findings[0]["id"] == "r1_f1"
         assert findings[0]["location"] == "unknown"
 
 

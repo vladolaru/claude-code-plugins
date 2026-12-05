@@ -146,6 +146,7 @@ class TestParseOutput:
             "session_id": "test"
         })
         findings, _ = parse_output(response, round_num=1)
+        assert findings[0]["id"] == "r1_f1"
         assert findings[0]["location"] == "unknown"
 
     def test_is_error_envelope_returns_empty_findings(self):
