@@ -91,7 +91,7 @@ def test_short_form_volume_resolves_without_pyyaml(tmp_path, monkeypatch):
     wc = tmp_path / "wc-dev" / "plugins" / "woocommerce"
     wc.mkdir(parents=True)
     monkeypatch.setattr(docker_compose, "yaml", None)
-    missing_volume = "../missing:/var/www/html/wp-content/plugins/ghost"
+    missing_volume = f"{tmp_path / 'missing'}:/var/www/html/wp-content/plugins/ghost"
     _write_compose(repo, "docker-compose.override.yml", f"""\
         services:
           wordpress:
