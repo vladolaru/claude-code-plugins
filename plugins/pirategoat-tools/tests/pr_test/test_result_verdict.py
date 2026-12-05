@@ -298,10 +298,6 @@ class TestVerdictLine:
          "reproduced 4 defects of this PR (2 medium, 2 low). Overall: COMMENT."),
         (None, _summary(steps={"pass": 1}), "COMMENT",
          "Review: none attached. Runtime: 1 of 1 step passed. Overall: COMMENT."),
-        ("APPROVE", _summary(attacks={"held": 2, "not_runnable": 1},
-                             steps={"pass": 2}), "APPROVE",
-         "Review: APPROVE. Runtime: 2 of 2 steps passed; none of 3 attacks "
-         "reproduced a defect of this PR. Overall: APPROVE."),
     ])
     def test_shows_what_ran_and_each_part_of_the_verdict(
         self, review, summary, overall, expected
@@ -323,15 +319,16 @@ class TestVerdictLine:
 
     def test_claims_that_did_not_recur_are_said_so(self):
         summary = _summary(
-            steps={"pass": 2, "fail": 1}, attacks={"reproduced": 1, "held": 1}
+            steps={"pass": 2, "fail": 1},
+            attacks={"reproduced": 1, "held": 1, "not_runnable": 1},
         )
         line = result.verdict_line(
             "completed", None, None, summary, "COMMENT", attacks_ran=True
         )
-        assert (
-            "Runtime: 2 of 3 steps passed, 1 failed once and did not recur; "
-            "none of 2 attacks reproduced a defect of this PR, 1 did not "
-            "recur." in line
+        assert line == (
+            "Review: none attached. Runtime: 2 of 3 steps passed, 1 failed once "
+            "and did not recur; none of 3 attacks reproduced a defect of this PR, "
+            "1 did not recur. Overall: COMMENT."
         )
 
     def test_claims_nobody_could_repeat_are_said_so(self):

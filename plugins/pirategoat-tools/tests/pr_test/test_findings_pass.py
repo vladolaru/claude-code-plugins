@@ -7,22 +7,19 @@ the ledger itself and holds Stage Attacks to the pass: it ran, and it accounted
 for every finding it owed.
 """
 
+import json
+
 import pytest
 
 from pr_test import result
 from helpers.pr_test_drafts import (
-    attack, cut, finding, review_run, run_draft, stage_attacks, stage_testing,
-    write_default_reconciliation, write_drafts,
+    attack, cut, finding, reconciliation, review_run, run_draft, stage_attacks,
+    stage_testing, status, write_drafts,
 )
 
 
 def _save(run_dir, **drafts):
     write_drafts(run_dir, **drafts)
-    if "stage_attacks" in drafts or "stage_testing" in drafts:
-        try:
-            write_default_reconciliation(run_dir)
-        except AssertionError:
-            pass  # the drafts are invalid, which is what the test is about
     return result.save(run_dir)
 
 
@@ -33,6 +30,10 @@ def _run(tmp_path, findings, **overrides):
 
 
 FINDINGS = [finding("f1", "high"), finding("f2", "medium"), finding("f3", "low")]
+
+
+def _unexercised_findings(*ids):
+    return reconciliation(findings=[status(item_id) for item_id in ids])
 
 
 class TestThePassIsOwedByTheLedger:
@@ -51,14 +52,17 @@ class TestThePassIsOwedByTheLedger:
         saved, problems = _save(
             run_dir, run=_run(tmp_path, [finding("f1", "low")]),
             stage_testing=stage_testing("pass"),
+            reconciliation=_unexercised_findings("f1"),
         )
         assert problems == [] and saved["attacks"] is None
 
     def test_an_attempt_per_finding_satisfies_it(self, run_dir, tmp_path):
         saved, problems = _save(
             run_dir, run=_run(tmp_path, FINDINGS), stage_testing=stage_testing("pass"),
-            stage_attacks=stage_attacks(attack("A1", "held", source="f1"),
-                            attack("A2", "held", source="f2")),
+            stage_attacks=stage_attacks(
+                attack("A1", "held", source="f1"), attack("A2", "held", source="f2")
+            ),
+            reconciliation=_unexercised_findings("f1", "f2", "f3"),
         )
         assert problems == [], problems
         assert [a["source"] for a in saved["attacks"]] == ["f1", "f2"]
@@ -195,16 +199,25 @@ class TestTheBattleTestStaysAWord:
     def test_an_attack_from_the_diff_needs_the_battle_test_to_be_asked(
         self, run_dir, tmp_path, battle
     ):
+        judgements = {}
+        if battle:
+            judgements["reconciliation"] = _unexercised_findings("f1", "f2", "f3")
         saved, problems = _save(
             run_dir, run=_run(tmp_path, FINDINGS, battle=battle),
             stage_testing=stage_testing("pass"),
-            stage_attacks=stage_attacks(attack("A1", "held", source="f1"),
-                            attack("A2", "held", source="f2"),
-                            attack("A3", "held", source="diff")),
+            stage_attacks=stage_attacks(
+                attack("A1", "held", source="f1"),
+                attack("A2", "held", source="f2"),
+                attack("A3", "held", source="diff"),
+            ),
+            **judgements,
         )
         if battle:
             assert problems == [], problems
-            assert len(saved["attacks"]) == 3
+            published = json.loads((run_dir / "runtime-result.json").read_text())
+            assert [(a["id"], a["source"]) for a in published["attacks"]] == [
+                ("A1", "f1"), ("A2", "f2"), ("A3", "diff")
+            ]
         else:
             assert saved is None
             assert any(
@@ -222,6 +235,7 @@ class TestTheBattleTestStaysAWord:
             run_dir, run=run, stage_testing=stage_testing("pass"),
             stage_attacks=stage_attacks(attack("A1", "held", source="f1"),
                             attack("A2", "held", source="f2")),
+            reconciliation=_unexercised_findings("f1", "f2", "f3"),
         )
         assert problems == [], problems
         assert (
