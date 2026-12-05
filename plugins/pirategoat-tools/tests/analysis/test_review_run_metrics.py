@@ -127,7 +127,8 @@ class TestSanitizeTermination:
     @pytest.mark.parametrize(
         "value",
         [
-            pytest.param(None, id="non-object"),
+            pytest.param(None, id="absent"),
+            pytest.param("x", id="malformed-text"),
             pytest.param({"stop_reasons": [], "api_errors": []}, id="invalid-reasons"),
             pytest.param({"stop_reasons": {}, "api_errors": {}}, id="invalid-errors"),
         ],
