@@ -13,15 +13,13 @@ from pathlib import Path
 import pytest
 
 # ---------------------------------------------------------------------------
-# Path setup
+# Reconciliation context executable path
 # ---------------------------------------------------------------------------
 
 TESTS_DIR = Path(__file__).resolve().parent.parent  # review/ -> tests/
 PLUGIN_ROOT = TESTS_DIR.parent
 SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
 SCRIPT_PATH = SCRIPTS_DIR / "review" / "reconciliation_context.py"
-sys.path.insert(0, str(SCRIPTS_DIR))
-sys.path.insert(0, str(TESTS_DIR))
 
 from review.verdict_rules import derive_review_state  # noqa: E402
 from review.reviewer_lifecycle import review_paths  # noqa: E402

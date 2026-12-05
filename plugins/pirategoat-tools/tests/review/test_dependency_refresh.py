@@ -14,8 +14,6 @@ PLUGIN_ROOT = TESTS_DIR.parent
 SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
 SCRIPT = SCRIPTS_DIR / "review" / "dependency_refresh.py"
 
-sys.path.insert(0, str(SCRIPTS_DIR))
-
 from review import dependency_refresh, run_paths
 
 

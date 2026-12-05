@@ -1,14 +1,6 @@
 """Tests for the reviewer assignment and its reviewed-file derivation."""
 
-import sys
-from pathlib import Path
-
 import pytest
-
-TESTS_DIR = Path(__file__).resolve().parent.parent.parent
-PLUGIN_ROOT = TESTS_DIR.parent
-SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
-sys.path.insert(0, str(SCRIPTS_DIR))
 
 from review.agent.review_assignment import (
     ReviewAssignmentError,
@@ -16,7 +8,6 @@ from review.agent.review_assignment import (
 )
 from review.reviewer_lifecycle import review_paths
 
-sys.path.insert(0, str(TESTS_DIR))
 from helpers.review_fixtures import apply_schema, rejected_schema_values
 
 

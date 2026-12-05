@@ -11,6 +11,7 @@ a merge-base exists and the range contains "..".
 """
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -24,7 +25,7 @@ from unittest.mock import patch
 import pytest
 
 # ---------------------------------------------------------------------------
-# Path setup — import review/agent/scope.py as a module
+# Scope executable path
 # ---------------------------------------------------------------------------
 TESTS_DIR = Path(__file__).resolve().parent.parent.parent  # agent/ -> review/ -> tests/
 PLUGIN_ROOT = TESTS_DIR.parent
@@ -32,10 +33,6 @@ SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
 REVIEW_SCOPE_SCRIPT = SCRIPTS_DIR / "review" / "agent" / "scope.py"
 
 # Import review_scope module functions directly for unit testing
-sys.path.insert(0, str(SCRIPTS_DIR))
-import importlib
-import importlib.util
-
 _scope_spec = importlib.util.spec_from_file_location("review_scope", str(REVIEW_SCOPE_SCRIPT))
 review_scope = importlib.util.module_from_spec(_scope_spec)
 _scope_spec.loader.exec_module(review_scope)

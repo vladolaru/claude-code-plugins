@@ -2,18 +2,11 @@
 
 import contextlib
 import json
-import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-
-
-TESTS_DIR = Path(__file__).resolve().parent.parent
-PLUGIN_ROOT = TESTS_DIR.parent
-SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
-sys.path.insert(0, str(SCRIPTS_DIR))
 
 import review.agent.output as output_mod
 import review.reviewer_lifecycle as lifecycle_mod
@@ -29,7 +22,6 @@ from review.reviewer_lifecycle import (
 from review.run_paths import artifact_path
 from review.telemetry import ReviewTelemetry
 
-sys.path.insert(0, str(TESTS_DIR))
 from helpers.review_fixtures import write_canonical_assignment
 
 

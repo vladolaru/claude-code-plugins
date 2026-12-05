@@ -1,13 +1,11 @@
 """The reconciliator's builder: content plus reconciliation, no reviewer."""
 import re
-import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(PLUGIN_ROOT / "scripts"))
 RECONCILIATOR_MD = PLUGIN_ROOT / "agents" / "review-reconciliator.md"
 
 from review.findings_ledger import (  # noqa: E402

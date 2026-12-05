@@ -1,5 +1,6 @@
 """Tests for review/agent/bootstrap.py — unit tests (direct function imports)."""
 
+import importlib.util
 import json
 import os
 import sys
@@ -9,14 +10,12 @@ from types import SimpleNamespace
 import pytest
 
 # ---------------------------------------------------------------------------
-# Path setup: allow importing from scripts/
+# Bootstrap executable path
 # ---------------------------------------------------------------------------
 TESTS_DIR = Path(__file__).resolve().parent.parent.parent  # agent/ -> review/ -> tests/
 PLUGIN_ROOT = TESTS_DIR.parent
 SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
 BOOTSTRAP_SCRIPT = SCRIPTS_DIR / "review" / "agent" / "bootstrap.py"
-
-sys.path.insert(0, str(SCRIPTS_DIR))
 
 from review.agent.output import ReviewOutputBuilder
 from review import run_paths
@@ -27,8 +26,6 @@ from review.reviewer_lifecycle import (
 )
 
 # Import functions under test via importlib (file-based loading)
-import importlib
-
 _spec = importlib.util.spec_from_file_location("bootstrap_reviewer", str(BOOTSTRAP_SCRIPT))
 _mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_mod)

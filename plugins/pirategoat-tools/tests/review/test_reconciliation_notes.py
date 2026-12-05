@@ -11,7 +11,6 @@ TESTS_DIR = Path(__file__).resolve().parent.parent
 PLUGIN_ROOT = TESTS_DIR.parent
 SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
 SCRIPT = SCRIPTS_DIR / "review" / "reconciliation_notes.py"
-sys.path.insert(0, str(SCRIPTS_DIR))
 
 from review import run_paths
 from review.reconciliation_context import RECONCILIATION_CONTEXT_SCHEMA

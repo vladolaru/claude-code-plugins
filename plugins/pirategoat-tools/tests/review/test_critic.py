@@ -12,7 +12,6 @@ TESTS_DIR = Path(__file__).resolve().parent.parent  # review/ -> tests/
 PLUGIN_ROOT = TESTS_DIR.parent
 SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
 SCRIPT = SCRIPTS_DIR / "review" / "critic.py"
-sys.path.insert(0, str(SCRIPTS_DIR))
 
 from review import critic as critic_module
 from review import critic_adjustments as critic_adjustments_module

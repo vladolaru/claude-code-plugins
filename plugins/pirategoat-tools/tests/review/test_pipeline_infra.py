@@ -3,13 +3,9 @@
 import json
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
-TESTS_DIR = Path(__file__).resolve().parent.parent  # review/ -> tests/
-
-sys.path.insert(0, str(TESTS_DIR))
 from helpers.pipeline_process import init_repo, run_pipeline
 from review import run_paths
 

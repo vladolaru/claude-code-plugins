@@ -12,7 +12,6 @@ import pytest
 TESTS_DIR = Path(__file__).resolve().parent.parent  # review/ -> tests/
 PLUGIN_ROOT = TESTS_DIR.parent
 SCRIPT_PATH = PLUGIN_ROOT / "scripts" / "review" / "agents_status.py"
-sys.path.insert(0, str(TESTS_DIR))
 
 from review import dispatch_status
 from review import run_paths

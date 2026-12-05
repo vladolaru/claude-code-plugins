@@ -16,7 +16,6 @@ TESTS_DIR = Path(__file__).resolve().parent.parent  # review/ -> tests/
 PLUGIN_ROOT = TESTS_DIR.parent
 _SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
 
-sys.path.insert(0, str(_SCRIPTS_DIR))
 from review import (
     agents_status,
     critic_adjustments,
@@ -29,7 +28,6 @@ from review.critic_adjustments import QUICK_MODE_SKIP_VERDICTS, write_findings
 from review.telemetry import ReviewTelemetry
 from review.verdict_rules import LEDGER_VERDICTS, summary_for, verdict_for_counts
 
-sys.path.insert(0, str(TESTS_DIR))
 from helpers.pipeline_process import (
     add_commit as _add_commit,
     add_origin,

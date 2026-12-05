@@ -9,12 +9,10 @@ from pathlib import Path
 
 import pytest
 
+from helpers.context_fixtures import COMPLETE_CONTEXT
+
 TESTS_DIR = Path(__file__).resolve().parent.parent  # review/ -> tests/
 PLUGIN_ROOT = TESTS_DIR.parent
-
-# Import shared fixtures — tests run from various CWDs, so use path-based import
-sys.path.insert(0, str(TESTS_DIR))
-from helpers.context_fixtures import COMPLETE_CONTEXT
 
 SCRIPT_PATH = PLUGIN_ROOT / "scripts" / "review" / "context.py"
 
@@ -316,17 +314,6 @@ class TestCLI:
 
 # ---------- Host-context integration ----------
 
-def _insert_scripts_onto_path():
-    """Ensure scripts/ is on sys.path so review.context imports cleanly in unit tests.
-
-    The root conftest already does this for pytest collection, but subprocess
-    tests rely on an explicit PYTHONPATH env; unit tests here re-assert it defensively.
-    """
-    scripts_dir = Path(__file__).parent.parent.parent / "scripts"
-    if str(scripts_dir) not in sys.path:
-        sys.path.insert(0, str(scripts_dir))
-
-
 def test_host_context_filled_when_missing(tmp_path, monkeypatch):
     """review/context.py should populate host_context when absent."""
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
@@ -342,7 +329,6 @@ def test_host_context_filled_when_missing(tmp_path, monkeypatch):
         "git": {"merge_base": "abc", "head_ref": "HEAD", "git_range": "abc..HEAD"},
     }))
 
-    _insert_scripts_onto_path()
     from review.context import load_and_fill
 
     ctx = load_and_fill(
@@ -383,7 +369,6 @@ def test_host_context_recomputed_when_present(tmp_path, monkeypatch):
     }
     (outdir / "review-context.json").write_text(json.dumps(existing))
 
-    _insert_scripts_onto_path()
     from review.context import load_and_fill
 
     ctx = load_and_fill(
@@ -425,7 +410,6 @@ def test_host_context_uses_git_root_when_repo_path_omitted_from_subdir(tmp_path,
         "git": {"merge_base": "abc", "head_ref": "HEAD", "git_range": "abc..HEAD"},
     }))
 
-    _insert_scripts_onto_path()
     from review.context import load_and_fill
 
     monkeypatch.chdir(subdir)
@@ -480,7 +464,6 @@ def test_fill_host_context_does_not_mutate_sys_path(tmp_path, monkeypatch):
         "git": {"merge_base": "abc", "head_ref": "HEAD", "git_range": "abc..HEAD"},
     }))
 
-    _insert_scripts_onto_path()
     from review.context import load_and_fill
 
     before = list(sys.path)
@@ -521,7 +504,6 @@ def test_fill_review_config_populates_context(tmp_path, monkeypatch):
         },
     }))
 
-    _insert_scripts_onto_path()
     from review.context import load_and_fill
 
     ctx = load_and_fill(

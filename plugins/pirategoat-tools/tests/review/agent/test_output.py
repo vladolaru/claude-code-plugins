@@ -12,20 +12,14 @@ import json
 import hashlib
 import os
 import re
-import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
-# ---------------------------------------------------------------------------
-# Import ReviewOutputBuilder from scripts/
-# ---------------------------------------------------------------------------
 TESTS_DIR = Path(__file__).resolve().parent.parent.parent  # agent/ -> review/ -> tests/
 PLUGIN_ROOT = TESTS_DIR.parent
-SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
-sys.path.insert(0, str(SCRIPTS_DIR))
 
 from review import review_document
 from review.agent import output as review_output
@@ -45,7 +39,6 @@ from review.review_document import (
 from review import critic_adjustments, run_paths
 from review.reviewer_lifecycle import ReviewPaths, review_paths, started_marker_path
 
-sys.path.insert(0, str(TESTS_DIR))
 from helpers import ts_schema
 from helpers.review_fixtures import (
     apply_schema,

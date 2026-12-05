@@ -1,13 +1,9 @@
 """Evidence facts survive projection; ledger prose and source paths do not."""
 
 import json
-import sys
 from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 from helpers.review_fixtures import canonical_findings_ledger, canonical_review_document
 from review import critic_adjustments

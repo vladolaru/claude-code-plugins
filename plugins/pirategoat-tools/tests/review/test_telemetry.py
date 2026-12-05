@@ -5,7 +5,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -18,7 +17,6 @@ PLUGIN_ROOT = TESTS_DIR.parent
 # Import the module under test
 SCRIPT_PATH = PLUGIN_ROOT / "scripts" / "review" / "telemetry.py"
 
-sys.path.insert(0, str(TESTS_DIR))
 from helpers.context_fixtures import COMPLETE_CONTEXT
 from helpers.pipeline_process import init_bare_repo
 from helpers.review_fixtures import (

@@ -8,7 +8,6 @@ ledger those two write, so a threshold that drifts here reaches GitHub.
 """
 
 import ast
-import sys
 from pathlib import Path
 
 import pytest
@@ -16,7 +15,6 @@ import pytest
 TESTS_DIR = Path(__file__).resolve().parent.parent
 PLUGIN_ROOT = TESTS_DIR.parent
 SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
-sys.path.insert(0, str(SCRIPTS_DIR))
 
 from review import verdict_rules
 from review.verdict_rules import (

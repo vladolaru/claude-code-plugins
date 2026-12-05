@@ -20,14 +20,12 @@ import pytest
 TESTS_DIR = Path(__file__).resolve().parent.parent
 PLUGIN_ROOT = TESTS_DIR.parent
 SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
-sys.path.insert(0, str(SCRIPTS_DIR))
 
 from review import critic_adjustments
 from review.agent.output import ReviewOutputBuilder, finalize_review
 from review.review_markdown import materialize_markdown, render_markdown, render_review_body
 from review.reviewer_lifecycle import review_paths, reviewer_markdown_path
 
-sys.path.insert(0, str(TESTS_DIR))
 from helpers.review_fixtures import (
     apply_schema,
     canonical_findings_ledger,

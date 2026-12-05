@@ -16,14 +16,9 @@ runs only run 2's two WooCommerce agents cross that cap.
 
 import json
 import re
-import sys
 from collections import Counter
-from pathlib import Path
 
 import pytest
-
-TESTS_DIR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(TESTS_DIR))
 
 from helpers.review_run_fixture import FIXTURE_NAMES
 from helpers.triage_run_fixture import (

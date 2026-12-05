@@ -1,7 +1,6 @@
 """Tests for review/agent/bootstrap.py — integration tests (subprocess runs against all agents)."""
 
 from concurrent.futures import ThreadPoolExecutor
-import importlib
 import importlib.util
 import json
 import re
@@ -16,8 +15,6 @@ TESTS_DIR = Path(__file__).resolve().parent.parent.parent  # agent/ -> review/ -
 PLUGIN_ROOT = TESTS_DIR.parent
 SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
 BOOTSTRAP_SCRIPT = SCRIPTS_DIR / "review" / "agent" / "bootstrap.py"
-
-sys.path.insert(0, str(SCRIPTS_DIR))
 
 from review.agent.output import ReviewOutputBuilder
 from helpers.review_fixtures import write_artifact
