@@ -88,7 +88,7 @@ Add an entry to `scenarios/evasion.json` with:
 
 Edit `scenarios/benchmark.json`. Each scenario has `weight`, `tool_name`, `tool_input`, and `label`.
 
-The standalone report uses the weights. The pytest regression check samples every scenario and checks both the overall median and the median for each tool. It repeats scenarios for tools with fewer than three samples.
+The standalone report uses the weights. The pytest regression check samples every scenario and checks both the overall median and the median for each tool. It repeats scenarios for tools with fewer than three samples. It also checks the first 50 entries of the weighted schedule using the measured median for each scenario label.
 
 ### Validating structural sync
 

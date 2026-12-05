@@ -24,6 +24,7 @@ import statistics
 import sys
 import time
 from collections import Counter
+from itertools import cycle, islice
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -39,6 +40,9 @@ WALL_CLOCK_MEDIAN_THRESHOLD_MS = 80.0
 # In-process threshold: median in-process time (rules + config, excludes Python
 # startup). Much tighter since it measures only our code.
 IN_PROCESS_MEDIAN_THRESHOLD_MS = 10.0
+
+# Keep the regression thresholds on the same initial weighted window as before.
+WEIGHTED_REGRESSION_ITERATIONS = 50
 
 _PROFILE_RE = re.compile(r"^\[yoloing-safe:profile\] (\S+) (\d+(?:\.\d+)?)ms$")
 
@@ -139,11 +143,6 @@ def compute_stats(results):
         tool = r["tool_name"]
         by_tool.setdefault(tool, []).append(r)
 
-    # Per-label breakdown (top 5 by count)
-    by_label = {}
-    for r in results:
-        by_label.setdefault(r["label"], []).append(r)
-
     stats = {
         "iterations": len(results),
         "wall_ms": {
@@ -232,6 +231,34 @@ def print_report(stats):
 # Pytest integration
 # ---------------------------------------------------------------------------
 
+def weighted_window_medians(results):
+    """Apply the original pytest weights to the measured median of each label."""
+    by_label = {}
+    for result in results:
+        by_label.setdefault(result["label"], []).append(result)
+    window = list(islice(cycle(load_benchmark_scenarios()), WEIGHTED_REGRESSION_ITERATIONS))
+
+    medians = {}
+    for metric in ("wall_ms", "in_process_ms"):
+        label_medians = {
+            label: statistics.median(result[metric] for result in observations)
+            for label, observations in by_label.items()
+        }
+        medians[metric] = statistics.median(label_medians[scenario["label"]] for scenario in window)
+    return medians
+
+
+def assert_medians_within_limits(workload, wall_ms, in_process_ms):
+    assert wall_ms <= WALL_CLOCK_MEDIAN_THRESHOLD_MS, (
+        f"{workload}: wall-clock median {wall_ms:.1f}ms exceeds "
+        f"{WALL_CLOCK_MEDIAN_THRESHOLD_MS}ms"
+    )
+    assert in_process_ms <= IN_PROCESS_MEDIAN_THRESHOLD_MS, (
+        f"{workload}: in-process median {in_process_ms:.3f}ms exceeds "
+        f"{IN_PROCESS_MEDIAN_THRESHOLD_MS}ms"
+    )
+
+
 def test_performance_regression():
     """Assert hook performance stays within acceptable bounds.
 
@@ -244,26 +271,13 @@ def test_performance_regression():
     results, _ = run_benchmark(iterations=None, weighted=False)
     stats = compute_stats(results)
 
-    wall_median = stats["wall_ms"]["median"]
-    inproc_median = stats["in_process_ms"]["median"]
-
-    assert wall_median <= WALL_CLOCK_MEDIAN_THRESHOLD_MS, (
-        f"Wall-clock median {wall_median:.1f}ms exceeds threshold "
-        f"{WALL_CLOCK_MEDIAN_THRESHOLD_MS}ms — check for regressions"
-    )
-    assert inproc_median <= IN_PROCESS_MEDIAN_THRESHOLD_MS, (
-        f"In-process median {inproc_median:.3f}ms exceeds threshold "
-        f"{IN_PROCESS_MEDIAN_THRESHOLD_MS}ms — check for regressions"
-    )
+    assert_medians_within_limits("Overall", stats["wall_ms"]["median"], stats["in_process_ms"]["median"])
     for tool, tool_stats in stats["by_tool"].items():
-        assert tool_stats["wall_median_ms"] <= WALL_CLOCK_MEDIAN_THRESHOLD_MS, (
-            f"{tool} wall-clock median {tool_stats['wall_median_ms']:.1f}ms "
-            f"exceeds {WALL_CLOCK_MEDIAN_THRESHOLD_MS}ms"
+        assert_medians_within_limits(
+            tool, tool_stats["wall_median_ms"], tool_stats["in_process_median_ms"]
         )
-        assert tool_stats["in_process_median_ms"] <= IN_PROCESS_MEDIAN_THRESHOLD_MS, (
-            f"{tool} in-process median {tool_stats['in_process_median_ms']:.3f}ms "
-            f"exceeds {IN_PROCESS_MEDIAN_THRESHOLD_MS}ms"
-        )
+    weighted = weighted_window_medians(results)
+    assert_medians_within_limits("Weighted window", weighted["wall_ms"], weighted["in_process_ms"])
 
 
 # ---------------------------------------------------------------------------

@@ -95,7 +95,10 @@ class TestLoadConfig:
         config = hook.load_config()
         assert config["credential_patterns"] == hook.DEFAULTS["credential_patterns"]
         assert config["disable_rules"] == []
-        assert set(hook.DEFAULTS["zero_access_paths"]) <= set(config["zero_access_paths"])
+        zero_access_paths = set(config["zero_access_paths"])
+        assert set(hook.DEFAULTS["zero_access_paths"]) <= zero_access_paths
+        home = os.path.expanduser("~")
+        assert {f"{home}/.ssh/", f"{home}/.gnupg/", f"{home}/.aws/"} <= zero_access_paths
 
     def test_user_override_replaces_present_keys(self, hook, tmp_path, monkeypatch):
         """Load the override, keep unrelated defaults and ignore unknown keys."""
@@ -104,15 +107,17 @@ class TestLoadConfig:
         config_file.write_text(json.dumps({"zero_access_paths": [f"~{path}"], "unknown_key": "value"}))
         monkeypatch.setenv("YOLOING_SAFE_CONFIG_PATH", str(config_file))
 
-        assert hook.load_config() == {
-            **hook.DEFAULTS,
-            "zero_access_paths": [
-                f"~{path}",
-                f"{os.path.expanduser('~')}{path}",
-                f"$HOME{path}",
-                f"${{HOME}}{path}",
-            ],
-        }
+        config = hook.load_config()
+        zero_access_paths = config.pop("zero_access_paths")
+        assert sorted(zero_access_paths) == sorted([
+            f"~{path}",
+            f"{os.path.expanduser('~')}{path}",
+            f"$HOME{path}",
+            f"${{HOME}}{path}",
+        ])
+        expected = dict(hook.DEFAULTS)
+        expected.pop("zero_access_paths")
+        assert config == expected
 
 
 class TestAllowlist:
