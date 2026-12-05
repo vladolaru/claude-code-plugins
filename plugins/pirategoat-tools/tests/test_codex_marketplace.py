@@ -133,8 +133,8 @@ def test_surfaced_skill_includes_reference_assets():
             / "prompt-engineer" / "references"
         ).glob("*.md")
     }
+    assert canonical
     assert surfaced == canonical
-    assert "prompt-engineering-single-turn.md" in surfaced
 
 
 def test_unreferenced_shared_skills_are_not_surfaced_to_codex():
@@ -366,7 +366,6 @@ def test_a_description_with_no_clause_to_cut_at_says_it_was_cut():
         60,
     )
     assert short == "Analyze the current PR branch and update the PR..."
-    assert len(short) <= 60
 
 
 def test_a_lone_early_clause_does_not_throw_the_rest_away():

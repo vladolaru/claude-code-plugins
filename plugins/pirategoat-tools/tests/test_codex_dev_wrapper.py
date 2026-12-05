@@ -11,6 +11,7 @@ stand-in `codex` on PATH that records how it was called.
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -28,7 +29,7 @@ PROFILE = "pirategoat-tools-dev"
 USER_CONFIG = 'model = "the-users-own"\n'
 
 
-def _harness(root):
+def _harness(root, wrapper=WRAPPER):
     """A Codex home under `root`, and a function that runs the wrapper
     against it with a stand-in `codex` that writes its argv to a file."""
     codex_home = root / "codex-home"
@@ -47,7 +48,7 @@ def _harness(root):
 
     def run(*args):
         result = subprocess.run(
-            [str(WRAPPER), *args],
+            [str(wrapper), *args],
             cwd=root,
             env={
                 **os.environ,
@@ -80,11 +81,27 @@ def run_wrapper(harness):
 
 
 @pytest.fixture(scope="module")
-def first_run(tmp_path_factory):
+def dev_checkout(tmp_path_factory):
+    """Mirror the wrapper and generator inputs without writing into the worktree."""
+    checkout = tmp_path_factory.mktemp("dev-checkout")
+    for relative in ("plugins", "scripts", ".claude-plugin", ".agents/plugins"):
+        shutil.copytree(
+            REPO_ROOT / relative, checkout / relative,
+            ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", ".DS_Store"),
+        )
+    cache = checkout / "plugins" / "pirategoat-tools" / "scripts" / "__pycache__"
+    cache.mkdir()
+    (cache / "dev-wrapper-probe.pyc").write_bytes(b"cache entry")
+    return checkout
+
+
+@pytest.fixture(scope="module")
+def first_run(tmp_path_factory, dev_checkout):
     """(Codex home, result, argv) of one run into an untouched Codex home,
     shared by the tests that only read what it left: each run copies the
     whole plugin."""
-    codex_home, run = _harness(tmp_path_factory.mktemp("first-run"))
+    wrapper = dev_checkout / "scripts" / WRAPPER.name
+    codex_home, run = _harness(tmp_path_factory.mktemp("first-run"), wrapper)
     return (codex_home, *run("exec", "review this branch"))
 
 
@@ -123,17 +140,16 @@ def test_the_users_config_is_never_written(first_run):
     assert (codex_home / "config.toml").read_text() == USER_CONFIG
 
 
-def test_the_copy_is_the_working_tree_under_the_manifests_version(first_run):
+def test_the_copy_is_the_working_tree_under_the_manifests_version(first_run, dev_checkout):
     codex_home = first_run[0]
     copy = _copy(codex_home) / VERSION
+    source = dev_checkout / "plugins" / "pirategoat-tools"
     assert (copy / ".codex-plugin" / "plugin.json").is_file()
     assert (copy / "codex-skills" / "pr-review" / "SKILL.md").read_text() == (
-        REPO_ROOT / "plugins" / "pirategoat-tools" / "codex-skills" / "pr-review" / "SKILL.md"
+        source / "codex-skills" / "pr-review" / "SKILL.md"
     ).read_text()
     assert not list(copy.rglob("__pycache__"))
-    assert f"source: {REPO_ROOT / 'plugins' / 'pirategoat-tools'}" in (
-        copy / ".dev-source"
-    ).read_text()
+    assert f"source: {source}" in (copy / ".dev-source").read_text()
 
 
 def test_a_copy_left_by_another_version_or_run_is_replaced(run_wrapper, codex_home):

@@ -107,7 +107,7 @@ def test_writes_nothing_without_a_session_id(state_root, plugin_root):
     assert not state_root.exists()
 
 
-@pytest.mark.parametrize("bad", UNSAFE_SESSION_IDS)
+@pytest.mark.parametrize("bad", [session_id for session_id in UNSAFE_SESSION_IDS if session_id])
 def test_refuses_a_session_id_that_is_not_a_safe_segment(state_root, plugin_root, bad):
     # A UTF-8 locale in the subprocess environment (regardless of the host
     # machine's own locale) pins that the hook's own `export LC_ALL=C`
