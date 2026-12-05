@@ -2559,6 +2559,19 @@ def _settlement_lines(state):
     return lines
 
 
+def _caller_output_instructions(config):
+    """The caller's report voice as briefing lines, or [] when none is set.
+
+    pirategoat-bot seeds `output_instructions` into the run configuration;
+    the report is then posted verbatim as the PR comment, so every report
+    the step authors carries these lines in place of a default voice.
+    """
+    output_instructions = (config or {}).get("output_instructions")
+    if not output_instructions:
+        return []
+    return ["**Output instructions (caller override):**", output_instructions]
+
+
 def _report_authoring_actions(mode, state, context, config, output_dir):
     """The step-11 block that authors or regenerates the bound report.
 
@@ -2573,18 +2586,35 @@ def _report_authoring_actions(mode, state, context, config, output_dir):
     stale prose and requiring regeneration before publication.
     """
     od = output_dir or "<OUTPUT_DIR>"
+    override = _caller_output_instructions(config)
     if state.get("verdict") == PUBLISHED_NOT_APPLICABLE:
         nothing = state.get(NOTHING_REVIEWABLE_STATE_KEY) or {}
+        reason = nothing.get("skip_reason", "no changed file is reviewable.")
+        caution = (
+            "Do not describe the change as safe or correct; no reviewer "
+            "read it. If a human should look at the filtered files (a "
+            "dependency bump can carry a security fix or a supply-chain "
+            "risk), say so in one sentence."
+        )
+        if override:
+            # The caller's voice rules govern the posted note, including
+            # whether a verdict label appears at all, so this says what to
+            # convey and leaves the form to them.
+            return [
+                f"Write `{_artifact_display(od, 'review_report')}` as a short "
+                "note, not a review. Convey that nothing was reviewed and why "
+                f"(the pipeline's reason is: {reason}), and that this is "
+                f"neither an approval nor a request for changes. {caution} "
+                "Follow the caller's output instructions below for the form.",
+                "",
+                *override,
+            ]
         return [
             f"Write `{_artifact_display(od, 'review_report')}` as a short "
             "note, not a review. Say that nothing was reviewed and why; "
-            "the pipeline's reason is: "
-            f"{nothing.get('skip_reason', 'no changed file is reviewable.')} "
+            f"the pipeline's reason is: {reason} "
             f"State that the verdict is {PUBLISHED_NOT_APPLICABLE}, neither "
-            "an approval nor a request for changes. Do not describe the "
-            "change as safe or correct; no reviewer read it. If a human "
-            "should look at the filtered files (a dependency bump can carry "
-            "a security fix or a supply-chain risk), say so in one sentence.",
+            f"an approval nor a request for changes. {caution}",
         ]
     degradation = state.get("degradation", {})
     handoff_status = state.get("report_handoff_status")
@@ -2690,10 +2720,8 @@ def _report_authoring_actions(mode, state, context, config, output_dir):
     # The report's voice: the caller's override verbatim when one exists
     # (bot mode seeds it into the run configuration), otherwise the
     # mode-appropriate default with the PR author's name folded in.
-    output_instructions = config.get("output_instructions")
-    if output_instructions:
-        actions.append("**Output instructions (caller override):**")
-        actions.append(output_instructions)
+    if override:
+        actions.extend(override)
     elif mode == "pr":
         pr = context.get("pr", {})
         author_name = pr.get("author_name", "")

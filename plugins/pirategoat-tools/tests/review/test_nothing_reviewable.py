@@ -170,6 +170,35 @@ class TestBriefings:
         assert "Critic verdict unavailable" not in text
 
 
+    def test_a_caller_override_decides_the_form_of_the_note(
+        self, pipeline_mod, tmp_path
+    ):
+        """Bot mode posts the report verbatim under the caller's voice rules,
+        which say to omit the verdict label; the abstention note must carry
+        those rules and not contradict them."""
+        override = (
+            "Greet the author by first name.\n"
+            "WHAT TO OMIT:\n- The verdict label (APPROVE / REQUEST_CHANGES)"
+        )
+        state = {
+            "verdict": "NOT_APPLICABLE",
+            "nothing_reviewable": {"skip_reason": REASON},
+            "publication_pending": True,
+            "ledger_status": "ok",
+            "critic_verdict": "unavailable",
+        }
+        guidance = pipeline_mod._step_11_present_results(
+            "pr", state, {},
+            {"interactive": False, "output_instructions": override},
+            str(tmp_path),
+        )
+        text = "\n".join(guidance["actions"])
+        assert override in text
+        assert REASON in text
+        assert "State that the verdict" not in text
+        assert "Include a verdict" not in text
+
+
 class TestStepElevenGuidanceReadsCleanForAnAbstention:
     """Both passes of an interactive NOT_APPLICABLE run, as the orchestrator sees them."""
 
