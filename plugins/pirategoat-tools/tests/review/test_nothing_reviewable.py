@@ -195,18 +195,26 @@ class TestBriefings:
         assert REASON in text
 
     def test_step_11_asks_for_a_nothing_reviewed_report(self, pipeline_mod, tmp_path):
+        """The note differs from a review's report; the stale-report warning
+        and the host-context banner apply to both."""
         state = {
             "verdict": "NOT_APPLICABLE",
             "nothing_reviewable": {"skip_reason": REASON},
             "publication_pending": True,
             "ledger_status": "ok",
             "critic_verdict": "unavailable",
+            "report_handoff_status": "unbound_report",
         }
+        context = {"host_context": {"banner": {
+            "degraded": True, "message": "WooCommerce source unresolved.",
+        }}}
         guidance = pipeline_mod._step_11_present_results(
-            "pr", state, {}, {"interactive": True}, str(tmp_path)
+            "pr", state, context, {"interactive": True}, str(tmp_path)
         )
         text = "\n".join(guidance["actions"])
         assert "NOT_APPLICABLE" in text and REASON in text
+        assert "predates a prepared source binding" in text
+        assert "WooCommerce source unresolved." in text
         assert "APPROVE, REQUEST_CHANGES, or COMMENT" not in text
         assert "Critic verdict unavailable" not in text
 

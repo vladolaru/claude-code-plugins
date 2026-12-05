@@ -2587,35 +2587,7 @@ def _report_authoring_actions(mode, state, context, config, output_dir):
     """
     od = output_dir or "<OUTPUT_DIR>"
     override = _caller_output_instructions(config)
-    if state.get("verdict") == PUBLISHED_NOT_APPLICABLE:
-        nothing = state.get(NOTHING_REVIEWABLE_STATE_KEY) or {}
-        reason = nothing.get("skip_reason", "no changed file is reviewable.")
-        caution = (
-            "Do not describe the change as safe or correct; no reviewer "
-            "read it. If a human should look at the filtered files (a "
-            "dependency bump can carry a security fix or a supply-chain "
-            "risk), say so in one sentence."
-        )
-        if override:
-            # The caller's voice rules govern the posted note, including
-            # whether a verdict label appears at all, so this says what to
-            # convey and leaves the form to them.
-            return [
-                f"Write `{_artifact_display(od, 'review_report')}` as a short "
-                "note, not a review. Convey that nothing was reviewed and why "
-                f"(the pipeline's reason is: {reason}), and that this is "
-                f"neither an approval nor a request for changes. {caution} "
-                "Follow the caller's output instructions below for the form.",
-                "",
-                *override,
-            ]
-        return [
-            f"Write `{_artifact_display(od, 'review_report')}` as a short "
-            "note, not a review. Say that nothing was reviewed and why; "
-            f"the pipeline's reason is: {reason} "
-            f"State that the verdict is {PUBLISHED_NOT_APPLICABLE}, neither "
-            f"an approval nor a request for changes. {caution}",
-        ]
+    abstained = state.get("verdict") == PUBLISHED_NOT_APPLICABLE
     degradation = state.get("degradation", {})
     handoff_status = state.get("report_handoff_status")
     regenerate = handoff_status in {
@@ -2635,7 +2607,9 @@ def _report_authoring_actions(mode, state, context, config, output_dir):
         and record_outcome.get("status") == "complete"
     )
     settled_source_label = (
-        "newly settled record and ledger below"
+        "pipeline's reason below"
+        if abstained
+        else "newly settled record and ledger below"
         if ledger_usable
         else "available finalized reviewer sources below"
     )
@@ -2661,6 +2635,53 @@ def _report_authoring_actions(mode, state, context, config, output_dir):
             f"{settled_source_label}, then re-run step 11."
         )
         actions.append("")
+
+    # Host context banner passthrough — if degraded, surface at the top.
+    banner = (context.get("host_context") or {}).get("banner") or {}
+    if banner.get("degraded"):
+        record_projection = (
+            " (the pipeline renders the same blockquote onto the record "
+            "from the findings JSON)"
+            if ledger_usable and not abstained
+            else ""
+        )
+        actions.append(
+            f"**Host context banner:** prepend this blockquote to the top of "
+            f"`{_artifact_name('review_report')}`{record_projection}:"
+        )
+        actions.append("")
+        actions.append(f"> **⚠ Host Context Banner:** {banner.get('message', '')}")
+        actions.append("")
+
+    if abstained:
+        nothing = state.get(NOTHING_REVIEWABLE_STATE_KEY) or {}
+        reason = nothing.get("skip_reason", "no changed file is reviewable.")
+        caution = (
+            "Do not describe the change as safe or correct; no reviewer "
+            "read it. If a human should look at the filtered files (a "
+            "dependency bump can carry a security fix or a supply-chain "
+            "risk), say so in one sentence."
+        )
+        if override:
+            # The caller's voice rules govern the posted note, including
+            # whether a verdict label appears at all, so this says what to
+            # convey and leaves the form to them.
+            return actions + [
+                f"Write `{_artifact_display(od, 'review_report')}` as a short "
+                "note, not a review. Convey that nothing was reviewed and why "
+                f"(the pipeline's reason is: {reason}), and that this is "
+                f"neither an approval nor a request for changes. {caution} "
+                "Follow the caller's output instructions below for the form.",
+                "",
+                *override,
+            ]
+        return actions + [
+            f"Write `{_artifact_display(od, 'review_report')}` as a short "
+            "note, not a review. Say that nothing was reviewed and why; "
+            f"the pipeline's reason is: {reason} "
+            f"State that the verdict is {PUBLISHED_NOT_APPLICABLE}, neither "
+            f"an approval nor a request for changes. {caution}",
+        ]
 
     action_verb = "Regenerate" if regenerate else "Author"
     actions.append(
@@ -2768,23 +2789,6 @@ def _report_authoring_actions(mode, state, context, config, output_dir):
             f"was recorded as held — write no such section rather than "
             f"filling one in."
         )
-
-    # Host context banner passthrough — if degraded, surface at the top.
-    banner = (context.get("host_context") or {}).get("banner") or {}
-    if banner.get("degraded"):
-        actions.append("")
-        record_projection = (
-            " (the pipeline renders the same blockquote onto the record "
-            "from the findings JSON)"
-            if ledger_usable
-            else ""
-        )
-        actions.append(
-            f"**Host context banner:** prepend this blockquote to the top of "
-            f"`{_artifact_name('review_report')}`{record_projection}:"
-        )
-        actions.append("")
-        actions.append(f"> **⚠ Host Context Banner:** {banner.get('message', '')}")
 
     # Coverage. The measurement itself is already rendered, complete and
     # hedged, in the record — so the report quotes it rather than
