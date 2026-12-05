@@ -1330,26 +1330,6 @@ def _nothing_reviewable_reason(changed_files, total_files):
     return reason + "."
 
 
-def _retire_not_applicable_ledger(output_dir):
-    """Remove an earlier attempt's abstention, and nothing else.
-
-    A step-5 rerun that now finds reviewable files must not leave the
-    previous attempt's not_applicable ledger for step 11 to publish. A
-    reconciliator's ledger is never step 5's to delete.
-    """
-    path = artifact_path(output_dir, "review_findings_json")
-    read = critic_adjustments.read_findings_file(path)
-    if (
-        read.status == critic_adjustments.FINDINGS_READ_OK
-        and read.findings["verdict"] == NOT_APPLICABLE_VERDICT
-    ):
-        with atomic_io.output_dir_lock(output_dir):
-            try:
-                os.unlink(path)
-            except FileNotFoundError:
-                pass
-
-
 def _settle_reviewability(config, state, context, output_dir, plan):
     """Record the run's abstention when this attempt's plan has no reviewer.
 
@@ -1369,7 +1349,7 @@ def _settle_reviewability(config, state, context, output_dir, plan):
         agent["status"] in DISPATCHED_STATUSES for agent in plan["agents"]
     ):
         state.pop(NOTHING_REVIEWABLE_STATE_KEY, None)
-        _retire_not_applicable_ledger(output_dir)
+        critic_adjustments.retire_not_applicable(output_dir)
         return
     git = context.get("git", {})
     changed = [

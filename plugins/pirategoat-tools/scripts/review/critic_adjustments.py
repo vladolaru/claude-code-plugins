@@ -1404,7 +1404,8 @@ def write_findings(output_dir, findings):
     Three callers exist across a run: the review-reconciliator agent's first
     write (taught in `agents/review-reconciliator.md`, via
     `findings_save.py`), the pipeline's own not_applicable ledger at step 5
-    (`findings_save.save_not_applicable`) and `adjudicate()` below. One
+    (`findings_save.save_not_applicable`) and `adjudicate()` below; the
+    abstention is removed only by `retire_not_applicable()` beside it. One
     primitive means one place where the ledger's atomicity and its filename
     are decided; every write is validated before it reaches here, and no
     change to this file is ever a hand edit.
@@ -1412,6 +1413,25 @@ def write_findings(output_dir, findings):
     if not isinstance(findings, dict):
         raise ValueError(f"{FINDINGS_FILENAME} must be a JSON object")
     atomic_write_json(artifact_path(output_dir, "review_findings_json"), findings)
+
+
+def retire_not_applicable(output_dir):
+    """Delete the ledger when it is the pipeline's abstention, and only then.
+
+    A step-5 rerun that finds something to review must not leave an earlier
+    attempt's not_applicable ledger for step 11 to publish, while a
+    reconciliator's ledger is never step 5's to delete. The read, the check
+    and the delete happen under the output-directory lock, beside the one
+    write path, so no concurrent ledger write lands between them.
+    """
+    path = artifact_path(output_dir, "review_findings_json")
+    with atomic_io.output_dir_lock(output_dir):
+        read = read_findings_file(path)
+        if (
+            read.status == FINDINGS_READ_OK
+            and read.findings["verdict"] == NOT_APPLICABLE_VERDICT
+        ):
+            path.unlink(missing_ok=True)
 
 
 def _apply_scope_pairing(finding, line_is_null):
