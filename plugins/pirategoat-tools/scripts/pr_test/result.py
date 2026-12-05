@@ -90,6 +90,7 @@ from review.run_paths import (  # noqa: E402
     pr_test_artifact_path,
 )
 from review.verdict_rules import (  # noqa: E402
+    PUBLISHED_NOT_APPLICABLE,
     PUBLISHED_VERDICTS,
     SEVERITY_RANK,
     VALID_SEVERITIES,
@@ -193,6 +194,16 @@ def _stricter(first, second):
     return first if SEVERITY_RANK[first] >= SEVERITY_RANK[second] else second
 
 
+def _ranked_review_verdict(review_verdict):
+    """The review's verdict when it carries a rank, else None.
+
+    A NOT_APPLICABLE review read nothing, so it sets no floor and sets
+    nothing aside: the run settles as if no review were attached, while
+    the result still records that one was.
+    """
+    return review_verdict if review_verdict in PUBLISHED_VERDICTS else None
+
+
 def summarize(scenarios, attacks, findings=None, review_verdict=None):
     """Count what happened, and settle the union the verdict is read from.
 
@@ -265,9 +276,10 @@ def summarize(scenarios, attacks, findings=None, review_verdict=None):
             elif severity != "info":
                 shown[key] = severity
     ledger_verdict = publish_verdict(derive_review_state(findings or [])["verdict"])
-    set_aside = review_verdict is not None and (
+    ranked = _ranked_review_verdict(review_verdict)
+    set_aside = ranked is not None and (
         PUBLISHED_VERDICTS.index(ledger_verdict)
-        > PUBLISHED_VERDICTS.index(review_verdict)
+        > PUBLISHED_VERDICTS.index(ranked)
     )
     for finding in findings or []:
         entry = {"id": finding["id"], "severity": finding["severity"],
@@ -318,7 +330,7 @@ def overall_verdict(review_verdict, summary):
     nothing; `save` names it for follow-up instead.
     """
     candidates = [
-        review_verdict or NO_REVIEW_FLOOR,
+        _ranked_review_verdict(review_verdict) or NO_REVIEW_FLOOR,
         publish_verdict(summary["union_verdict"]),
     ]
     by_cause = summary["failed_steps_by_cause"]
@@ -918,11 +930,12 @@ def _review_verdict(review_run, head_sha, problems):
         )
         return None
     verdict = payload.get("verdict")
-    if verdict not in PUBLISHED_VERDICTS:
+    if verdict not in PUBLISHED_VERDICTS and verdict != PUBLISHED_NOT_APPLICABLE:
+        allowed = ", ".join(PUBLISHED_VERDICTS + (PUBLISHED_NOT_APPLICABLE,))
         problems.append(
-            f"review_run verdict is {verdict!r} (allowed: "
-            f"{', '.join(PUBLISHED_VERDICTS)}); attach only a review that "
-            f"published one, or set {DRAFT_FILES['run']}.review_run to null"
+            f"review_run verdict is {verdict!r} (allowed: {allowed}); attach "
+            "only a review that published one, or set "
+            f"{DRAFT_FILES['run']}.review_run to null"
         )
         return None
     return verdict

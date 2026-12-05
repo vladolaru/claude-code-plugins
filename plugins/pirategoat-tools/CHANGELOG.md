@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - A review whose changed files are all filtered as noise (lock files, build output, binaries) now ends after planning with a `NOT_APPLICABLE` verdict, instead of running the reconciliator and the critic and approving code no reviewer read.
+- `/pr-test` and `/pr-review-and-test` accept a `NOT_APPLICABLE` review; it sets no verdict floor, so the run settles on what it tested.
 
 ## [1.125.1] - 2026-12-05
 
