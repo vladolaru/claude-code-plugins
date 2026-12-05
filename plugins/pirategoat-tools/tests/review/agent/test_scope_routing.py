@@ -206,6 +206,19 @@ ROUTING_MATRIX = {
 }
 
 
+# A nonempty scope can still omit a config file or admit a test file.
+EXACT_SCOPE_PATHS = {
+    "ci-config-changes.diff": {
+        "config-ops": {".github/workflows/ci.yml", "Dockerfile", "terraform/main.tf"},
+    },
+    "mixed-code-and-tests.diff": {
+        "architecture": {"src/Cart.php"},
+        "dead-code": {"src/Cart.php"},
+        "reliability": {"src/Cart.php"},
+    },
+}
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -224,8 +237,11 @@ def test_domain_routing(fixture_name: str):
     files = _fixture_files(fixture_name)
     assert files, f"no +++ b/ headers in {fixture_name}"
     after_noise, _ = _review_scope.filter_noise(files)
-    actual = {
-        domain: ("OK" if _review_scope.filter_domain(after_noise, domain)[0] else "NO_DOMAIN_FILES")
+    matched = {
+        domain: _review_scope.filter_domain(after_noise, domain)[0]
         for domain in ALL_DOMAINS
     }
+    actual = {domain: "OK" if paths else "NO_DOMAIN_FILES" for domain, paths in matched.items()}
     assert actual == ROUTING_MATRIX[fixture_name]
+    for domain, expected_paths in EXACT_SCOPE_PATHS.get(fixture_name, {}).items():
+        assert set(matched[domain]) == expected_paths, domain

@@ -377,15 +377,10 @@ class TestFindingAndCheckDomainModel:
 class TestAddFinding:
     """add_finding validates inputs, stores all fields, and returns an ID."""
 
-    def test_returns_canonical_id(self):
-        b = ReviewOutputBuilder(pr_id="1", reviewer="sec")
-        finding_id = b.add_finding("high", "Title", "f.py", "desc", "rec", line=1)
-        assert finding_id == "f1"
-
     def test_stores_all_fields(self):
         b = ReviewOutputBuilder(pr_id="1", reviewer="sec")
         b.add_finding(
-            severity="high",
+            severity="HIGH",
             title="SQL Injection",
             file="src/db.php",
             description="Direct input in query",
@@ -403,11 +398,6 @@ class TestAddFinding:
         assert finding["category"] == "sql-injection"
         assert finding["line"] == 42
         assert finding["confidence"] == 0.9
-
-    def test_severity_case_insensitive(self):
-        b = ReviewOutputBuilder(pr_id="1", reviewer="sec")
-        b.add_finding("HIGH", "Title", "f.py", "desc", "rec", line=1)
-        assert b.findings[0]["severity"] == "high"
 
     def test_invalid_severity_raises(self):
         b = ReviewOutputBuilder(pr_id="1", reviewer="sec")
@@ -495,14 +485,6 @@ class TestAddFinding:
         finding = b.findings[0]
         assert finding["vulnerability_type"] == "xss"
         assert finding["cwe_id"] == "CWE-79"
-
-    def test_line_default_none_records_file_scoped_finding(self):
-        """Default line=None records a first-class file-scoped finding."""
-        b = ReviewOutputBuilder(pr_id="1", reviewer="sec")
-        finding_id = b.add_finding("medium", "Title", "f.py", "desc", "rec")
-        assert len(b.findings) == 1
-        assert len(b.observations) == 0
-        assert finding_id == "f1"
 
     def test_behavior_evidence_and_source_cited_are_stored(self):
         b = ReviewOutputBuilder(pr_id="0", reviewer="ecosystem-integration-reviewer")
@@ -691,10 +673,6 @@ class TestRecordCheck:
         b = ReviewOutputBuilder(pr_id="1", reviewer="a11y")
         with pytest.raises(ValueError, match="source_reviewers"):
             b.record_check("q", "m", "r", source_reviewers=[])
-
-    def test_no_checks_serializes_empty_array(self):
-        b = ReviewOutputBuilder(pr_id="1", reviewer="a11y")
-        assert b.to_dict()["checks"] == []
 
     def test_verifies_names_the_change_purpose_items_a_check_settles(self):
         b = ReviewOutputBuilder(pr_id="1", reviewer="a11y")
@@ -1414,7 +1392,7 @@ class TestFileScopedFindings:
     def test_reproduction_lineless_high_counts_toward_severity_and_verdict(self):
         """The RCA reproduction: a line-less HIGH must not silently drop."""
         b = ReviewOutputBuilder(pr_id="0", reviewer="js-tests")
-        b.add_finding(
+        finding_id = b.add_finding(
             severity="high",
             title="whole-file has no test",
             file="src/foo.ts",
@@ -1426,6 +1404,11 @@ class TestFileScopedFindings:
         assert d["summary"]["by_severity"]["high"] == 1
         assert d["summary"]["total_findings"] == 1
         assert len(d["findings"]) == 1
+        finding = d["findings"][0]
+        assert finding["id"] == finding_id == "f1"
+        assert finding["scope"] == "file"
+        assert finding["line"] is None
+        assert d["observations"] == []
         assert d["verdict"] == "request_changes"
 
     def test_line_none_prints_stderr_note(self, capsys):
@@ -1476,27 +1459,16 @@ class TestLineRequired:
 class TestAddObservation:
     """add_observation stores file-level notes outside the finding pipeline."""
 
-    def test_stores_observation(self):
-        b = ReviewOutputBuilder(pr_id="1", reviewer="sec")
-        b.add_observation("f.py", "File lacks CSRF protection", category="security")
-        assert len(b.observations) == 1
-        obs = b.observations[0]
-        assert obs["file"] == "f.py"
-        assert obs["note"] == "File lacks CSRF protection"
-        assert obs["category"] == "security"
-
-    def test_observations_in_dict_output(self):
-        b = ReviewOutputBuilder(pr_id="1", reviewer="sec")
-        b.add_observation("f.py", "Note")
-        d = b.to_dict()
-        assert "observations" in d
-        assert len(d["observations"]) == 1
-
     def test_observations_do_not_affect_verdict(self):
-        """Observations don't count as findings — verdict unaffected."""
         b = ReviewOutputBuilder(pr_id="1", reviewer="sec")
         b.add_observation("f.py", "Looks risky", category="security")
-        assert b.to_dict()["verdict"] == "approve"
+        review = b.to_dict()
+        assert review["observations"] == b.observations == [
+            {"file": "f.py", "note": "Looks risky", "category": "security"},
+        ]
+        assert review["findings"] == []
+        assert review["summary"]["total_findings"] == 0
+        assert review["verdict"] == "approve"
 
 
 # =============================================================================
@@ -2130,31 +2102,32 @@ class TestBudgetTargetEcho:
 
     @pytest.mark.parametrize("publish", ["draft", "final"])
     def test_a_sidecar_at_another_schema_refuses_publication(
-        self, tmp_path, monkeypatch, capsys, publish
+        self, tmp_path, monkeypatch, publish
     ):
-        """Neither publication path reads a sidecar it cannot vouch for.
-
-        The value space is pinned once at the derivation boundary
-        (`test_review_assignment.py`); what this pins is that BOTH the
-        progress save and the finalizing save consult it, so a draft
-        cannot slip past on a sidecar the final would have refused.
-        """
+        """Draft and final publication each validate the current assignment."""
         self._clean_env(monkeypatch)
-        assignment_path = Path(review_paths(tmp_path, "code").assignment)
+        paths = review_paths(tmp_path, "code")
+        assignment_path = Path(paths.assignment)
         assignment_path.parent.mkdir(parents=True, exist_ok=True)
-        assignment_path.write_text(
-            json.dumps(apply_schema(
-                canonical_assignment(
-                    "code", review_claimable_files=["some/file.go"]
-                ),
-                1,
-            ))
-        )
+        assignment = canonical_assignment("code", review_claimable_files=["some/file.go"])
+        if publish == "final":
+            assignment_path.write_text(json.dumps(assignment))
+            builder = ReviewOutputBuilder.open(tmp_path, "123", "code")
+            builder.claim_files_reviewed("some/file.go")
+            receipt = builder.save_draft()
+            draft_bytes = Path(paths.draft).read_bytes()
+
+        assignment_path.write_text(json.dumps(apply_schema(assignment, 1)))
         with pytest.raises(ValueError, match="schema must be 5"):
             if publish == "final":
-                self._save_with_unreviewed(tmp_path, monkeypatch, capsys)
+                finalize_review(str(tmp_path), "code", receipt["review_digest"])
             else:
                 _save_draft(ReviewOutputBuilder("123", "code"), tmp_path)
+        assert not Path(paths.final).exists()
+        if publish == "final":
+            assert Path(paths.draft).read_bytes() == draft_bytes
+        else:
+            assert not Path(paths.draft).exists()
 
     def test_malformed_budget_rejects_publication(
         self, tmp_path, monkeypatch, capsys

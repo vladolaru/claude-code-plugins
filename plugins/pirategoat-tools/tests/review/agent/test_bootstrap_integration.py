@@ -263,24 +263,14 @@ class TestCategoryRepresentatives:
         # REVIEW SCOPE header not duplicated
         assert briefing.count("=== REVIEW SCOPE ===") <= 1
 
-        # The assignment persists the authoritative REVIEW-CLAIMABLE set so the
-        # builder can reject claims that match no claimable file.
+        # This small fixture fits inline. An all-inline scope needs no queue
+        # guidance even though the assignment has in-scope review files.
         data = json.loads(
             Path(review_paths(tmp_path, "performance").assignment).read_text()
         )
-        assert sorted(data["review_claimable_files"]) == sorted(
-            review_claimable_files_in_text(briefing)
-        )
-        # Closes the main()->build_output() seam: review_claimable_count must be
-        # derived from this exact claimable set, not a neighboring fact
-        # (e.g. total scope files) that also happens to be non-empty here.
-        # A mis-wired count would pass every other assertion in this suite.
-        claimable = data["review_claimable_files"]
-        assert (
-            "in-scope files are listed under REVIEW-CLAIMABLE" in briefing
-        ) == bool(claimable)
-        if claimable:
-            assert f"Spend the budget: {len(claimable)} in-scope files" in briefing
+        assert data["inline_diff_files"]
+        assert data["review_claimable_files"] == review_claimable_files_in_text(briefing) == []
+        assert "in-scope files are listed under REVIEW-CLAIMABLE" not in briefing
 
     def test_large_end_to_end_bootstrap_keeps_every_artifact_in_reviewer_directory(
         self, tmp_path
@@ -428,15 +418,20 @@ class TestCategoryRepresentatives:
         result = run_bootstrap(*args, "--output-dir", str(out), "--range", "HEAD..HEAD")
 
         assert result.returncode == 1, result.stdout + result.stderr
+        assert f"=== BOOTSTRAP: {reviewer}-reviewer ===" in result.stdout
         assert "STATUS: ERROR" in result.stdout
-        assert "NO_CHANGES" in result.stdout
+        cause = "NO_CHANGES: Range resolved but no files changed."
+        diagnosis = f"[code] {cause}" if adapter else cause
+        assert f"ERROR: {diagnosis}" in result.stdout
         assert "ACTION: Report this to the caller: the range holds no changes" in result.stdout
         assert "APPROVE" not in result.stdout
         assert "scope summary" not in result.stdout
         assert "BRIEFING:" not in result.stdout
         assert not Path(started_marker_path(str(out), reviewer)).exists()
-        assert "NO_CHANGES" in read_bootstrap_error(str(out), reviewer)
-        assert not Path(review_paths(str(out), reviewer).final).exists()
+        assert diagnosis in read_bootstrap_error(str(out), reviewer)
+        paths = review_paths(out, reviewer)
+        assert not Path(paths.assignment).exists()
+        assert not Path(paths.final).exists()
 
     def test_ref_mode_agent_start_records_the_dispatched_model_tier(
         self, tmp_path, run_bootstrap, bootstrap_git_repo
@@ -1364,11 +1359,12 @@ class TestBriefingFileDelivery:
         )
 
         assert result.returncode == 0, result.stderr
-        path = Path(stub_field(result.stdout, "BRIEFING"))
+        stub = result.stdout
+        path = Path(stub_field(stub, "BRIEFING"))
         assert path.is_absolute()
         assert path == Path(briefing_path(str(tmp_path), "performance"))
         text = path.read_text()
-        assert int(stub_field(result.stdout, "BRIEFING_BYTES")) == len(
+        assert int(stub_field(stub, "BRIEFING_BYTES")) == len(
             text.encode("utf-8")
         )
         for section in (
@@ -1380,32 +1376,17 @@ class TestBriefingFileDelivery:
         ):
             assert section in text, section
 
-    def test_stdout_is_a_stub_that_keeps_the_status(self, tmp_path, run_bootstrap):
-        result = run_bootstrap(
-            "--agent", "performance-reviewer", "--output-dir", str(tmp_path)
-        )
-
-        assert len(result.stdout) < self.STUB_CAP, len(result.stdout)
-        assert "=== BOOTSTRAP: performance-reviewer ===" in result.stdout
-        assert "STATUS: OK" in result.stdout
+        assert len(stub) < self.STUB_CAP, len(stub)
+        assert "=== BOOTSTRAP: performance-reviewer ===" in stub
+        assert "STATUS: OK" in stub
         # The briefing's own body must not be duplicated on stdout.
-        assert "=== REVIEW RULES ===" not in result.stdout
+        assert "=== REVIEW RULES ===" not in stub
 
-    def test_a_truncated_read_has_a_way_to_reach_the_output_contract(
-        self, tmp_path, run_bootstrap
-    ):
-        """fit_briefing_to_one_read() moves only the change purpose out;
-        the scope listing, the PR body and the repository's rules ride in
-        whole. A briefing big enough for Read to answer partially would otherwise
-        strand the reviewer before OUTPUT INSTRUCTIONS — the last section,
-        and the only place the save and finalize contract is stated — with
-        the stub forbidding the offset read that would reach it."""
-        stub = run_bootstrap(
-            "--agent", "performance-reviewer", "--output-dir", str(tmp_path)
-        ).stdout
-
+        # A partial read must still reach the save and finalize instructions.
         assert "offset" in stub
         assert stub.index("whole before doing anything else") < stub.index("Only if")
+        # The return signal must carry every severity in DRAFT TOTALS.
+        assert "  COUNTS: critical: N, high: N, medium: N, low: N  (copied from DRAFT TOTALS)" in text
 
     def test_no_domain_files_run_records_the_review_and_still_writes_the_briefing(
         self, tmp_path, run_bootstrap
@@ -1526,17 +1507,6 @@ class TestBriefingFileDelivery:
         assert len(paths) == 2
         assert "performance-reviewer" in briefing_text(first)
         assert "security-reviewer" in briefing_text(second)
-
-    def test_return_signal_counts_every_verdict_counting_severity(self, tmp_path, run_bootstrap):
-        """Three 2026-09-14 reviewers appended `low: N` by hand because the
-        template stopped at medium while DRAFT TOTALS reports low."""
-        result = run_bootstrap(
-            "--agent", "performance-reviewer", "--output-dir", str(tmp_path)
-        )
-
-        assert result.returncode == 0, result.stderr
-        text = briefing_text(result)
-        assert "  COUNTS: critical: N, high: N, medium: N, low: N  (copied from DRAFT TOTALS)" in text
 
 
 class TestBriefingNamesTheScopedDiff:
@@ -2056,13 +2026,13 @@ class TestRepoRuleAndRefModeSelection:
         reviewer must inspect that file — selection must see the complete
         in-scope set, not only the inline diff list."""
         repo = tmp_path / "repo"
+        # The first file fills 1,999 of the code scope's 2,000 diff lines.
+        # The two-line target must still reach the reviewer through the queue.
         self._make_repo(repo, {
             "alpha.php": "<?php\n" + "\n".join(
-                f"echo {i};" for i in range(3000)
+                f"echo {i};" for i in range(1998)
             ) + "\n",
-            "claimable_target.php": "<?php\n" + "\n".join(
-                f"print({i});" for i in range(2500)
-            ) + "\n",
+            "claimable_target.php": "<?php\nprint(0);\n",
         })
         outdir = tmp_path / "out"
         outdir.mkdir()
@@ -2076,9 +2046,21 @@ class TestRepoRuleAndRefModeSelection:
         result = self._run_in_repo(
             repo, "--agent", "code-reviewer", "--output-dir", str(outdir)
         )
-        assert result.returncode == 0
-        assert "claimable_target.php" in review_claimable_files_in_text(briefing_text(result))
-        assert "CLAIMABLE FILE RULE MARKER" in briefing_text(result)
+        assert result.returncode == 0, result.stdout + result.stderr
+        briefing = briefing_text(result)
+        assert scope_files_in_text(briefing) == ["alpha.php"]
+        assert review_claimable_files_in_text(briefing) == ["claimable_target.php"]
+        assignment = json.loads(Path(review_paths(outdir, "code").assignment).read_text())
+        assert assignment["inline_diff_files"] == ["alpha.php"]
+        assert assignment["review_claimable_files"] == ["claimable_target.php"]
+        assert assignment["in_scope_review_file_count"] == 2
+        patch = Path(scoped_diff_path(outdir, "code")).read_text()
+        assert [line for line in patch.splitlines() if line.startswith("+++ ")] == [
+            "+++ b/alpha.php",
+        ]
+        assert "Spend the budget: 1 in-scope files are listed under REVIEW-CLAIMABLE" in briefing
+        assert 'builder.claim_files_reviewed("<path>")' in briefing
+        assert "CLAIMABLE FILE RULE MARKER" in briefing
 
     def test_ref_mode_path_declaration_scopes_the_matching_file(
         self, tmp_path
@@ -2313,6 +2295,11 @@ class TestReviewClaimableContractIsDelivered:
 BOOTSTRAP_EXEMPT_AGENTS = {
     "decision-reviewer",
 }
+BOOTSTRAP_AGENTS = [agent for agent in ALL_AGENTS if agent not in BOOTSTRAP_EXEMPT_AGENTS]
+SCOPED_BOOTSTRAP_AGENTS = [
+    agent for agent in BOOTSTRAP_AGENTS
+    if AGENT_CONFIG[agent].get("domain") is not None or agent == "repo-reviewer-adapter"
+]
 
 
 class TestEveryReviewerMandatesBootstrap:
@@ -2325,10 +2312,8 @@ class TestEveryReviewerMandatesBootstrap:
             BOOTSTRAP_EXEMPT_AGENTS - set(ALL_AGENTS)
         )
 
-    @pytest.mark.parametrize("agent", ALL_AGENTS)
+    @pytest.mark.parametrize("agent", BOOTSTRAP_AGENTS)
     def test_definition_contains_mandatory_bootstrap_section(self, agent):
-        if agent in BOOTSTRAP_EXEMPT_AGENTS:
-            pytest.skip("not dispatched through bootstrap")
         path = PLUGIN_ROOT / "agents" / f"{agent}.md"
         # Deliberately not a skip: a registry entry whose definition file is
         # missing is a worse version of the defect this test exists to catch.
@@ -2344,15 +2329,11 @@ class TestEveryReviewerMandatesBootstrap:
         "your not_applicable review is already recorded at the REVIEW path printed"
     )
 
-    @pytest.mark.parametrize("agent", ALL_AGENTS)
+    @pytest.mark.parametrize("agent", SCOPED_BOOTSTRAP_AGENTS)
     def test_definition_states_the_recorded_abstention(self, agent):
         """Every definition that runs bootstrap and can receive NO_DOMAIN_FILES
         says the same thing about it. A null-domain agent never sees the
         status, except the repo adapter, whose ref-mode scope can be empty."""
-        if agent in BOOTSTRAP_EXEMPT_AGENTS:
-            pytest.skip("not dispatched through bootstrap")
-        if AGENT_CONFIG[agent].get("domain") is None and agent != "repo-reviewer-adapter":
-            pytest.skip("no domain: never receives NO_DOMAIN_FILES")
         text = (PLUGIN_ROOT / "agents" / f"{agent}.md").read_text()
         assert self.RECORDED_ABSTENTION_CLAUSE in text, agent
         assert "APPROVE → exit" not in text, agent
@@ -2380,13 +2361,11 @@ class TestEveryReviewerMandatesBootstrap:
 
     ERROR_BRANCH = "If STATUS is ERROR, report the error and exit."
 
-    @pytest.mark.parametrize("agent", ALL_AGENTS)
+    @pytest.mark.parametrize("agent", BOOTSTRAP_AGENTS)
     def test_definition_branches_on_error_before_the_read(self, agent):
         """Every STATUS: ERROR bootstrap prints ends without a briefing, so
         every definition that runs bootstrap says so before it tells the
         reviewer to read one, domain or not."""
-        if agent in BOOTSTRAP_EXEMPT_AGENTS:
-            pytest.skip("not dispatched through bootstrap")
         text = (PLUGIN_ROOT / "agents" / f"{agent}.md").read_text()
         assert self.ERROR_BRANCH in text and "read it in full" in text, agent
         assert text.index(self.ERROR_BRANCH) < text.index("read it in full"), agent
@@ -2423,10 +2402,8 @@ class TestEveryReviewerMandatesBootstrap:
         ]
         assert offenders == []
 
-    @pytest.mark.parametrize("agent", ALL_AGENTS)
+    @pytest.mark.parametrize("agent", BOOTSTRAP_AGENTS)
     def test_definition_reads_its_own_sessions_pointer(self, agent):
-        if agent in BOOTSTRAP_EXEMPT_AGENTS:
-            pytest.skip("not dispatched through bootstrap")
         text = (PLUGIN_ROOT / "agents" / f"{agent}.md").read_text()
         assert self.SESSION_POINTER_READ in text, agent
         assert "| sort | tail -1" not in text, agent
