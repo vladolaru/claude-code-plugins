@@ -950,28 +950,6 @@ def _step_5_dispatch_plan(mode, state, context, config, output_dir):
     """Present the planner baseline for main-orchestrator adjustment."""
     od = output_dir or "<OUTPUT_DIR>"
 
-    nothing = state.get(NOTHING_REVIEWABLE_STATE_KEY)
-    if nothing:
-        return {
-            "phase": "EXECUTION",
-            "title": "Dispatch Plan + Triage",
-            "situation": [
-                _PHASE_TRANSITIONS["EXECUTION"],
-                "",
-                f"**Nothing to review.** {nothing['skip_reason']}",
-            ],
-            "actions": [
-                "No reviewer is dispatched and there is nothing to triage. "
-                "The pipeline recorded this run's verdict as `not_applicable` "
-                f"in `{_artifact_display(od, 'review_findings_json')}`; "
-                "dispatch, reconciliation, the review record step and the "
-                "decision critic do not run.",
-                "Continue with step 7, which saves the review baseline; "
-                "step 11 then writes the report that nothing was reviewed.",
-            ],
-            "handoff": None,
-        }
-
     situation = []
     actions = []
 
@@ -1013,6 +991,27 @@ def _step_5_dispatch_plan(mode, state, context, config, output_dir):
         for w in plan_warnings:
             situation.append(f"⚠️  {w}")
         situation.append("")
+
+    # An abstention shares the warnings above and differs only from here:
+    # there is no plan to triage, so it states its verdict and route.
+    nothing = state.get(NOTHING_REVIEWABLE_STATE_KEY)
+    if nothing:
+        situation.append(f"**Nothing to review.** {nothing['skip_reason']}")
+        return {
+            "phase": "EXECUTION",
+            "title": "Dispatch Plan + Triage",
+            "situation": situation,
+            "actions": [
+                "No reviewer is dispatched and there is nothing to triage. "
+                "The pipeline recorded this run's verdict as `not_applicable` "
+                f"in `{_artifact_display(od, 'review_findings_json')}`; "
+                "dispatch, reconciliation, the review record step and the "
+                "decision critic do not run.",
+                "Continue with step 7, which saves the review baseline; "
+                "step 11 then writes the report that nothing was reviewed.",
+            ],
+            "handoff": None,
+        }
 
     purpose = state.get("change_purpose_items")
     if isinstance(purpose, dict):
@@ -2662,6 +2661,12 @@ def _report_authoring_actions(mode, state, context, config, output_dir):
             "dependency bump can carry a security fix or a supply-chain "
             "risk), say so in one sentence."
         )
+        warnings = state.get("dispatch_plan_warnings") or []
+        if warnings:
+            caution += (
+                " Name each planner warning, since it says what else did "
+                f"not run: {'; '.join(map(str, warnings))}."
+            )
         if override:
             # The caller's voice rules govern the posted note, including
             # whether a verdict label appears at all, so this says what to

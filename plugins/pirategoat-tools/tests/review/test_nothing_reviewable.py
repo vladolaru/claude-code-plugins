@@ -21,6 +21,7 @@ REASON = (
     "No changed file is reviewable: 1 changed file, filtered as noise "
     "(package-lock.json)."
 )
+UNTRUSTED = "repo review config: UNTRUSTED reviewer 'perf' — not on the base branch"
 
 
 def _run_step(mod, monkeypatch, step, out):
@@ -169,19 +170,29 @@ class TestStepElevenPublishesTheAbstention:
 
 class TestBriefings:
     def test_step_5_says_there_is_nothing_to_triage(self, pipeline_mod, tmp_path):
+        """The planner's warnings (an excluded untrusted repo reviewer must be
+        loud even with nothing to dispatch) and the dependency-refresh
+        warnings render for an abstention too, ahead of its verdict."""
         state = {
             "nothing_reviewable": {"skip_reason": REASON},
             "dispatch_plan_summary": {"dispatched": 0, "skipped": 31},
             "dispatch_plan_agents": [],
+            "dispatch_plan_warnings": [UNTRUSTED],
+            "dependency_refresh_report": {"tracked_files_dirty": True},
         }
-        guidance = pipeline_mod._step_5_dispatch_plan("pr", state, {}, {}, str(tmp_path))
+        guidance = pipeline_mod._step_5_dispatch_plan(
+            "pr", state, {}, {"refresh_dependencies": True}, str(tmp_path)
+        )
         text = "\n".join(guidance["situation"] + guidance["actions"])
-        assert "**Nothing to review.**" in text
+        nothing = text.index("**Nothing to review.**")
         assert REASON in text
+        assert -1 < text.find(UNTRUSTED) < nothing
+        assert -1 < text.find("dirty final tracked state") < nothing
 
     def test_step_11_asks_for_a_nothing_reviewed_report(self, pipeline_mod, tmp_path):
         """The note differs from a review's report; the stale-report warning
-        and the host-context banner apply to both."""
+        and the host-context banner apply to both, and the note names a
+        dispatch warning such as an excluded untrusted repo reviewer."""
         state = {
             "verdict": "NOT_APPLICABLE",
             "nothing_reviewable": {"skip_reason": REASON},
@@ -189,6 +200,7 @@ class TestBriefings:
             "ledger_status": "ok",
             "critic_verdict": "unavailable",
             "report_handoff_status": "unbound_report",
+            "dispatch_plan_warnings": [UNTRUSTED],
         }
         context = {"host_context": {"banner": {
             "degraded": True, "message": "WooCommerce source unresolved.",
@@ -200,6 +212,7 @@ class TestBriefings:
         assert "NOT_APPLICABLE" in text and REASON in text
         assert "predates a prepared source binding" in text
         assert "WooCommerce source unresolved." in text
+        assert UNTRUSTED in text
         assert "APPROVE, REQUEST_CHANGES, or COMMENT" not in text
         assert "Critic verdict unavailable" not in text
 
