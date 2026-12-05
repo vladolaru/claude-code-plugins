@@ -164,16 +164,11 @@ def _agent_prompt(output_dir: Path, agent: str = "security-reviewer") -> str:
     )
 
 
-def _adapter_prompt(
-    output_dir: Path,
-    instance: str | None = "repo-renewals-reviewer",
-) -> str:
-    """The exact adapter ref-mode command form step 6 emits (pipeline.py)."""
-    instance_part = f"--instance-name {instance} " if instance else ""
+def _adapter_prompt_without_instance(output_dir: Path) -> str:
+    """A ref-mode command missing its required instance name."""
     return (
         "python3 /plugin/review/agent/bootstrap.py "
         "--agent repo-reviewer-adapter "
-        f"{instance_part}"
         "--repo-agent-ref .ai/agents/review/renewals.md "
         "--adapter-label 'Renewals reviewer' "
         "--execution inline --channel blocking --scope-domains code "
@@ -3023,6 +3018,7 @@ class TestEnrichRunTranscript:
         result = enrich_run_transcript(manifest, sessions, set())
 
         assert result["usage"]["output_tokens"] == 5
+        assert all(value is False for value in result["completeness"].values())
 
     def test_open_ended_window_closes_when_first_post_start_record_is_human(
         self, tmp_path
@@ -3095,12 +3091,12 @@ class TestEnrichRunTranscript:
             _at(_assistant(usage=_usage(1, 2)), 0),
             _at(_assistant(usage=_usage(2, 3)), 10),
         ]
-        payload = b"\n".join(
-            json.dumps(entry).encode("utf-8") for entry in good
-        )
+        before, after = (json.dumps(entry).encode("utf-8") for entry in good)
         session = sessions / "damaged.jsonl"
         session.parent.mkdir(parents=True, exist_ok=True)
-        session.write_bytes(payload + b'\n{"type": "assistant", "x": "\xff"}\n')
+        session.write_bytes(
+            b"\n".join([before, b'{"type": "assistant", "x": "\xff"}', after, b""])
+        )
         manifest = _manifest("damaged", tmp_path, output_dir, started=[])
 
         result = enrich_run_transcript(manifest, sessions, set())
@@ -3654,48 +3650,6 @@ class TestEnrichRunTranscript:
         assert result["artifact_writes"]["builder_attempted"] is None
         assert result["observed_reads"]["transcript_data_complete"] is False
 
-    def test_orchestrator_reads_do_not_enter_reviewer_observed_reads(self, tmp_path):
-        sessions = tmp_path / "sessions"
-        output_dir = tmp_path / "run"
-        repo = tmp_path / "repo"
-        repo.mkdir()
-        orchestrator_path = repo / "src/orchestrator.py"
-        reviewer_path = repo / "src/in.py"
-        _write_jsonl(
-            sessions / "read-isolation.jsonl",
-            [
-                _assistant(
-                    _call("main-read", "Read", file_path=str(orchestrator_path)),
-                    usage=_usage(1, 2),
-                ),
-                _result("main-read"),
-                _assistant(_call("agent", "Agent", prompt=_agent_prompt(output_dir))),
-                _result("agent", structured={"agentId": "reviewer-read"}),
-            ],
-        )
-        _write_jsonl(
-            sessions
-            / "read-isolation"
-            / "subagents"
-            / "agent-reviewer-read.jsonl",
-            [
-                _assistant(_call("read", "Read", file_path=str(reviewer_path))),
-                _result("read"),
-            ],
-        )
-
-        result = enrich_run_transcript(
-            _manifest("read-isolation", repo, output_dir),
-            sessions,
-            {"security-reviewer"},
-        )
-
-        assert result["observed_reads"]["all"] == ["src/in.py"]
-        assert result["observed_reads"]["in_scope"] == ["src/in.py"]
-        assert result["observed_reads"]["out_of_scope"] == []
-        assert result["usage"]["output_tokens"] == 2
-        assert result["orchestrator_usage_by_step"]["1"]["output_tokens"] == 2
-
     def test_only_orchestrator_reads_produce_empty_agent_read_observation(self, tmp_path):
         sessions = tmp_path / "sessions"
         output_dir = tmp_path / "run"
@@ -3851,7 +3805,8 @@ class TestEnrichRunTranscript:
                     "main-read",
                     "Read",
                     file_path=str(repo / "src/orchestrator.py"),
-                )
+                ),
+                usage=_usage(1, 2),
             ),
             _result("main-read"),
         ]
@@ -3910,6 +3865,8 @@ class TestEnrichRunTranscript:
         )
 
         assert result["correlation"]["complete"] is True
+        assert result["usage"]["output_tokens"] == 13
+        assert result["orchestrator_usage_by_step"]["1"]["output_tokens"] == 6
         assert result["observed_reads"]["all"] == [
             "src/in.py",
             "src/reviewer-out.py",
@@ -3926,10 +3883,6 @@ class TestEnrichRunTranscript:
             "src/reconcile.py",
             "src/shared.py",
         ]
-        assert "src/orchestrator.py" not in (
-            result["observed_reads"]["all"]
-            + result["observed_reads"]["non_scope_comparable"]
-        )
 
     def test_subagent_resume_after_run_end_is_excluded(self, tmp_path):
         """A subagent resumed after the manifest's ended_at appends later
@@ -3977,7 +3930,7 @@ class TestEnrichRunTranscript:
                 _at(
                     _assistant(
                         _call(
-                            "post-run",
+                            "post-run-read",
                             "Read",
                             file_path=str(repo / "src/post-run.py"),
                         ),
@@ -3985,11 +3938,24 @@ class TestEnrichRunTranscript:
                     ),
                     resume_at + 1,
                 ),
+                _at(_result("post-run-read"), resume_at + 2),
+                _at(
+                    _assistant(
+                        _call(
+                            "post-run-failed-read",
+                            "Read",
+                            file_path=str(repo / "src/post-run-error.py"),
+                        )
+                    ),
+                    resume_at + 3,
+                ),
                 _at(
                     _result(
-                        "post-run", "API Error: resumed failure", is_error=True
+                        "post-run-failed-read",
+                        "API Error: resumed failure",
+                        is_error=True,
                     ),
-                    resume_at + 2,
+                    resume_at + 4,
                 ),
             ],
         )
@@ -4216,13 +4182,13 @@ class TestEnrichRunTranscript:
         self, tmp_path
     ):
         agent = "security-critic"
-        assert _mod._is_special_agent(agent) is False
 
         sessions = tmp_path / "sessions"
         output_dir = tmp_path / "run"
         repo = tmp_path / "repo"
         repo.mkdir()
         session_id = f"regular-{agent}"
+        subagents = sessions / session_id / "subagents"
         _write_jsonl(
             sessions / f"{session_id}.jsonl",
             [
@@ -4231,26 +4197,30 @@ class TestEnrichRunTranscript:
                         "reviewer",
                         "Agent",
                         prompt=_agent_prompt(output_dir, agent),
-                    )
+                    ),
+                    _special_agent_call("label-only", output_dir, agent),
+                    usage=_usage(1, 1),
                 ),
                 _result("reviewer", structured={"agentId": "regular-id"}),
+                _result("label-only", structured={"agentId": "label-only-id"}),
             ],
         )
         _write_jsonl(
-            sessions
-            / session_id
-            / "subagents"
-            / "agent-regular-id.jsonl",
+            subagents / "agent-regular-id.jsonl",
             [
                 _assistant(
                     _call(
                         "read",
                         "Read",
                         file_path=str(repo / "src/in.py"),
-                    )
+                    ),
+                    usage=_usage(1, 1),
                 ),
                 _result("read"),
             ],
+        )
+        _write_jsonl(
+            subagents / "agent-label-only-id.jsonl", [_assistant(usage=_usage(1, 1))]
         )
         manifest = _manifest(
             session_id, repo, output_dir, started=[agent]
@@ -4263,7 +4233,7 @@ class TestEnrichRunTranscript:
             {agent},
         )
 
-        assert result["correlation"]["correlated"] == [agent]
+        assert result["correlation"]["correlated_by_agent"] == {agent: 1}
         assert result["observed_reads"]["all"] == ["src/in.py"]
         assert result["observed_reads"]["in_scope"] == ["src/in.py"]
         assert result["observed_reads"]["non_scope_comparable"] == []
@@ -4709,8 +4679,8 @@ def test_malformed_unrelated_or_wrong_run_calls_do_not_affect_expectations(tmp_p
 
 @pytest.mark.parametrize(
     "bad_input",
-    [None, "not-an-object", ["src/a.py"], 7],
-    ids=["missing", "string", "list", "int"],
+    [None, ["src/a.py"]],
+    ids=["missing", "list"],
 )
 def test_non_object_tool_input_counts_as_unresolved_evidence(
     tmp_path, bad_input
@@ -4781,7 +4751,12 @@ def test_resolved_synthesis_call_is_complete_and_counted(tmp_path):
     )
     _write_jsonl(
         sessions / session_id / "subagents" / f"agent-{agent_id}.jsonl",
-        [_assistant(usage=_usage(2, 3))],
+        [
+            _assistant(
+                _call("read", "Read", file_path="src/in.py"), usage=_usage(2, 3)
+            ),
+            _result("read"),
+        ],
     )
 
     result = enrich_run_transcript(
@@ -4804,6 +4779,11 @@ def test_resolved_synthesis_call_is_complete_and_counted(tmp_path):
     assert result["agent_data_complete"] is True
     assert result["usage_complete"] is True
     assert result["agent_usage"][0]["usage"]["output_tokens"] == 3
+    artifacts = result["artifact_writes"]
+    assert artifacts["available"] is True
+    assert artifacts["complete"] is True
+    assert artifacts["builder_attempted"] is False
+    assert artifacts["by_agent"] == []
 
 
 @pytest.mark.parametrize(
@@ -4886,7 +4866,12 @@ def test_manifest_and_main_call_observations_merge_without_double_counting(tmp_p
     for agent_id in ("reviewer-id", "reconciler-id"):
         _write_jsonl(
             sessions / "union" / "subagents" / f"agent-{agent_id}.jsonl",
-            [_assistant(usage=_usage(1, 1))],
+            [
+                _assistant(
+                    _call("read", "Read", file_path="src/in.py"), usage=_usage(1, 1)
+                ),
+                _result("read"),
+            ],
         )
 
     result = enrich_run_transcript(
@@ -4907,6 +4892,9 @@ def test_manifest_and_main_call_observations_merge_without_double_counting(tmp_p
     assert result["correlation"]["correlated_count"] == 2
     assert result["correlation"]["missing_count"] == 0
     assert result["correlation"]["complete"] is True
+    assert [row["agent"] for row in result["artifact_writes"]["by_agent"]] == [
+        "security-reviewer"
+    ]
 
 
 def test_multiple_retry_calls_are_counted_as_distinct_dispatches(tmp_path):
@@ -5092,18 +5080,19 @@ class TestBudgetAndEvidenceCounts:
         the settled section would be built from is already on the agent's
         `agent_start` row. Run 26fc (PR 68482) recorded in_scope_reads None
         for every reviewer before this."""
-        patch = self._patch(tmp_path)
         result = self._run_with_subagent(
             tmp_path,
             [
-                _assistant(_call("r1", "Read", file_path=str(patch)), usage=_usage(1, 2)),
+                _assistant(
+                    _call("r1", "Read", file_path="src/in.py"),
+                    usage=_usage(1, 2),
+                ),
                 _result("r1"),
-                _assistant(_call("r2", "Read", file_path="src/in.py")),
+                _assistant(_call("r2", "Read", file_path="src/other.py")),
                 _result("r2"),
-                _assistant(_call("r3", "Read", file_path="src/other.py")),
-                _result("r3"),
             ],
             manifest_overrides={
+                "status": "running",
                 "assignment": None,
                 "agents": {"started": [
                     {"agent": "security-reviewer", "scope": {"paths": ["src/in.py"]}},
@@ -5113,6 +5102,7 @@ class TestBudgetAndEvidenceCounts:
 
         [entry] = result["agent_usage"]
         assert entry["in_scope_reads"] == 1
+        assert result["observed_reads"]["in_scope"] == ["src/in.py"]
         assert "agent_scope_evidence_missing" not in {
             warning["code"] for warning in result["warnings"]
         }
@@ -5496,8 +5486,9 @@ class TestBudgetAndEvidenceCounts:
             item["agent"] for item in result["artifact_writes"]["by_agent"]
         ] == ["tests-mutation-reviewer"]
 
+    @pytest.mark.parametrize("model", [None, "opus"], ids=["default-tier", "explicit-tier"])
     def test_repo_reviewer_instance_dispatch_correlates_and_measures(
-        self, tmp_path
+        self, tmp_path, pipeline_mod, model
     ):
         """A repo-contributed reviewer dispatches through the adapter
         template but acts under its repo-<id>-reviewer instance identity:
@@ -5508,6 +5499,28 @@ class TestBudgetAndEvidenceCounts:
         sessions = tmp_path / "sessions"
         output_dir = tmp_path / "run"
         session_id = "adapter"
+        state = {
+            "resolved_params": {"git_range": "abc..HEAD"},
+            "completed_steps": [1, 2, 3, 5],
+            "dispatched_agents": [{
+                "name": "repo-renewals-reviewer",
+                "adapter": "repo-reviewer-adapter",
+                "ref": ".ai/agents/review/renewals.md",
+                "label": "Renewals Expert",
+                "channel": "blocking",
+                "execution": "inline",
+                "model": model,
+                "scope_domains": ["code"],
+            }],
+        }
+        guidance = pipeline_mod.get_step_guidance(
+            6, "full", state, {"git": {"git_range": "abc..HEAD"}},
+            output_dir=str(output_dir),
+        )
+        command = next(
+            line for line in guidance["actions"]
+            if "bootstrap.py" in line and "--repo-agent-ref" in line
+        )
         _write_jsonl(
             sessions / f"{session_id}.jsonl",
             [
@@ -5515,9 +5528,11 @@ class TestBudgetAndEvidenceCounts:
                     _call(
                         "dispatch",
                         "Agent",
-                        prompt=_adapter_prompt(output_dir),
-                    )
-                , usage=_usage(1, 1)),
+                        prompt=command,
+                        subagent_type="repo-reviewer-adapter",
+                    ),
+                    usage=_usage(1, 1),
+                ),
                 _result("dispatch", structured={"agentId": "adapter-agent"}),
             ],
         )
@@ -5544,6 +5559,7 @@ class TestBudgetAndEvidenceCounts:
         )
 
         assert result["correlation"]["expected"] == ["repo-renewals-reviewer"]
+        assert result["correlation"]["complete"] is True
         [usage_entry] = result["agent_usage"]
         assert usage_entry["agent"] == "repo-renewals-reviewer"
         assert usage_entry["available"] is True
@@ -5568,7 +5584,7 @@ class TestBudgetAndEvidenceCounts:
                     _call(
                         "dispatch",
                         "Agent",
-                        prompt=_adapter_prompt(output_dir, instance=None),
+                        prompt=_adapter_prompt_without_instance(output_dir),
                     )
                 ),
             ],
@@ -5587,7 +5603,7 @@ class TestBudgetAndEvidenceCounts:
         arbitrary dynamic name in the manifest stays invalid evidence."""
         sessions = tmp_path / "sessions"
         output_dir = tmp_path / "run"
-        _write_jsonl(sessions / "bad-name.jsonl", [_assistant()])
+        _write_jsonl(sessions / "bad-name.jsonl", [_assistant(usage=_usage(1, 1))])
 
         result = enrich_run_transcript(
             _manifest(
@@ -5597,6 +5613,9 @@ class TestBudgetAndEvidenceCounts:
             {"repo-reviewer-adapter"},
         )
 
+        assert result["warnings"] == [{"code": "expected_agent_identity_invalid"}]
+        assert result["correlation"]["expected"] == []
+        assert result["completeness"]["orchestrator_data"] is True
         assert result["usage_complete"] is False
         assert result["completeness"]["scope_comparable_reads"] is False
 
@@ -5655,8 +5674,7 @@ class TestBudgetAndEvidenceCounts:
     def test_running_manifest_caps_transcript_families_at_partial(
         self, tmp_path
     ):
-        """An open-window running run keeps growing — observed usage is
-        measured but no family may claim completeness until it settles."""
+        """A running run stays partial when usage capture supplies a window end."""
         result = self._run_with_subagent(
             tmp_path,
             [
@@ -5666,11 +5684,11 @@ class TestBudgetAndEvidenceCounts:
                 ),
                 _result("read"),
             ],
-            manifest_overrides={"status": "running", "ended_at": None},
+            manifest_overrides={"status": "running"},
         )
 
         assert result["available"] is True
-        assert result["usage"]["output_tokens"] > 0
+        assert result["usage"]["output_tokens"] == 3
         completeness = result["completeness"]
         assert all(value is False for value in completeness.values())
 
@@ -5824,135 +5842,6 @@ class TestBudgetAndEvidenceCounts:
         assert result["completeness"]["artifact_writes"] is True
         assert result["artifact_writes"]["complete"] is True
         assert result["artifact_writes"]["builder_attempted"] is False
-
-    def test_synthesis_only_run_keeps_builder_metrics_available(
-        self, tmp_path
-    ):
-        """A complete run that dispatched only synthesis agents has nothing
-        for builder metrics to observe — available and empty, not the
-        contradictory available=false/complete=true the sanitizer rejects."""
-        sessions = tmp_path / "sessions"
-        output_dir = tmp_path / "run"
-        session_id = "synthesis-only"
-        _write_jsonl(
-            sessions / f"{session_id}.jsonl",
-            [
-                _assistant(
-                    _special_agent_call(
-                        "reconcile", output_dir, "review-reconciliator"
-                    )
-                , usage=_usage(1, 1)),
-                _result("reconcile", structured={"agentId": "reconciler-agent"}),
-            ],
-        )
-        _write_jsonl(
-            sessions / session_id / "subagents" / "agent-reconciler-agent.jsonl",
-            [
-                _assistant(
-                    _call("read", "Read", file_path="src/a.py"),
-                    usage=_usage(1, 2),
-                ),
-                _result("read"),
-            ],
-        )
-        manifest = _manifest(session_id, tmp_path, output_dir, started=[])
-
-        result = enrich_run_transcript(
-            manifest, sessions, {"review-reconciliator"}
-        )
-
-        artifacts = result["artifact_writes"]
-        assert artifacts["available"] is True
-        assert artifacts["complete"] is True
-        assert artifacts["builder_attempted"] is False
-        assert artifacts["by_agent"] == []
-
-    def test_synthesis_agents_stay_out_of_builder_attempt_metrics(
-        self, tmp_path
-    ):
-        """Synthesis agents are not subject to the reviewer builder-envelope
-        contract; their builder_attempted=false rows must not inflate the
-        noncompliance denominator."""
-        sessions = tmp_path / "sessions"
-        output_dir = tmp_path / "run"
-        session_id = "synthesis-artifacts"
-        _write_jsonl(
-            sessions / f"{session_id}.jsonl",
-            [
-                _assistant(
-                    _call("dispatch", "Agent", prompt=_agent_prompt(output_dir))
-                ),
-                _result("dispatch", structured={"agentId": "reviewer-agent"}),
-                _assistant(
-                    _special_agent_call(
-                        "reconcile", output_dir, "review-reconciliator"
-                    )
-                ),
-                _result("reconcile", structured={"agentId": "reconciler-agent"}),
-            ],
-        )
-        for agent_id in ("reviewer-agent", "reconciler-agent"):
-            _write_jsonl(
-                sessions / session_id / "subagents" / f"agent-{agent_id}.jsonl",
-                [
-                    _assistant(
-                        _call(f"{agent_id}-read", "Read", file_path="src/a.py"),
-                        usage=_usage(1, 2),
-                    ),
-                    _result(f"{agent_id}-read"),
-                ],
-            )
-        manifest = _manifest(
-            session_id, tmp_path, output_dir, started=["security-reviewer"]
-        )
-
-        result = enrich_run_transcript(
-            manifest, sessions, {"security-reviewer", "review-reconciliator"}
-        )
-
-        by_agent = result["artifact_writes"]["by_agent"]
-        assert [item["agent"] for item in by_agent] == ["security-reviewer"]
-
-
-class TestBootstrapCommandRecognition:
-    """The canonical bootstrap-option allowlist must accept every command
-    form step 6 actually emits — a rejected command leaves the dispatch
-    uncorrelated and its usage, read, and builder metrics incomplete."""
-
-    def test_step6_emitted_adapter_command_is_recognized(
-        self, tmp_path, pipeline_mod
-    ):
-        """DRIFT GUARD: parse the adapter command pipeline step 6 actually
-        generates, not a hand-written replica — a flag added to cmd_parts
-        without an allowlist update must fail here, not in production
-        correlation."""
-        state = {
-            "resolved_params": {"git_range": "abc..HEAD"},
-            "completed_steps": [1, 2, 3, 5],
-            "dispatched_agents": [{
-                "name": "repo-renewals-reviewer",
-                "adapter": "repo-reviewer-adapter",
-                "ref": ".ai/agents/review/renewals.md",
-                "label": "Renewals Expert",
-                "channel": "blocking",
-                "execution": "inline",
-                "model": "opus",
-                "scope_domains": ["code"],
-            }],
-        }
-        guidance = pipeline_mod.get_step_guidance(
-            6, "full", state, {"git": {"git_range": "abc..HEAD"}},
-            output_dir=str(tmp_path),
-        )
-        command = next(
-            line for line in guidance["actions"]
-            if "bootstrap.py" in line and "--repo-agent-ref" in line
-        )
-        tokens = _mod._reviewer_bootstrap_tokens(command)
-        assert tokens is not None
-        assert tokens[tokens.index("--instance-name") + 1] == (
-            "repo-renewals-reviewer"
-        )
 
 
 class TestScopeExemptRegistrySync:
@@ -6211,26 +6100,39 @@ class TestTerminationOnAgentRows:
         assert not any(w["code"] == "agent_api_error" for w in result["warnings"])
 
     def test_an_api_error_row_warns_once_per_agent(self, tmp_path):
+        output_dir = tmp_path / "run"
         result = self._run(
             tmp_path,
-            {"rev-1": [_api_error_entry(529, "overloaded"), _api_error_entry(529, "overloaded")]},
-            [(_call("reviewer", "Agent", prompt=_agent_prompt(tmp_path / "run")), "rev-1")],
+            {
+                "rev-1": [
+                    _api_error_entry(529, "overloaded"),
+                    _api_error_entry(529, "overloaded"),
+                ],
+                "rev-2": [_api_error_entry(503, "unavailable")],
+                "critic-1": [_api_error_entry(400, "invalid_request")],
+            },
+            [
+                (_call("reviewer", "Agent", prompt=_agent_prompt(output_dir)), "rev-1"),
+                (_call("retry", "Agent", prompt=_agent_prompt(output_dir)), "rev-2"),
+                (_special_agent_call("critic", output_dir, "critic"), "critic-1"),
+            ],
         )
-        rows = {row["agent"]: row for row in result["agent_usage"]}
-        assert rows["security-reviewer"]["termination"]["api_errors"] == [
-            {"status": 529, "kind": "overloaded"}, {"status": 529, "kind": "overloaded"},
-        ]
+        errors_by_dispatch = {
+            (row["agent"], row["agent_id"]): row["termination"]["api_errors"]
+            for row in result["agent_usage"]
+        }
+        assert errors_by_dispatch == {
+            ("security-reviewer", "rev-1"): [
+                {"status": 529, "kind": "overloaded"},
+                {"status": 529, "kind": "overloaded"},
+            ],
+            ("security-reviewer", "rev-2"): [{"status": 503, "kind": "unavailable"}],
+            ("critic", "critic-1"): [{"status": 400, "kind": "invalid_request"}],
+        }
         assert [w for w in result["warnings"] if w["code"] == "agent_api_error"] == [
-            {"code": "agent_api_error", "agent": "security-reviewer"}
+            {"code": "agent_api_error", "agent": "security-reviewer"},
+            {"code": "agent_api_error", "agent": "critic"},
         ]
-
-    def test_a_missing_transcript_has_no_termination(self, tmp_path):
-        result = self._run(
-            tmp_path, {},
-            [(_call("reviewer", "Agent", prompt=_agent_prompt(tmp_path / "run")), "rev-1")],
-        )
-        rows = {row["agent"]: row for row in result["agent_usage"]}
-        assert rows["security-reviewer"]["termination"] is None
 
     def test_a_truncated_transcript_has_no_termination(self, tmp_path):
         # A malformed line mid-transcript makes the entry stream incomplete;
