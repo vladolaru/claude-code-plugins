@@ -153,7 +153,7 @@ class TestDismissalDisciplineContract:
         )[1].split("\n## ", 1)[0]
         frequency_rule = discipline.partition("**Frequency claims")[2].partition("\n")[0]
 
-        assert "file:line" in frequency_rule
+        assert "file:line structural reason" in frequency_rule
 
 
 class TestConfirmedNoteMovesSeverity:
@@ -213,6 +213,7 @@ class TestUnchangedCallerScopeContract:
 
         assert "`debug`" in observable
         assert "not detection" in observable
+        assert "invisible unless" in observable
 
 
 # The cross-validators, codex-reviewer.md and gemini-reviewer.md, carry a
