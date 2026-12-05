@@ -49,6 +49,7 @@ CAPTURE_COMMANDS = [
 ]
 
 SKILL_PATH = SKILLS_DIR / "knowledge-capture" / "SKILL.md"
+MARKDOWN_EMPHASIS = r"\*{1,2}|_{1,2}"
 
 
 # ---------------------------------------------------------------------------
@@ -73,12 +74,20 @@ def _command_step(content: str, number: str) -> str:
         re.MULTILINE | re.DOTALL,
     )
     assert match, f"Missing command step {number}"
-    # Ignore inline Markdown emphasis in the authored step text.
-    return re.sub(r"(?<!\w)(\*{1,2}|_{1,2})(?=\S)(.+?)(?<=\S)\1(?!\w)", r"\2", match[1])
+    return match[1]
+
+
+def _markdown_label(label: str) -> str:
+    """Match a label with optional paired Markdown emphasis."""
+    return rf"(?P<emphasis>{MARKDOWN_EMPHASIS}|){re.escape(label)}(?P=emphasis)"
 
 
 def _question_options(step: str) -> dict[str, str]:
-    return dict(re.findall(r"^[+*-][ \t]+(.+?)[ \t]+[—–-][ \t]+(.+)$", step, re.MULTILINE))
+    entries = re.findall(r"^[+*-][ \t]+(.+?)[ \t]+[—–-][ \t]+(.+)$", step, re.MULTILINE)
+    return {
+        re.sub(rf"^({MARKDOWN_EMPHASIS})(.+)\1$", r"\2", label): action
+        for label, action in entries
+    }
 
 
 def _parse_frontmatter(content: str) -> dict:
@@ -472,11 +481,17 @@ class TestGrokRouter:
 
     def test_decision_uses_decision_format(self):
         delegation = _command_step(_read_command("grok.md"), "4")
-        decisions = re.findall(r"^[+*-][ \t]+Decision[ \t]*→[ \t]*(.+)$", delegation, re.MULTILINE)
+        decision_label = _markdown_label("Decision")
+        decisions = list(re.finditer(
+            rf"^[+*-][ \t]+{decision_label}[ \t]*→[ \t]*(?P<instructions>.+)$",
+            delegation,
+            re.MULTILINE,
+        ))
         assert len(decisions) == 1, "grok.md: expected one Decision delegation"
-        decision = decisions[0]
+        decision = decisions[0]["instructions"]
         assert "Execute the `/dex:learn` flow" in decision
-        assert "use the Decision Format from the `knowledge-capture` skill" in decision
+        decision_format = _markdown_label("Decision Format")
+        assert re.search(rf"use the {decision_format} from the `knowledge-capture` skill", decision)
         assert "write to `.claude/docs/decisions/`" in decision
         assert "skip the promotion step" in decision
 
@@ -801,11 +816,13 @@ class TestCrossCutting:
     def test_capture_commands_reference_skill(self, command):
         content = _read_command(command)
         discovery = _command_step(content, "1")
-        assert "Follow the Project Discovery steps from the `knowledge-capture` skill" in discovery, command
+        project_discovery = _markdown_label("Project Discovery")
+        assert re.search(rf"Follow the {project_discovery} steps from the `knowledge-capture` skill", discovery), command
         if command != "sharpen.md":
             extraction = _command_step(content, "2")
             assert "Run the `<pre_extraction_analysis>` from the `knowledge-capture` skill" in extraction, command
-            assert "Knowledge Extraction from Conversation guidance in the `knowledge-capture` skill" in extraction, command
+            guidance = _markdown_label("Knowledge Extraction from Conversation")
+            assert re.search(rf"{guidance} guidance in the `knowledge-capture` skill", extraction), command
 
     @pytest.mark.parametrize("command", CAPTURE_COMMANDS)
     def test_capture_commands_offer_scaffolding(self, command):
