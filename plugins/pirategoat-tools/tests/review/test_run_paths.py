@@ -3,12 +3,14 @@
 import fcntl
 import json
 import os
+import selectors
 import stat
 import subprocess
 import sys
-import time
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -181,32 +183,22 @@ class TestAllocateRunDir:
         run = run_paths.allocate_run_dir(target)
         assert run_paths.latest_run_dir(target) == run
 
-    def test_two_allocations_in_one_second_get_distinct_ids(self, home):
-        target = run_paths.target_dir("branch", "/r", "feat-x")
-        a = run_paths.allocate_run_dir(target)
-        b = run_paths.allocate_run_dir(target)
-        assert a != b
-
     def test_suffix_exhaustion_keeps_run_id_within_four_hex_digits(self, home, monkeypatch):
-        timestamps = iter((datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc),
-                           datetime(2026, 1, 2, 3, 4, 6, tzinfo=timezone.utc)))
-
         class FrozenDateTime(datetime):
             @classmethod
             def now(cls, tz):
-                return next(timestamps)
+                return datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
 
         monkeypatch.setattr(run_paths, "datetime", FrozenDateTime)
+        monkeypatch.setattr(run_paths.secrets, "token_hex", lambda _size: "1000")
         target = run_paths.target_dir("branch", "/r", "feat-x")
         runs = target / "runs"
         runs.mkdir(parents=True)
-        exhausted = runs / "20260102T030405Z-ffff"
-        exhausted.mkdir()
+        (runs / "20260102T030405Z-ffff").mkdir()
 
         run = run_paths.allocate_run_dir(target)
 
-        assert run != exhausted
-        assert run_paths.RUN_ID_RE.match(run.name)
+        assert run.name == "20260102T030406Z-1000"
 
     def test_retries_when_the_selected_run_id_collides(
         self, home, monkeypatch
@@ -266,35 +258,42 @@ class TestAllocateRunDir:
         target = run_paths.target_dir("branch", "/r", "feat-x")
         target.mkdir(parents=True)
         lock_path = target / ".run-allocation.lock"
-        lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
-        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        monkeypatch.setattr(
-            run_paths, "_ALLOCATION_LOCK_TIMEOUT_SECONDS", 0.05, raising=False
-        )
-        started = time.monotonic()
-        try:
+        timeout = 0.025
+        now = 0.0
+
+        def advance_clock(seconds):
+            nonlocal now
+            assert seconds > 0 and now + seconds <= timeout, (
+                "allocator tried to wait past its lock deadline"
+            )
+            now += seconds
+
+        monkeypatch.setattr(run_paths, "_ALLOCATION_LOCK_TIMEOUT_SECONDS", timeout)
+        monkeypatch.setattr(run_paths, "time", SimpleNamespace(
+            monotonic=lambda: now, sleep=advance_clock,
+        ))
+
+        with lock_path.open("wb") as lock_file:
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
             with pytest.raises(TimeoutError, match="allocator lock"):
                 run_paths.allocate_run_dir(target)
-        finally:
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
-            os.close(lock_fd)
+            assert now == timeout
+            assert not (target / "runs").exists()
 
-        assert time.monotonic() - started < 1
-        assert not (target / "runs").exists()
         assert run_paths.allocate_run_dir(target).is_dir()
 
     def test_concurrent_processes_preserve_allocation_order_and_retention(
         self, home, tmp_path
     ):
         target = run_paths.target_dir("branch", "/r", "feat-x")
-        (target / "runs").mkdir(parents=True)
-        gate = tmp_path / "start"
-        ready_dir = tmp_path / "ready"
-        ready_dir.mkdir()
-        scripts_dir = SCRIPT.parents[1]
-        worker = """
+        runs = target / "runs"
+        runs.mkdir(parents=True)
+        old_ids = [f"20260101T030405Z-{index:04x}" for index in range(run_paths.KEEP_RUNS - 1)]
+        for run_id in old_ids:
+            (runs / run_id).mkdir()
+
+        worker = r"""
 import sys
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -302,81 +301,88 @@ sys.path.insert(0, sys.argv[1])
 from review import run_paths
 
 target = Path(sys.argv[2])
-gate = Path(sys.argv[3])
-ready = Path(sys.argv[4])
-suffix = sys.argv[5]
-delay = float(sys.argv[6])
+suffix = sys.argv[3]
+
 
 class FrozenDateTime(datetime):
     @classmethod
     def now(cls, tz):
         return datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
 
+
 run_paths.datetime = FrozenDateTime
 run_paths.secrets.token_hex = lambda _size: suffix
-real_iterdir = Path.iterdir
-slowed = False
+scan_runs = run_paths._run_dirs
+reported = False
 
-def slow_first_scan(path):
-    global slowed
-    entries = list(real_iterdir(path))
-    if path == target / "runs" and not slowed:
-        slowed = True
-        time.sleep(delay)
-    return iter(entries)
 
-Path.iterdir = slow_first_scan
-ready.touch()
-deadline = time.monotonic() + 5
-while not gate.exists():
-    if time.monotonic() >= deadline:
-        raise TimeoutError("start gate")
-    time.sleep(0.005)
+def report_phase(phase):
+    global reported
+    if not reported:
+        reported = True
+        print(phase, flush=True)
+        if sys.stdin.readline() != "continue\n":
+            raise RuntimeError("coordinator closed the allocation gate")
+
+
+def scan_then_pause(path):
+    children = scan_runs(path)
+    report_phase("scanned runs")
+    return children
+
+
+run_paths._run_dirs = scan_then_pause
+run_paths.time.sleep = lambda _seconds: report_phase("lock blocked")
 print(run_paths.allocate_run_dir(target))
 """
-        suffixes = [
-            "f000", "e000", "d000", "c000", "b000", "a000",
-            "9000", "8000", "7000", "6000", "5000", "4000",
-        ]
-        processes = [
-            subprocess.Popen(
-                [
-                    sys.executable,
-                    "-c",
-                    worker,
-                    str(scripts_dir),
-                    str(target),
-                    str(gate),
-                    str(ready_dir / str(index)),
-                    suffix,
-                    str(0.1 + index * 0.01),
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            for index, suffix in enumerate(suffixes)
-        ]
-        deadline = time.monotonic() + 5
-        while len(list(ready_dir.iterdir())) != len(processes):
-            if time.monotonic() >= deadline:
-                pytest.fail("concurrent allocators did not reach the start gate")
-            time.sleep(0.005)
-        gate.touch()
-        results = [process.communicate(timeout=15) for process in processes]
 
-        assert [
-            (process.returncode, stderr)
-            for process, (_stdout, stderr) in zip(processes, results)
-        ] == [(0, "")] * len(processes)
-        survivors = sorted(
-            path for path in (target / "runs").iterdir()
-            if path.is_dir() and run_paths.RUN_ID_RE.match(path.name)
-        )
-        creation_order = sorted(survivors, key=lambda path: path.stat().st_mtime_ns)
-        assert len(survivors) == run_paths.KEEP_RUNS
-        assert creation_order == survivors
-        assert run_paths.latest_run_dir(target) == survivors[-1]
+        def stop(process):
+            if process.poll() is None:
+                process.kill()
+            process.communicate()
+
+        def start(suffix, children):
+            process = subprocess.Popen(
+                [sys.executable, "-c", worker, str(SCRIPT.parents[1]), str(target), suffix],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, cwd=tmp_path,
+            )
+            children.callback(stop, process)
+            return process
+
+        def await_phase(process):
+            with selectors.DefaultSelector() as selector:
+                selector.register(process.stdout, selectors.EVENT_READ)
+                if not selector.select(timeout=5):
+                    pytest.fail("allocator did not report its lock or scan phase")
+            phase = process.stdout.readline().strip()
+            if not phase:
+                _, stderr = process.communicate(timeout=5)
+                pytest.fail(f"allocator exited before reaching its lock or scan: {stderr}")
+            return phase
+
+        def finish(process):
+            stdout, stderr = process.communicate(input="continue\n", timeout=5)
+            assert process.returncode == 0, stderr
+            return Path(stdout.strip())
+
+        with ExitStack() as children:
+            first = start("f000", children)
+            assert await_phase(first) == "scanned runs"
+            second = start("1000", children)
+            second_phase = await_phase(second)
+            # If the second allocator bypasses the lock it has already taken
+            # a stale snapshot. Either way, finish the first allocation first.
+            first_run = finish(first)
+            second_run = finish(second)
+
+        assert first_run == runs / "20260102T030405Z-f000"
+        assert second_run == runs / "20260102T030405Z-f001"
+        assert second_phase == "lock blocked"
+        assert sorted(path.name for path in runs.iterdir()) == [
+            *old_ids[1:], first_run.name, second_run.name,
+        ]
+        assert run_paths.latest_run_dir(target) == second_run
 
 
 class TestPruneRuns:

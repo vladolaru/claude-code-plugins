@@ -14,6 +14,7 @@ from review.evidence_manifest import build_evidence_manifest
 from review.findings_ledger import DROP_REASONS_FINDING, NOTE_OUTCOMES
 from review.verdict_rules import VALID_SEVERITIES
 
+from helpers.directory_lock import contend_during_write
 from helpers.gh_shim import (
     gh_call_argv,
     gh_requests,
@@ -169,26 +170,30 @@ class TestConsentStore:
         assert not user_config_file(tmp_path / "xdg").exists()
 
     def test_concurrent_records_preserve_every_choice(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-threads"))
-        import threading
+        config_home = tmp_path / "xdg-threads"
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(config_home))
+        load_settings = telemetry_share.load_user_settings
 
-        repos = [f"github.com/acme/widget-{index}" for index in range(16)]
-        threads = [
-            threading.Thread(
-                target=telemetry_share.record_repo, args=(repo, "include")
-            )
-            for repo in repos
-        ]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
+        def pause_before_write(pause):
+            def load_then_pause():
+                settings = load_settings()
+                pause()
+                return settings
 
-        settings = json.loads(
-            user_config_file(tmp_path / "xdg-threads").read_text(encoding="utf-8")
+            monkeypatch.setattr(telemetry_share, "load_user_settings", load_then_pause)
+
+        _, second = contend_during_write(
+            monkeypatch,
+            lambda: telemetry_share.record_repo("github.com/acme/widget-a", "include"),
+            lambda: telemetry_share.record_repo("github.com/acme/widget-b", "exclude"),
+            pause_before_write,
         )
+        second.result()
+
+        settings = json.loads(user_config_file(config_home).read_text(encoding="utf-8"))
         assert settings["telemetry"]["repos"] == {
-            repo: "include" for repo in repos
+            "github.com/acme/widget-a": "include",
+            "github.com/acme/widget-b": "exclude",
         }
 
     def test_malformed_config_shapes_read_as_unset(self, tmp_path):

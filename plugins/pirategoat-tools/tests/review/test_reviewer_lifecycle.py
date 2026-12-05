@@ -1,9 +1,6 @@
 """Canonical mutable-draft and immutable-final review lifecycle contracts."""
 
-import contextlib
 import json
-import threading
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -22,6 +19,7 @@ from review.reviewer_lifecycle import (
 from review.run_paths import artifact_path
 from review.telemetry import ReviewTelemetry
 
+from helpers.directory_lock import contend_during_write
 from helpers.review_fixtures import write_canonical_assignment
 
 
@@ -373,42 +371,27 @@ class TestFinalization:
     def test_close_and_save_serialize_on_the_same_directory_lock(
         self, tmp_path, monkeypatch
     ):
-        assert output_mod.output_dir_lock is lifecycle_mod.output_dir_lock
         _write_assignment(tmp_path)
         builder = _open_builder(tmp_path)
-        mutex = threading.Lock()
-        close_holds_lock = threading.Event()
-        release_close = threading.Event()
-        save_reached_lock = threading.Event()
+        write_json = lifecycle_mod.atomic_write_json
 
-        @contextlib.contextmanager
-        def close_lock(_output_dir):
-            with mutex:
-                close_holds_lock.set()
-                assert release_close.wait(timeout=5)
-                yield
+        def pause_before_write(pause):
+            def pause_then_write(path, data):
+                pause()
+                return write_json(path, data)
 
-        @contextlib.contextmanager
-        def save_lock(_output_dir):
-            save_reached_lock.set()
-            with mutex:
-                yield
+            monkeypatch.setattr(lifecycle_mod, "atomic_write_json", pause_then_write)
 
-        monkeypatch.setattr(lifecycle_mod, "output_dir_lock", close_lock)
-        monkeypatch.setattr(output_mod, "output_dir_lock", save_lock)
+        closed, save = contend_during_write(
+            monkeypatch,
+            lambda: close_review_intake(str(tmp_path), ["code-reviewer"]),
+            builder.save_draft,
+            pause_before_write,
+        )
 
-        with ThreadPoolExecutor(max_workers=2) as executor:
-            close_future = executor.submit(
-                close_review_intake, str(tmp_path), ["code-reviewer"]
-            )
-            assert close_holds_lock.wait(timeout=5)
-            save_future = executor.submit(builder.save_draft)
-            assert save_reached_lock.wait(timeout=5)
-            assert not save_future.done()
-            release_close.set()
-            close_future.result(timeout=5)
-            with pytest.raises(ValueError, match="intake"):
-                save_future.result(timeout=5)
+        assert closed["status"] == "closed"
+        with pytest.raises(ValueError, match="review intake is closed"):
+            save.result()
 
         assert not Path(review_paths(tmp_path, "code").draft).exists()
 

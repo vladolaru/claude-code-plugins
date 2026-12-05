@@ -6,8 +6,6 @@ import json
 import re
 import subprocess
 import sys
-import threading
-from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -28,6 +26,7 @@ from helpers.critic_seeds import (
     _write_findings,
 )
 from helpers import ts_schema
+from helpers.directory_lock import contend_during_write
 from helpers.review_fixtures import artifact_file as _artifact
 from helpers.review_fixtures import (
     apply_schema,
@@ -2471,78 +2470,36 @@ class TestPublicationAndAdjudicationShareOneLock:
                 "rationale": "New source evidence.",
             }],
         }))
-        lock = threading.Lock()
-        save_inside_write = threading.Event()
-        adjudicate_reached_lock = threading.Event()
-        release_save = threading.Event()
-        real_write = critic_adjustments_module.write_critic_verdict
+        original_ledger = _ledger(tmp_path)
+        invalidate_marker = critic_module._invalidate_verdict_commit_marker
 
-        @contextmanager
-        def thread_lock(_output_dir):
-            if threading.current_thread().name == "adjudicate":
-                adjudicate_reached_lock.set()
-            with lock:
-                yield
+        def pause_before_write(pause):
+            def pause_then_invalidate(output_dir):
+                pause()
+                return invalidate_marker(output_dir)
 
-        def blocking_write(output_dir, verdict, proposal):
-            if threading.current_thread().name == "critic-save":
-                save_inside_write.set()
-                assert release_save.wait(timeout=5)
-            return real_write(output_dir, verdict, proposal)
-
-        monkeypatch.setattr(
-            critic_adjustments_module.atomic_io,
-            "output_dir_lock",
-            thread_lock,
-        )
-        monkeypatch.setattr(
-            critic_adjustments_module, "write_critic_verdict", blocking_write
-        )
-        monkeypatch.setattr(
-            critic_module.critic_adjustments, "write_critic_verdict",
-            blocking_write, raising=False,
-        )
-
-        results = {}
+            monkeypatch.setattr(
+                critic_module, "_invalidate_verdict_commit_marker", pause_then_invalidate
+            )
 
         def run_save():
-            results["save"] = critic_module.run_save(type("Args", (), {
+            return critic_module.run_save(type("Args", (), {
                 "output_dir": str(tmp_path),
                 "verdict": "REVISE",
                 "findings": str(findings_source),
                 "adjustments": str(proposal_source),
             })())
 
-        def run_adjudicate():
-            try:
-                results["adjudicated"] = _adjudicate(
-                    tmp_path, old_ids, verified=(0,)
-                )
-            except ValueError as error:
-                results["error"] = str(error)
-
-        save_thread = threading.Thread(target=run_save, name="critic-save")
-        adjudicate_thread = threading.Thread(
-            target=run_adjudicate, name="adjudicate"
+        save_result, adjudication = contend_during_write(
+            monkeypatch, run_save,
+            lambda: _adjudicate(tmp_path, old_ids, verified=(0,)),
+            pause_before_write,
         )
-        save_thread.start()
-        assert save_inside_write.wait(timeout=5)
-        adjudicate_thread.start()
-        # `adjudicate_reached_lock` fires the instant the adjudicate thread
-        # calls `output_dir_lock`, before it blocks trying to acquire the
-        # real lock `blocking_write` still holds — so the thread cannot
-        # have produced a result yet, with no sleep needed to prove it.
-        assert adjudicate_reached_lock.wait(timeout=5)
-        assert adjudicate_thread.is_alive()
-        assert "adjudicated" not in results and "error" not in results
-        release_save.set()
-        save_thread.join(timeout=5)
-        adjudicate_thread.join(timeout=5)
 
-        assert results["save"] == 0
-        assert "error" in results, (
-            "the superseded proposal's ids are not in the new one"
-        )
+        assert save_result == 0
+        with pytest.raises(ValueError, match="unknown adjustment id"):
+            adjudication.result()
+        assert _ledger(tmp_path) == original_ledger
         proposal = json.loads(
             _artifact(tmp_path, "critic_adjustments").read_text()
         )
