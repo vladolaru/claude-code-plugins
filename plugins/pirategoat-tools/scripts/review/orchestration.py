@@ -2140,29 +2140,45 @@ def _orchestrate_step_11(mode, config, state, context, output_dir):
     # lasted, which is the artifact a hung run previously never produced.
     synthesis_lifecycle.observe(output_dir, finalize=True)
 
-    # Read critic verdict from file (written by the orchestrator at step 10
-    # when the critic ran, by the pipeline itself on the quick skip), through
-    # critic_adjustments.py's own presentation wrapper — one parser and
-    # one SKIPPED/missing → "unavailable" mapping, shared with (and kept
-    # in sync with) the raw reader `adjudicate()`'s gate uses.
-    state["critic_verdict"] = critic_adjustments.critic_verdict_for_state(
-        output_dir
-    )
-
-    critic_verdict = state["critic_verdict"]
-
-    changed_csv = context.get("git", {}).get("changed_files_csv", "")
-    state["critic_prose_paths_outside_diff"] = _critic_prose_paths_outside_diff(
-        output_dir,
-        [f.strip() for f in changed_csv.split(",") if f.strip()],
-    )
-
     findings_path = artifact_path(output_dir, "review_findings_json")
     # The step's one read of the ledger, and therefore its one authority on
     # whether a ledger exists. Everything below asks this result, never the
     # filesystem a second time.
     read = critic_adjustments.read_findings_file(findings_path)
     degradation_records = []
+
+    # An abstention's ledger is the fact: nothing was reviewed, so there was
+    # nothing for a critic to stress-test, and any critic artifact or marker
+    # in the directory is an earlier attempt's. The critic is not consulted
+    # at all: no ESCALATE override, no dispatched-critic degradation, and
+    # its verdict and prose read as for a run whose critic never ran.
+    critic_consulted = not (
+        read.status == critic_adjustments.FINDINGS_READ_OK
+        and read.findings["verdict"] == NOT_APPLICABLE_VERDICT
+    )
+
+    # Read critic verdict from file (written by the orchestrator at step 10
+    # when the critic ran, by the pipeline itself on the quick skip), through
+    # critic_adjustments.py's own presentation wrapper — one parser and
+    # one SKIPPED/missing → "unavailable" mapping, shared with (and kept
+    # in sync with) the raw reader `adjudicate()`'s gate uses.
+    state["critic_verdict"] = (
+        critic_adjustments.critic_verdict_for_state(output_dir)
+        if critic_consulted
+        else "unavailable"
+    )
+
+    critic_verdict = state["critic_verdict"]
+
+    changed_csv = context.get("git", {}).get("changed_files_csv", "")
+    state["critic_prose_paths_outside_diff"] = (
+        _critic_prose_paths_outside_diff(
+            output_dir,
+            [f.strip() for f in changed_csv.split(",") if f.strip()],
+        )
+        if critic_consulted
+        else None
+    )
 
     # Critic-absence honesty, keyed on the DISPATCH MARKER and the usable
     # verdict — never on whether some file exists.
@@ -2185,9 +2201,11 @@ def _orchestrate_step_11(mode, config, state, context, output_dir):
     # the compliant run for hiding the same lost stress test. Both rows of
     # that table are the same fact, so both land here. (The step-10
     # briefing no longer asks for that stand-in either.)
-    critic_dispatched = os.path.isfile(synthesis_lifecycle.marker_path(
-        output_dir, synthesis_lifecycle.DECISION_CRITIC
-    ))
+    critic_dispatched = critic_consulted and os.path.isfile(
+        synthesis_lifecycle.marker_path(
+            output_dir, synthesis_lifecycle.DECISION_CRITIC
+        )
+    )
     if critic_dispatched and critic_verdict == "unavailable":
         _record_step_11_degradation(
             degradation_records,

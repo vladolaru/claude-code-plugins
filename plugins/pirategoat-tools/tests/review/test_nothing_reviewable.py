@@ -11,10 +11,10 @@ import sys
 
 import pytest
 
-from helpers.critic_seeds import _write_findings
+from helpers.critic_seeds import _publish_verdict, _write_findings
 from helpers.pipeline_process import add_commit, init_repo
 from helpers.review_fixtures import artifact_file as _artifact
-from review import critic_adjustments, findings_save, run_paths
+from review import critic_adjustments, findings_save, run_paths, synthesis_lifecycle
 from review import orchestration as orchestration_mod
 
 REASON = (
@@ -137,8 +137,23 @@ def isolated_cwd(tmp_path, monkeypatch):
 
 
 class TestStepElevenPublishesTheAbstention:
-    def test_not_applicable_is_a_successful_run(self, tmp_path, isolated_cwd):
+    @pytest.mark.parametrize("earlier_critic", [
+        None,
+        pytest.param("ESCALATE", id="an-earlier-attempts-escalate"),
+        pytest.param("dispatched", id="an-earlier-attempts-silent-critic"),
+    ])
+    def test_not_applicable_is_a_successful_run(
+        self, tmp_path, isolated_cwd, earlier_critic
+    ):
+        """An abstention had nothing for a critic to stress-test, so files an
+        earlier attempt's critic left neither override nor degrade it."""
         out = str(tmp_path)
+        if earlier_critic == "ESCALATE":
+            _publish_verdict(tmp_path, "ESCALATE")
+        elif earlier_critic == "dispatched":
+            synthesis_lifecycle.mark_dispatched(
+                out, synthesis_lifecycle.DECISION_CRITIC
+            )
         findings_save.save_not_applicable(out, "852", REASON)
         state = {"nothing_reviewable": {"skip_reason": REASON}}
         report = run_paths.artifact_path(out, "review_report")
@@ -152,6 +167,7 @@ class TestStepElevenPublishesTheAbstention:
         assert result["verdict_source"] == "findings ledger"
         assert result["status"] == "success"
         assert result["degradation_notes"] == []
+        assert result["critic_verdict"] == "unavailable"
 
     def test_the_record_says_nothing_was_reviewed(self, tmp_path):
         out = str(tmp_path)
@@ -273,6 +289,30 @@ class TestRoutingAroundTheSkippedSteps:
         }
         assert {step: skipped.get(step) for step in (6, 8, 9, 10)} == {
             step: "has_reviewable_files" for step in (6, 8, 9, 10)
+        }
+
+    def test_a_reviewable_rerun_of_step_five_takes_back_the_skips(
+        self, pipeline_mod, tmp_path, monkeypatch
+    ):
+        """The skip record follows the current route: a step-5 rerun over a
+        range that now holds code re-decides every later step."""
+        out = _lockfile_only_run(pipeline_mod, monkeypatch, tmp_path)
+        _run_step(pipeline_mod, monkeypatch, 7, out)
+        add_commit(tmp_path / "repo", "app.py")
+        ctx = json.loads((out / "review-context.json").read_text())
+        ctx["git"].update(
+            git_range="HEAD~2..HEAD",
+            changed_files=["package-lock.json", "app.py"],
+            changed_files_csv="package-lock.json,app.py",
+        )
+        (out / "review-context.json").write_text(json.dumps(ctx))
+
+        _run_step(pipeline_mod, monkeypatch, 5, out)
+
+        state = json.loads(_artifact(out, "pipeline_state").read_text())
+        assert "nothing_reviewable" not in state
+        assert "has_reviewable_files" not in {
+            entry["condition"] for entry in state["skipped_steps"]
         }
 
     @pytest.mark.parametrize("step, next_step", [(6, 7), (8, 7), (10, 7)])

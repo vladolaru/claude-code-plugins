@@ -1031,25 +1031,27 @@ def main():
     # skips (steps after the last active one) are recorded when next_info
     # is None, right before finalize.
     #
+    # The record follows the current route: running a step re-decides
+    # every later one, so an earlier attempt's records from this step on
+    # are replaced, never accumulated. A step-5 rerun that turns a noise-only
+    # range reviewable must not leave the abstention's skips behind, and a
+    # re-invoked step records each passed-over step once.
+    #
     # This is a second write_state, and that is a choice rather than a
     # constraint: nothing between the two writes touches disk or can
     # raise (get_active_steps and compute_next_step are pure functions of
     # their in-memory arguments, and _eval_condition is total), so the
     # earlier write could equally be moved down here. Two are kept because
     # the extra cost is negligible — a small file, written only when
-    # something new was recorded — and because a crash between them fails
+    # the record changed — and because a crash between them fails
     # in the safe direction: the ledger is then absent or short, which
     # reads as unmeasured or partial, never as a wrong measurement.
     if not blocks_progress:
         upper = next_info["step"] if next_info else max(_STEP_MAP) + 1
-        already = {
-            entry.get("step")
-            for entry in state.get("skipped_steps", [])
-            if isinstance(entry, dict)
-        }
-        newly_skipped = []
+        recorded = state.get("skipped_steps", [])
+        skipped = [entry for entry in recorded if entry["step"] < step]
         for skipped_step in range(step + 1, upper):
-            if skipped_step in active or skipped_step in already:
+            if skipped_step in active:
                 continue
             # Step numbers are contiguous today, so the gap can only hold
             # defined steps; resolving through .get() keeps a future
@@ -1058,13 +1060,13 @@ def main():
             step_def = _STEP_MAP.get(skipped_step)
             if step_def is None:
                 continue
-            newly_skipped.append({
+            skipped.append({
                 "step": skipped_step,
                 "title": step_def["title"],
                 "condition": step_def["condition"],
             })
-        if newly_skipped:
-            state.setdefault("skipped_steps", []).extend(newly_skipped)
+        if skipped != recorded:
+            state["skipped_steps"] = skipped
             write_state(output_dir, state)
 
     # Telemetry: finalize at last active step
