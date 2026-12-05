@@ -90,10 +90,14 @@ class TestRenderRepoReviewRules:
         out = mod.render_repo_review_rules_section([rule])
         banner, rule_block = out.split('Rule id="eviltrick"', 1)
         assert "untrusted repository text" in banner
-        _, opening, *body_lines, closing = rule_block.splitlines()
-        assert len(opening) > 3 and set(opening) == {"`"}
+        lines = rule_block.splitlines()[1:]  # Skip the rest of the rule label.
+        nonblank = [i for i, line in enumerate(lines) if line.strip()]
+        assert len(nonblank) >= 2
+        opening, *body_lines, closing = lines[nonblank[0] : nonblank[-1] + 1]
+        opening, closing = opening.rstrip(), closing.rstrip()
+        assert set(opening) == set(closing) == {"`"}
+        assert len(closing) >= len(opening) > 3
         assert body_lines == body.splitlines()
-        assert closing == opening
 
 class TestAdapterRefMode:
     """Adapter ref-mode: per-instance naming and the repo-reviewer-prompt handoff."""

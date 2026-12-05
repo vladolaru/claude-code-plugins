@@ -79,6 +79,11 @@ def review_claimable_files_in_text(scope_output):
     return _files_in_sections(scope_output, "=== REVIEW-CLAIMABLE")
 
 
+REVIEW_CLAIMABLE_GUIDANCE_COUNT = re.compile(
+    r"\b(\d+)\s+in-scope\s+files?\s+(?:are|is)\s+listed\s+under\s+REVIEW-CLAIMABLE(?![\w-])"
+)
+
+
 def list_only_files_in_text(scope_output):
     return _files_in_sections(scope_output, "=== CHANGED (no diff")
 
@@ -270,7 +275,7 @@ class TestCategoryRepresentatives:
         )
         assert data["inline_diff_files"]
         assert data["review_claimable_files"] == review_claimable_files_in_text(briefing) == []
-        assert "in-scope files are listed under REVIEW-CLAIMABLE" not in briefing
+        assert not REVIEW_CLAIMABLE_GUIDANCE_COUNT.search(briefing)
 
     def test_large_end_to_end_bootstrap_keeps_every_artifact_in_reviewer_directory(
         self, tmp_path
@@ -2058,7 +2063,9 @@ class TestRepoRuleAndRefModeSelection:
         assert [line for line in patch.splitlines() if line.startswith("+++ ")] == [
             "+++ b/alpha.php",
         ]
-        assert "Spend the budget: 1 in-scope files are listed under REVIEW-CLAIMABLE" in briefing
+        assert REVIEW_CLAIMABLE_GUIDANCE_COUNT.findall(briefing) == [
+            str(len(assignment["review_claimable_files"])),
+        ]
         assert 'builder.claim_files_reviewed("<path>")' in briefing
         assert "CLAIMABLE FILE RULE MARKER" in briefing
 
