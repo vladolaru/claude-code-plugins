@@ -554,6 +554,15 @@ def _producer_problems(payload):
     or claiming judgments its own findings and its own inputs contradict.
     """
     problems = []
+    if payload.get("verdict") == NOT_APPLICABLE_VERDICT:
+        # The canonical validator accepts an abstention ledger, so this gate
+        # is the only thing that keeps the reconciliator from writing one.
+        problems.append(
+            f"verdict {NOT_APPLICABLE_VERDICT!r} is the pipeline's own: only "
+            "step 5 records an abstention (save_not_applicable), when no "
+            "changed file is reviewable; a reconciled review approves, "
+            "comments or requests changes"
+        )
     actor_supplied = sorted(
         key for key in CRITIC_OWNED_LEDGER_FIELDS if key in payload
     )

@@ -30,6 +30,7 @@ from helpers.review_fixtures import (
     rejected_schema_values,
 )
 from review import critic_adjustments, run_paths
+from review.findings_ledger import RECONCILIATION_PIPELINE_FIELDS
 from review.findings_save import run_save, save_not_applicable
 from review.reconciliation_context import RECONCILIATION_CONTEXT_SCHEMA
 from review.reconciliation_notes import add_note
@@ -1410,4 +1411,26 @@ class TestSaveNotApplicable:
             save_not_applicable(str(tmp_path), "852", "   ")
         assert not run_paths.artifact_path(
             str(tmp_path), "review_findings_json"
+        ).exists()
+
+    def test_the_reconciliator_save_refuses_an_abstention(self, tmp_path, capsys):
+        # Ruling 3: only step 5 abstains. A run that dispatched no one is the
+        # one context where a hand-written abstention would pass every
+        # accounting rule, so the save must refuse it on the verdict itself.
+        source = tmp_path / "source"
+        source.mkdir()
+        ledger = save_not_applicable(str(source), "852", self.REASON)
+        recon = ledger["meta"]["reconciliation"]
+        for field in RECONCILIATION_PIPELINE_FIELDS:
+            recon.pop(field, None)
+        out = tmp_path / "run"
+        out.mkdir()
+        _write_context(out, {}, dispatched=[], missing=[])
+
+        code, stdout = _save(out, ledger, capsys)
+
+        assert code == 1
+        assert "REJECTED:" in stdout and "save_not_applicable" in stdout
+        assert not run_paths.artifact_path(
+            str(out), "review_findings_json"
         ).exists()

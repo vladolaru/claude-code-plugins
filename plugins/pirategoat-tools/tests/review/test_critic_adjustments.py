@@ -2913,6 +2913,37 @@ class TestNotApplicableLedger:
         with pytest.raises(ValueError, match="must name no agents"):
             validate_findings_document(document)
 
+    @pytest.mark.parametrize("counts", [
+        # The judgment counts must partition the grouped count, so they are
+        # raised together; each still reaches the abstention's zero rule.
+        {"grouped_concern_count": 1, "false_positive_concern_count": 1},
+        {"grouped_concern_count": 1, "out_of_scope_concern_count": 1},
+        {"input_finding_count": 1},
+        {"contributing_agent_count": 1},
+    ])
+    def test_an_abstention_with_a_non_zero_count_is_refused(self, counts):
+        document = self._abstention()
+        document["meta"]["reconciliation"].update(counts)
+        with pytest.raises(ValueError, match="must carry zero reconciliation counts"):
+            validate_findings_document(document)
+
+    @pytest.mark.parametrize("field, value", [
+        ("dropped_findings", [{
+            "reviewer": "security-review", "id": "f1",
+            "reason": "false_positive", "evidence": "not a defect",
+        }]),
+        ("host_context_banner", {
+            "degraded": True, "reason": "fully_unavailable",
+            "message": "No host source resolved.", "unresolved": [],
+        }),
+        (APPLIED_IDS_KEY, ["f1"]),
+    ])
+    def test_an_abstention_carrying_provenance_is_refused(self, field, value):
+        document = self._abstention()
+        document[field] = value
+        with pytest.raises(ValueError, match="carries no critic or host provenance"):
+            validate_findings_document(document)
+
     def test_an_abstention_with_findings_is_refused(self):
         document = canonical_findings_ledger(("low",))
         document["verdict"] = "not_applicable"
