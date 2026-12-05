@@ -511,3 +511,11 @@ An earlier form of this entry proposed splitting a plan across several Stage Att
 **Deferred because:** no subagent has compacted in a live run, so there is nothing to measure and no failure to design against.
 **Do when:** a subagent's transcript shows a compaction, or a run leaves something changed that its own tester had made.
 
+
+### 67. A PR review with no git range carries on through planning and dispatch
+
+When the PR head cannot be checked out at step 2 (for example a merged PR whose head branch was deleted, so `gh pr checkout` fails), step 3 still records a context with `git.git_range: null`, and the pipeline goes on: step 5 finds no range, writes no dispatch plan and leaves `dispatch_plan_summary` empty, and step 6 runs with nothing to dispatch. Nothing tells the orchestrator that the run cannot review anything; it has to notice on its own, abandon the run and start another after fetching the head some other way. A PR-mode run with no range should stop at step 3 with a clear error naming the cause and the way out (for a merged PR, fetch `refs/pull/<n>/head`), instead of producing a run that looks like a review of nothing. With the 1.126.0 early exit, this path matters more: a run with no plan is deliberately treated as an ordinary review and never abstains, so the empty run continues instead of stopping.
+
+**Evidence:** WooPayments #12487 (merged, head branch deleted), run `20261205T203245Z-1ad0` of 2026-12-05 on `ac9f4430`: `review-context.json` has `git_range: null` with `base_fetch.status: fetched`, `pipeline-state.json` has completed steps 1, 2, 3, 5 and 6 with an empty plan and no dispatched reviewer; the orchestrator abandoned it, fetched `refs/pull/12487/head` and reran (`20261205T203417Z-492b`). Step 2's checkout is an orchestrator action in `briefings.py` (the `gh pr checkout` line), so the pipeline never learns that it failed.
+**Deferred because:** it predates the 1.126.0 work and has a workaround the orchestrator found unaided; it affects merged or otherwise uncheckoutable PRs, which are rarely reviewed.
+**Do when:** the next change to step 2 or step 3, another run reaches step 5 without a range, or reviews of merged PRs become routine (for example retrospective audits).
