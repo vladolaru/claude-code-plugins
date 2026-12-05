@@ -334,8 +334,10 @@ export interface ReviewDocument extends ReviewContent {
 }
 
 /**
- * The reconciler never abstains — review-findings.json always carries one
- * of the four gating verdicts, never 'not_applicable'.
+ * The reconciler never abstains: a reconciled ledger carries one of the
+ * four gating verdicts. The one ledger that says 'not_applicable' is the
+ * pipeline's own, written when no changed file is reviewable (see
+ * FindingsLedger.verdict).
  */
 export type LedgerVerdict = Exclude<Verdict, 'not_applicable'>;
 
@@ -368,7 +370,9 @@ export interface Reconciliation {
  */
 export interface FindingsLedger extends ReviewContent {
     schema: 3;
-    verdict: LedgerVerdict;
+    // 'not_applicable' only on the pipeline's own ledger, the run's abstention
+    // when no changed file is reviewable; it carries the inherited skip_reason.
+    verdict: LedgerVerdict | 'not_applicable';
     meta: ReviewMeta & { reconciliation: Reconciliation };
 
     // Host context banner — stamped by findings_save.py from

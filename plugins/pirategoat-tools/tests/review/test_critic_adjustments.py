@@ -2889,3 +2889,39 @@ class TestVerdictAdmitsProposal:
             assert result is None
         else:
             assert problem in result
+
+
+class TestNotApplicableLedger:
+    """The run's abstention: valid only as a ledger nobody reconciled."""
+
+    def _abstention(self):
+        document = canonical_findings_ledger(reconciliation={
+            "reviewing_agents": [],
+            "dispatched_agents": [],
+            "contributing_agent_count": 0,
+        })
+        document["verdict"] = "not_applicable"
+        document["skip_reason"] = "No changed file is reviewable."
+        return document
+
+    def test_an_empty_abstention_validates(self):
+        validate_findings_document(self._abstention())
+
+    def test_an_abstention_that_names_an_agent_is_refused(self):
+        document = self._abstention()
+        document["meta"]["reconciliation"]["dispatched_agents"] = ["security-review"]
+        with pytest.raises(ValueError, match="must name no agents"):
+            validate_findings_document(document)
+
+    def test_an_abstention_with_findings_is_refused(self):
+        document = canonical_findings_ledger(("low",))
+        document["verdict"] = "not_applicable"
+        document["skip_reason"] = "No changed file is reviewable."
+        with pytest.raises(ValueError, match="not_applicable verdict is malformed"):
+            validate_findings_document(document)
+
+    def test_an_abstention_without_a_reason_is_refused(self):
+        document = self._abstention()
+        del document["skip_reason"]
+        with pytest.raises(ValueError, match="not_applicable verdict is malformed"):
+            validate_findings_document(document)

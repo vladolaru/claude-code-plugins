@@ -29,8 +29,8 @@ from helpers.review_fixtures import (
     canonical_findings_ledger,
     rejected_schema_values,
 )
-from review import run_paths
-from review.findings_save import run_save
+from review import critic_adjustments, run_paths
+from review.findings_save import run_save, save_not_applicable
 from review.reconciliation_context import RECONCILIATION_CONTEXT_SCHEMA
 from review.reconciliation_notes import add_note
 from review.verdict_rules import summary_for
@@ -1380,3 +1380,35 @@ class TestNoteSourcedFindings:
         assert "review finding 0 must be an object" in out
         assert not (tmp_path / "review-findings.json").exists()
 
+
+
+class TestSaveNotApplicable:
+    """The pipeline's own ledger for a run with nothing reviewable."""
+
+    REASON = (
+        "No changed file is reviewable: 1 changed file, filtered as noise "
+        "(package-lock.json)."
+    )
+
+    def test_writes_a_valid_abstention(self, tmp_path):
+        save_not_applicable(str(tmp_path), "852", self.REASON)
+
+        read = critic_adjustments.read_findings_file(
+            run_paths.artifact_path(str(tmp_path), "review_findings_json")
+        )
+        assert read.status == critic_adjustments.FINDINGS_READ_OK
+        ledger = read.findings
+        assert ledger["verdict"] == "not_applicable"
+        assert ledger["skip_reason"] == self.REASON
+        assert ledger["findings"] == [] and ledger["checks"] == []
+        recon = ledger["meta"]["reconciliation"]
+        assert recon["dispatched_agents"] == []
+        assert recon["reviewing_agents"] == []
+        assert recon["input_finding_count"] == 0
+
+    def test_a_blank_reason_writes_nothing(self, tmp_path):
+        with pytest.raises(ValueError):
+            save_not_applicable(str(tmp_path), "852", "   ")
+        assert not run_paths.artifact_path(
+            str(tmp_path), "review_findings_json"
+        ).exists()

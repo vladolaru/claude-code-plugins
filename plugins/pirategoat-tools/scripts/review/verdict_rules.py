@@ -37,8 +37,9 @@ SEVERITY_RANK = {
 # verdict no ladder produces: a reviewer with nothing in scope abstains,
 # and abstention is not a threshold outcome. PIPELINE_VERDICTS is the
 # uppercase layer a reviewer echoes in its return signal; `publish_verdict`
-# maps onto the three of them the terminal result can carry, and BLOCK
-# is in the tuple for the return signal alone.
+# maps onto the three of them the terminal result can rank, plus
+# PUBLISHED_NOT_APPLICABLE for a run's abstention, and BLOCK is in the
+# tuple for the return signal alone.
 LEDGER_VERDICTS = tuple(VERDICT_RANK)
 # The abstention, spelled once: the builder, the review validator, the
 # reconciliator's save gate, bootstrap's empty-scope return signal and the
