@@ -311,11 +311,14 @@ class TestSaveRejects:
     def test_every_claim_needs_exactly_one_answer_about_a_real_claim(self, run_dir):
         _write(run_dir, "run", _run())
         _write(run_dir, "stage_testing", _stage_testing("fail", "fail"))
-        _write(run_dir, "confirmation", _claims(T1_1=True, T9_9=True))
+        confirmation = _claims(T1_1=True, T9_9=True)
+        confirmation["claims"].extend(_claims(T1_1=False)["claims"])
+        _write(run_dir, "confirmation", confirmation)
         saved, problems = result.save(run_dir)
         assert saved is None
         assert any("'T9.9', which is not a failed step" in p for p in problems)
         assert any("no entry for T1.2" in p for p in problems)
+        assert "confirmation.json.claims[2].id T1.1 is answered twice" in problems
 
     @pytest.mark.parametrize("verdict", ["BLOCK", "approve", None])
     def test_only_a_review_that_published_a_verdict_can_be_attached(
@@ -396,7 +399,7 @@ class TestAnUnfinishedDraftIsNotAResult:
 
 class TestClaimsBrief:
     def test_a_failed_step_carries_its_scenario_up_to_that_step(self):
-        brief = result.claims_brief(_stage_testing("pass", "fail", "skipped"), None)
+        brief = result.claims_brief(_stage_testing("pass", "fail", "pass"), None)
         assert "## T1.2: Refund an order" in brief
         assert "1. Do thing 1. Expected: Thing 1 shows." in brief
         assert "2. Do thing 2. Expected: Thing 2 shows." in brief
@@ -504,11 +507,14 @@ class TestCli:
         ]
 
     def test_save_reports_every_problem_and_says_nothing_was_written(self, run_dir):
-        _write(run_dir, "run", _run(status="done"))
+        run = _run(status="done")
+        run["pr"]["number"] = 0
+        _write(run_dir, "run", run)
         proc = cli("save", run_dir)
         assert proc.returncode == 1
         assert proc.stdout == ""
         assert "INVALID runtime result: run.json.status is 'done'" in proc.stderr
+        assert "INVALID runtime result: run.json.pr.number must be the PR number" in proc.stderr
         assert "Nothing was written." in proc.stderr
         assert not _published(run_dir).exists()
         assert not (run_dir / "runtime-report.md").exists()

@@ -2,18 +2,11 @@
 
 import contextlib
 import json
-import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
-
-
-TESTS_DIR = Path(__file__).resolve().parent.parent
-PLUGIN_ROOT = TESTS_DIR.parent
-SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
-sys.path.insert(0, str(SCRIPTS_DIR))
 
 import review.agent.output as output_mod
 import review.reviewer_lifecycle as lifecycle_mod
@@ -29,7 +22,6 @@ from review.reviewer_lifecycle import (
 from review.run_paths import artifact_path
 from review.telemetry import ReviewTelemetry
 
-sys.path.insert(0, str(TESTS_DIR))
 from helpers.review_fixtures import write_canonical_assignment
 
 
@@ -263,11 +255,13 @@ class TestFinalization:
         old = builder.save_draft()
         _add_finding(builder)
         latest = builder.save_draft()
+        draft = Path(latest["draft"])
+        before = draft.read_bytes()
 
-        with pytest.raises(ValueError, match="digest"):
+        with pytest.raises(ValueError, match="digest no longer matches the saved draft"):
             finalize_review(str(tmp_path), "code", old["review_digest"])
 
-        assert Path(latest["draft"]).exists()
+        assert draft.read_bytes() == before
         assert not Path(review_paths(tmp_path, "code").final).exists()
 
     def test_telemetry_failure_after_promotion_is_a_warning_not_a_rejection(
@@ -292,30 +286,6 @@ class TestFinalization:
         assert not Path(saved["draft"]).exists()
         assert retry == first
         assert "agent_complete telemetry failed" in capsys.readouterr().err
-
-    def test_a_tampered_draft_cannot_finalize(self, tmp_path):
-        """The digest binds the finalization to the bytes that were seen.
-
-        Editing the draft between the save and the finalize is the one
-        way an agent could publish content no receipt ever described.
-        The draft survives the refusal — it is still the agent's working
-        state, and destroying it would cost the run a review to punish an
-        edit the agent may not have made on purpose.
-        """
-        _write_assignment(tmp_path)
-        saved = _open_builder(tmp_path).save_draft()
-        draft = Path(saved["draft"])
-        document = json.loads(draft.read_text())
-        document["confidence_score"] = 0.42
-        draft.write_text(json.dumps(document))
-
-        with pytest.raises(
-            ValueError, match="digest no longer matches the saved draft"
-        ):
-            finalize_review(str(tmp_path), "code", saved["review_digest"])
-
-        assert draft.exists()
-        assert not Path(review_paths(tmp_path, "code").final).exists()
 
     def test_close_classifies_invalid_final_without_telemetry(self, tmp_path):
         """Intake close already validates every final and says which is
@@ -409,11 +379,13 @@ class TestFinalization:
             close_future = executor.submit(
                 close_review_intake, str(tmp_path), ["code-reviewer"]
             )
-            assert close_holds_lock.wait(timeout=5)
-            save_future = executor.submit(builder.save_draft)
-            assert save_reached_lock.wait(timeout=5)
-            assert not save_future.done()
-            release_close.set()
+            try:
+                assert close_holds_lock.wait(timeout=5)
+                save_future = executor.submit(builder.save_draft)
+                assert save_reached_lock.wait(timeout=5)
+                assert not save_future.done()
+            finally:
+                release_close.set()
             close_future.result(timeout=5)
             with pytest.raises(ValueError, match="intake"):
                 save_future.result(timeout=5)

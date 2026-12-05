@@ -1,7 +1,6 @@
 """CLI tests for ecosystem_cache.py."""
 
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -13,67 +12,58 @@ from hosts import ecosystem_cache
 SCRIPTS = (Path(__file__).parent.parent.parent / "scripts").resolve()
 
 
-def test_cli_runs_from_absolute_script_path_without_pythonpath(tmp_path):
+def test_cli_runs_from_absolute_script_path_without_pythonpath(tmp_path, isolated_host_env):
     repo = tmp_path / "repo"
     repo.mkdir()
-    env = dict(os.environ)
-    env.pop("PYTHONPATH", None)
-    env["HOME"] = str(tmp_path)
     result = subprocess.run(
         [
             sys.executable,
             str(SCRIPTS / "hosts" / "ecosystem_cache.py"),
             "--list",
         ],
-        capture_output=True, text=True, cwd=repo, env=env, timeout=30,
+        capture_output=True, text=True, cwd=repo, env=isolated_host_env, timeout=30,
     )
 
     assert result.returncode == 0, result.stderr
     payload = json.loads(result.stdout)
     assert payload["action"] == "list"
+    assert sorted(payload["hosts"], key=lambda row: row["name"]) == [
+        {
+            "name": name, "path": str(tmp_path / "xdg/pirategoat/ecosystem" / name / "latest"),
+            "present": False, "last_updated": None, "identity": None,
+        }
+        for name in ("woocommerce", "wordpress")
+    ]
 
 
-def test_list_prints_the_identity_slot_for_every_known_host(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
-    monkeypatch.setattr(sys, "argv", ["ecosystem_cache", "--list"])
+def test_verify_runs_without_error(tmp_path, isolated_host_env, cache_clock, capsys):
+    wordpress_slot = tmp_path / "xdg/pirategoat/ecosystem/wordpress/latest"
+    wordpress_slot.mkdir(parents=True)
+    stale_at = cache_clock - 31 * 86400
+    (wordpress_slot / ".last_updated").write_text(str(stale_at))
 
-    rc = ecosystem_cache.main()
-
-    assert rc == 0
-    payload = json.loads(capsys.readouterr().out)
-    names = {e["name"] for e in payload["hosts"]}
-    assert names == {"wordpress", "woocommerce"}
-    assert [row["identity"] for row in payload["hosts"]] == [None, None]
-
-
-def test_verify_runs_without_error(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(sys, "argv", ["ecosystem_cache", "--verify"])
-
-    rc = ecosystem_cache.main()
+    rc = ecosystem_cache.main(["--verify"])
 
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
-    assert "hosts" in payload
+    assert payload["action"] == "verify"
+    assert sorted(payload["hosts"], key=lambda row: row["name"]) == [
+        {"name": "woocommerce", "present": False, "stale": False, "last_updated": None},
+        {"name": "wordpress", "present": True, "stale": True, "last_updated": stale_at},
+    ]
 
 
-def test_missing_subcommand_errors(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setattr(sys, "argv", ["ecosystem_cache"])
-
+def test_missing_subcommand_errors():
     with pytest.raises(SystemExit) as exc:
-        ecosystem_cache.main()
+        ecosystem_cache.main([])
 
     assert exc.value.code == 2  # argparse's mutually-exclusive-group error
 
 
-def test_ecosystem_cache_cli_unknown_host_returns_structured_error(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
-    monkeypatch.setattr(sys, "argv", ["ecosystem_cache", "--update", "--host", "not-a-real-host"])
-    rc = ecosystem_cache.main()
-    assert rc != 0  # user error — it's fine for this path to exit non-zero
-    captured = capsys.readouterr()
-    data = json.loads(captured.out)
+def test_ecosystem_cache_cli_unknown_host_returns_structured_error(isolated_host_env, capsys):
+    rc = ecosystem_cache.main(["--update", "--host", "not-a-real-host"])
+    assert rc == 2
+    data = json.loads(capsys.readouterr().out)
     assert data["status"] == "error"
-    assert "unknown" in data["error"].lower() or "not-a-real-host" in data["error"]
+    assert "unknown ecosystem host" in data["error"]
+    assert "not-a-real-host" in data["error"]

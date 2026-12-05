@@ -1,7 +1,8 @@
 """Tests for the docker-compose resolver."""
 
-import os
+import importlib.util
 import json
+import os
 import textwrap
 from pathlib import Path
 
@@ -48,6 +49,7 @@ def test_malformed_nested_fields_preserve_other_files(tmp_path, bad_document, fi
 
     assert [(entry.name, entry.path) for entry in manifest.resolved] == [("woocommerce", str(wc))]
     assert [item["name"] for item in manifest.unresolved] == ["optional-plugin"]
+    assert manifest.unresolved[0]["reason"] == "path_missing"
     assert manifest.unresolved[0]["declared_by"] == [{
         "source": "docker-compose", "reason": "path_missing",
     }]
@@ -89,11 +91,13 @@ def test_short_form_volume_resolves_without_pyyaml(tmp_path, monkeypatch):
     wc = tmp_path / "wc-dev" / "plugins" / "woocommerce"
     wc.mkdir(parents=True)
     monkeypatch.setattr(docker_compose, "yaml", None)
+    missing_volume = f"{tmp_path / 'missing'}:/var/www/html/wp-content/plugins/ghost"
     _write_compose(repo, "docker-compose.override.yml", f"""\
         services:
           wordpress:
             volumes:
               - {wc}:/var/www/html/wp-content/plugins/woocommerce
+              - {missing_volume}
     """)
 
     result = docker_compose.DockerComposeResolver().resolve(str(repo))
@@ -101,6 +105,9 @@ def test_short_form_volume_resolves_without_pyyaml(tmp_path, monkeypatch):
     assert len(result.entries) == 1
     assert result.entries[0].name == "woocommerce"
     assert result.entries[0].path == str(wc)
+    assert result.unresolved == [{
+        "name": "ghost", "reason": "path_missing", "source": "docker-compose", "raw": missing_volume,
+    }]
     assert result.notes == {}
 
 
@@ -138,20 +145,6 @@ services:
     assert [(e.name, e.path) for e in result.entries] == [("wordpress", str(wp.resolve()))]
 
 
-def test_self_plugin_mount_is_not_reported_as_runtime_host(tmp_path):
-    repo = tmp_path / "woocommerce-subscriptions"
-    repo.mkdir()
-    _write_compose(repo, "docker-compose.yml", """\
-        services:
-          wordpress:
-            volumes:
-              - .:/var/www/html/wp-content/plugins/woocommerce-subscriptions
-    """)
-    result = DockerComposeResolver().resolve(str(repo))
-    assert result.entries == []
-    assert result.unresolved == []
-
-
 def test_repo_subdirectory_mount_is_not_reported_as_runtime_host(tmp_path):
     repo = tmp_path / "repo"
     plugin = repo / "plugins" / "my-plugin"
@@ -160,6 +153,7 @@ def test_repo_subdirectory_mount_is_not_reported_as_runtime_host(tmp_path):
         services:
           wordpress:
             volumes:
+              - .:/var/www/html/wp-content/plugins/repo
               - ./plugins/my-plugin:/var/www/html/wp-content/plugins/my-plugin
     """)
 
@@ -302,7 +296,7 @@ def test_core_self_mount_inside_repo_emits_unresolved(tmp_path):
 
 
 def test_core_mount_with_source_eq_repo_root_silent_skips(tmp_path):
-    """When the WP repo itself is mounted as core (`.:/var/www/html`), the
+    """When the WP repo itself is mounted as core (`./:/var/www/html`), the
     repo IS WordPress — silent skip, no unresolved entry."""
     repo = tmp_path / "wordpress-develop"
     repo.mkdir()
@@ -310,7 +304,7 @@ def test_core_mount_with_source_eq_repo_root_silent_skips(tmp_path):
         services:
           wordpress:
             volumes:
-              - .:/var/www/html
+              - ./:/var/www/html
     """)
     result = DockerComposeResolver().resolve(str(repo))
     assert result.entries == []
@@ -338,38 +332,32 @@ def test_theme_mount_classified_as_theme(tmp_path):
 def test_unrelated_volume_skipped(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    _write_compose(repo, "docker-compose.yml", """\
+    _write_compose(repo, "docker-compose.yml", f"""\
         services:
           db:
             volumes:
-              - /tmp/mysql-data:/var/lib/mysql
+              - {tmp_path / "missing-mysql-data"}:/var/lib/mysql
     """)
     result = DockerComposeResolver().resolve(str(repo))
     assert result.entries == []
+    assert result.unresolved == []
 
 
 def test_malformed_yaml_returns_empty_with_note(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / "docker-compose.yml").write_text("this is: not\n  valid yaml:::")
-    result = DockerComposeResolver().resolve(str(repo))
-    assert result.entries == []
-    assert "parse_error" in result.notes
+    compose_file = repo / "docker-compose.yml"
+    compose_file.write_text("this is: not\n  valid yaml:::")
 
-
-def test_missing_source_path_produces_unresolved(tmp_path):
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    _write_compose(repo, "docker-compose.yml", """\
-        services:
-          wordpress:
-            volumes:
-              - /nonexistent/path:/var/www/html/wp-content/plugins/ghost
-    """)
     result = DockerComposeResolver().resolve(str(repo))
+
     assert result.entries == []
-    assert len(result.unresolved) == 1
-    assert result.unresolved[0]["reason"] == "path_missing"
+    assert result.unresolved == []
+    if importlib.util.find_spec("yaml") is None:
+        # The fallback extracts volume entries from text and this file has none.
+        assert result.notes == {}
+    else:
+        assert str(compose_file) in result.notes["parse_error"]
 
 
 def test_symlinked_mount_resolving_into_repo_is_self_owned(tmp_path):

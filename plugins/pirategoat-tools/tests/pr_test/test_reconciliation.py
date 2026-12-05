@@ -196,10 +196,10 @@ class TestTheJudgementsReachTheResult:
                confirmation=claims(A1=True),
                reconciliation=reconciliation(
                    claims=[judged("A1", "pre_existing")], findings=[status("f1")]))
-        saved, problems = result.save(run_dir)
-        assert problems == [], problems
-        assert saved["overall_verdict"] == "APPROVE"
         proc = cli("save", run_dir)
+        assert proc.returncode == 0, proc.stderr
+        saved = json.loads((run_dir / "runtime-result.json").read_text())
+        assert saved["overall_verdict"] == "APPROVE"
         assert (
             f"FOLLOW_UP: A1: {DEFECT} (read from the code; nobody ran it "
             "without this PR's change)" in proc.stdout.splitlines()
@@ -365,22 +365,37 @@ class TestSaveRejects:
         assert any(expected in problem for problem in problems), problems
         assert not (run_dir / "runtime-result.json").exists()
 
-    @pytest.mark.parametrize("by", [["A2"], ["A1"]], ids=["held", "reproduced"])
-    def test_a_claim_of_the_prs_can_be_false_with_nothing_broken(
-        self, run_dir, tmp_path, by
+    @pytest.mark.parametrize(("outcome", "severity", "verdict"), [
+        ("held", None, "APPROVE"),
+        ("reproduced", "high", "REQUEST_CHANGES"),
+    ], ids=["held", "reproduced"])
+    def test_a_claim_can_be_contradicted_by_a_held_or_reproduced_attack(
+        self, run_dir, tmp_path, outcome, severity, verdict
     ):
         """The first live run: the PR said notes written outside the
         shopper's request were unchanged. An attack showed they changed,
         for the better, so it was recorded as held. Only a defect could
         contradict a claim, and the table said "supported" while the
         comment's prose said the claim was not accurate."""
-        drafts, recon = _base(tmp_path)
-        recon["verify"][0] = status("V1", "contradicted", by)
-        write_drafts(run_dir, reconciliation=recon, **drafts)
+        run = _reviewed(
+            tmp_path, verdict="APPROVE", verify=[("V1", "Refunds round")]
+        )
+        claim_judgements = []
+        if outcome == "reproduced":
+            write_drafts(run_dir, confirmation=claims(A1=True))
+            claim_judgements.append(judged("A1"))
+        write_drafts(
+            run_dir, run=run, stage_testing=stage_testing("pass"),
+            stage_attacks=stage_attacks(attack("A1", outcome, severity)),
+            reconciliation=reconciliation(
+                claims=claim_judgements, verify=[status("V1", "contradicted", ["A1"])]
+            ),
+        )
         saved, problems = result.save(run_dir)
         assert problems == [], problems
-        assert saved["verify_items"][0]["runtime"] == "contradicted"
-        assert saved["overall_verdict"] == "REQUEST_CHANGES"
+        (item,) = saved["verify_items"]
+        assert (item["id"], item["runtime"], item["by"]) == ("V1", "contradicted", ["A1"])
+        assert saved["overall_verdict"] == verdict
 
     def test_every_expected_id_needs_exactly_one_entry(self, run_dir, tmp_path):
         drafts, recon = _base(tmp_path)

@@ -5,29 +5,16 @@ Validates schema, completeness, and cross-references against review/agent/scope.
 """
 
 import json
-import sys
 from pathlib import Path
 
 import pytest
 
-# ---------------------------------------------------------------------------
-# Path setup
-# ---------------------------------------------------------------------------
+from review.agent.scope import DOMAIN_CATALOG
+
 TESTS_DIR = Path(__file__).resolve().parent.parent  # review/ -> tests/
 PLUGIN_ROOT = TESTS_DIR.parent
 SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
 REGISTRY_PATH = SCRIPTS_DIR / "review" / "agent_registry.json"
-
-# Import DOMAIN_CATALOG from review/agent/scope.py
-sys.path.insert(0, str(SCRIPTS_DIR))
-import importlib
-
-_scope_spec = importlib.util.spec_from_file_location(
-    "review_scope", str(SCRIPTS_DIR / "review" / "agent" / "scope.py")
-)
-_scope_mod = importlib.util.module_from_spec(_scope_spec)
-_scope_spec.loader.exec_module(_scope_mod)
-DOMAIN_CATALOG = _scope_mod.DOMAIN_CATALOG
 
 # ---------------------------------------------------------------------------
 # Constants

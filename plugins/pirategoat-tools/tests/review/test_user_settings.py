@@ -1,15 +1,6 @@
 """Tests for review/user_settings.py — requester-side machine-local settings."""
 
 import json
-import sys
-from pathlib import Path
-
-
-TESTS_DIR = Path(__file__).resolve().parent.parent  # review/ -> tests/
-PLUGIN_ROOT = TESTS_DIR.parent
-SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
-
-sys.path.insert(0, str(SCRIPTS_DIR))
 
 from review.user_settings import (
     load_user_settings,

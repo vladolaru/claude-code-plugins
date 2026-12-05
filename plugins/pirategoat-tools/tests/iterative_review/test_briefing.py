@@ -1,14 +1,6 @@
 """Tests for iterative_review.briefing — evaluation briefings and completion."""
 
-import sys
-from pathlib import Path
-
 import pytest
-
-TESTS_DIR = Path(__file__).resolve().parent.parent  # iterative_review/ -> tests/
-PLUGIN_ROOT = TESTS_DIR.parent
-SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
-sys.path.insert(0, str(SCRIPTS_DIR))
 
 from iterative_review.briefing import (
     format_evaluation_briefing,

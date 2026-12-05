@@ -40,13 +40,15 @@ def _between(text, start, end):
     return text[begin:text.index(end, begin)]
 
 
-def _keys(node):
-    """Every object key in a parsed JSON example, at any depth."""
+def _object_keys(node, path="$"):
+    """The keys of each object, labeled by its path in the draft."""
     if isinstance(node, dict):
-        return set(node) | set().union(*map(_keys, node.values()), set())
-    if isinstance(node, list):
-        return set().union(*map(_keys, node), set())
-    return set()
+        yield path, node.keys()
+        for key, value in node.items():
+            yield from _object_keys(value, f"{path}.{key}")
+    elif isinstance(node, list):
+        for value in node:
+            yield from _object_keys(value, f"{path}[]")
 
 
 class TestSkillFiles:
@@ -136,19 +138,38 @@ class TestDraftContract:
             assert f"`{severity}`" in text
 
     @pytest.mark.parametrize(("path", "allowed"), [
-        (SKILL, result._RUN_FIELDS + result._PR_FIELDS + result._ENVIRONMENT_FIELDS),
-        (STAGE_TESTING, result._STAGE_TESTING_FIELDS + result._SCENARIO_FIELDS
-         + result._STEP_FIELDS + result._DEFECT_FIELDS),
-        (STAGE_ATTACKS, result._STAGE_ATTACKS_FIELDS + result._ATTACK_FIELDS
-         + result._NOT_ATTEMPTED_FIELDS + result._CUT_FIELDS),
-        (RECONCILING, result._RECONCILIATION_FIELDS + result._JUDGED_CLAIM_FIELDS
-         + result._STATUS_FIELDS),
+        (SKILL, {
+            "$": result._RUN_FIELDS,
+            "$.pr": result._PR_FIELDS,
+            "$.environment": result._ENVIRONMENT_FIELDS,
+        }),
+        (STAGE_TESTING, {
+            "$": result._STAGE_TESTING_FIELDS,
+            "$.scenarios[]": result._SCENARIO_FIELDS,
+            "$.scenarios[].steps[]": result._STEP_FIELDS,
+            "$.instruction_defects[]": result._DEFECT_FIELDS,
+        }),
+        (STAGE_ATTACKS, {
+            "$": result._STAGE_ATTACKS_FIELDS,
+            "$.attacks[]": result._ATTACK_FIELDS,
+            "$.findings_not_attempted[]": result._NOT_ATTEMPTED_FIELDS,
+            "$.cut[]": result._CUT_FIELDS,
+        }),
+        (RECONCILING, {
+            "$": result._RECONCILIATION_FIELDS,
+            "$.claims[]": result._JUDGED_CLAIM_FIELDS,
+            "$.findings[]": result._STATUS_FIELDS,
+            "$.verify[]": result._STATUS_FIELDS,
+        }),
     ], ids=["run", "stage-testing", "stage-attacks", "reconciliation"])
     def test_a_draft_example_uses_exactly_the_fields_save_accepts(
         self, path, allowed
     ):
         (block,) = _json_blocks(path)
-        assert _keys(json.loads(block)) == set(allowed)
+        objects = list(_object_keys(json.loads(block)))
+        assert {object_path for object_path, _ in objects} == allowed.keys()
+        for object_path, keys in objects:
+            assert keys == set(allowed[object_path]), object_path
 
     def test_the_confirmer_brief_uses_the_fields_save_accepts(self):
         text = SKILL.read_text()

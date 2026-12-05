@@ -16,15 +16,20 @@ Usage:
 """
 
 import json
+import math
 import os
 import re
 import subprocess
 import statistics
 import sys
 import time
+from collections import Counter
+from itertools import cycle, islice
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 SCRIPT = str(Path(__file__).resolve().parent.parent / "scripts" / "pre-tool-use-safety.py")
+REPO_ROOT = Path(__file__).resolve().parents[3]
 SCENARIOS_FILE = Path(__file__).resolve().parent / "scenarios" / "benchmark.json"
 
 # Regression threshold: median wall-clock per call must stay under this.
@@ -36,22 +41,24 @@ WALL_CLOCK_MEDIAN_THRESHOLD_MS = 80.0
 # startup). Much tighter since it measures only our code.
 IN_PROCESS_MEDIAN_THRESHOLD_MS = 10.0
 
-_PROFILE_RE = re.compile(r"^\[yoloing-safe:profile\] (\S+) ([\d.]+)ms$")
+# Keep the regression thresholds on the same initial weighted window as before.
+WEIGHTED_REGRESSION_ITERATIONS = 50
+
+_PROFILE_RE = re.compile(r"^\[yoloing-safe:profile\] (\S+) (\d+(?:\.\d+)?)ms$")
 
 
-def load_benchmark_scenarios():
-    """Load and expand weighted scenarios into a flat call list."""
+def load_benchmark_scenarios(*, weighted=True):
+    """Load scenarios for the weighted report or the representative pytest run."""
     with open(SCENARIOS_FILE) as f:
-        data = json.load(f)
-    calls = []
-    for s in data["scenarios"]:
-        for _ in range(s["weight"]):
-            calls.append({
-                "tool_name": s["tool_name"],
-                "tool_input": s["tool_input"],
-                "label": s["label"],
-            })
-    return calls
+        scenarios = json.load(f)["scenarios"]
+    if weighted:
+        return [scenario for scenario in scenarios for _ in range(scenario["weight"])]
+    # Cover every label and take at least three samples for each tool median.
+    by_tool = Counter(scenario["tool_name"] for scenario in scenarios)
+    return [
+        scenario for scenario in scenarios
+        for _ in range(math.ceil(3 / by_tool[scenario["tool_name"]]))
+    ]
 
 
 def parse_profile(stderr_text):
@@ -64,7 +71,7 @@ def parse_profile(stderr_text):
     return marks
 
 
-def run_one(scenario):
+def run_one(scenario, config_path):
     """Run the hook once and return (wall_ms, profile_marks, exit_code)."""
     payload = json.dumps({
         "tool_name": scenario["tool_name"],
@@ -73,12 +80,13 @@ def run_one(scenario):
     env = os.environ.copy()
     env["YOLOING_SAFE_PROFILE"] = "1"
     # Point config at a nonexistent path to avoid user config variance
-    env["YOLOING_SAFE_CONFIG_PATH"] = "/tmp/yoloing-safe-benchmark-nonexistent.json"
+    env["YOLOING_SAFE_CONFIG_PATH"] = str(config_path)
 
     t0 = time.monotonic()
     result = subprocess.run(
-        ["python3", SCRIPT],
+        [sys.executable, SCRIPT],
         input=payload, capture_output=True, text=True, timeout=5, env=env,
+        cwd=REPO_ROOT,
     )
     wall_ms = (time.monotonic() - t0) * 1000
 
@@ -86,31 +94,41 @@ def run_one(scenario):
     return wall_ms, marks, result.returncode
 
 
-def run_benchmark(iterations=100):
+def run_benchmark(iterations=100, *, weighted=True):
     """Run the full benchmark and return structured results."""
-    calls = load_benchmark_scenarios()
+    calls = load_benchmark_scenarios(weighted=weighted)
     # Ensure reproducible ordering
-    total_weight = len(calls)
+    workload_size = len(calls)
 
     results = []
-    for i in range(iterations):
-        scenario = calls[i % total_weight]
-        wall_ms, marks, exit_code = run_one(scenario)
-        results.append({
-            "iteration": i,
-            "label": scenario["label"],
-            "tool_name": scenario["tool_name"],
-            "wall_ms": wall_ms,
-            "in_process_ms": marks.get("exit", 0),
-            "rules_ms": marks.get("rules_done", 0) - marks.get("rules_start", 0)
-                if "rules_done" in marks and "rules_start" in marks else 0,
-            "config_ms": marks.get("config_loaded", 0) - marks.get("stdin_parsed", 0)
-                if "config_loaded" in marks and "stdin_parsed" in marks else 0,
-            "exit_code": exit_code,
-            "marks": marks,
-        })
+    with TemporaryDirectory(prefix="yoloing-safe-benchmark-") as directory:
+        config_path = Path(directory) / "missing.json"
+        for i in range(workload_size if iterations is None else iterations):
+            scenario = calls[i % workload_size]
+            wall_ms, marks, exit_code = run_one(scenario, config_path)
+            label = scenario["label"]
+            if exit_code not in (0, 2):
+                raise ValueError(f"{label}: unexpected hook exit status {exit_code}")
+            exit_ms = marks.get("exit")
+            if exit_ms is None or not math.isfinite(exit_ms) or exit_ms <= 0:
+                raise ValueError(f"{label}: missing or invalid terminal profile mark")
+            if not math.isfinite(wall_ms) or wall_ms <= 0:
+                raise ValueError(f"{label}: invalid wall-clock observation {wall_ms}")
+            results.append({
+                "iteration": i,
+                "label": label,
+                "tool_name": scenario["tool_name"],
+                "wall_ms": wall_ms,
+                "in_process_ms": exit_ms,
+                "rules_ms": marks["rules_done"] - marks["rules_start"]
+                    if "rules_done" in marks and "rules_start" in marks else 0,
+                "config_ms": marks["config_loaded"] - marks["stdin_parsed"]
+                    if "config_loaded" in marks and "stdin_parsed" in marks else 0,
+                "exit_code": exit_code,
+                "marks": marks,
+            })
 
-    return results, total_weight
+    return results, workload_size
 
 
 def compute_stats(results):
@@ -124,11 +142,6 @@ def compute_stats(results):
     for r in results:
         tool = r["tool_name"]
         by_tool.setdefault(tool, []).append(r)
-
-    # Per-label breakdown (top 5 by count)
-    by_label = {}
-    for r in results:
-        by_label.setdefault(r["label"], []).append(r)
 
     stats = {
         "iterations": len(results),
@@ -218,6 +231,34 @@ def print_report(stats):
 # Pytest integration
 # ---------------------------------------------------------------------------
 
+def weighted_window_medians(results):
+    """Apply the original pytest weights to the measured median of each label."""
+    by_label = {}
+    for result in results:
+        by_label.setdefault(result["label"], []).append(result)
+    window = list(islice(cycle(load_benchmark_scenarios()), WEIGHTED_REGRESSION_ITERATIONS))
+
+    medians = {}
+    for metric in ("wall_ms", "in_process_ms"):
+        label_medians = {
+            label: statistics.median(result[metric] for result in observations)
+            for label, observations in by_label.items()
+        }
+        medians[metric] = statistics.median(label_medians[scenario["label"]] for scenario in window)
+    return medians
+
+
+def assert_medians_within_limits(workload, wall_ms, in_process_ms):
+    assert wall_ms <= WALL_CLOCK_MEDIAN_THRESHOLD_MS, (
+        f"{workload}: wall-clock median {wall_ms:.1f}ms exceeds "
+        f"{WALL_CLOCK_MEDIAN_THRESHOLD_MS}ms"
+    )
+    assert in_process_ms <= IN_PROCESS_MEDIAN_THRESHOLD_MS, (
+        f"{workload}: in-process median {in_process_ms:.3f}ms exceeds "
+        f"{IN_PROCESS_MEDIAN_THRESHOLD_MS}ms"
+    )
+
+
 def test_performance_regression():
     """Assert hook performance stays within acceptable bounds.
 
@@ -227,20 +268,16 @@ def test_performance_regression():
 
     Run: pytest plugins/yoloing-safe/tests/benchmark_hook.py -v
     """
-    results, _ = run_benchmark(iterations=50)
+    results, _ = run_benchmark(iterations=None, weighted=False)
     stats = compute_stats(results)
 
-    wall_median = stats["wall_ms"]["median"]
-    inproc_median = stats["in_process_ms"]["median"]
-
-    assert wall_median <= WALL_CLOCK_MEDIAN_THRESHOLD_MS, (
-        f"Wall-clock median {wall_median:.1f}ms exceeds threshold "
-        f"{WALL_CLOCK_MEDIAN_THRESHOLD_MS}ms — check for regressions"
-    )
-    assert inproc_median <= IN_PROCESS_MEDIAN_THRESHOLD_MS, (
-        f"In-process median {inproc_median:.3f}ms exceeds threshold "
-        f"{IN_PROCESS_MEDIAN_THRESHOLD_MS}ms — check for regressions"
-    )
+    assert_medians_within_limits("Overall", stats["wall_ms"]["median"], stats["in_process_ms"]["median"])
+    for tool, tool_stats in stats["by_tool"].items():
+        assert_medians_within_limits(
+            tool, tool_stats["wall_median_ms"], tool_stats["in_process_median_ms"]
+        )
+    weighted = weighted_window_medians(results)
+    assert_medians_within_limits("Weighted window", weighted["wall_ms"], weighted["in_process_ms"])
 
 
 # ---------------------------------------------------------------------------
@@ -254,7 +291,7 @@ if __name__ == "__main__":
         iterations = int(sys.argv[idx + 1])
 
     print(f"Running {iterations} iterations...")
-    results, total_weight = run_benchmark(iterations=iterations)
+    results, _ = run_benchmark(iterations=iterations)
     stats = compute_stats(results)
     print_report(stats)
 

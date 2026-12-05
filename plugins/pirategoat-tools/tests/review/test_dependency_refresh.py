@@ -1,6 +1,7 @@
 """Tests for the dependency-refresh validating save channel."""
 
 import json
+import os
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -14,8 +15,6 @@ PLUGIN_ROOT = TESTS_DIR.parent
 SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
 SCRIPT = SCRIPTS_DIR / "review" / "dependency_refresh.py"
 
-sys.path.insert(0, str(SCRIPTS_DIR))
-
 from review import dependency_refresh, run_paths
 
 
@@ -24,10 +23,16 @@ def _canonical(output_dir):
 
 
 @pytest.fixture
-def git_repo(tmp_path):
+def empty_git_repo(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     subprocess.run(["git", "init", str(repo)], check=True, capture_output=True)
+    return repo
+
+
+@pytest.fixture
+def git_repo(empty_git_repo):
+    repo = empty_git_repo
     (repo / "tracked.txt").write_text("initial\n", encoding="utf-8")
     subprocess.run(
         ["git", "-C", str(repo), "add", "tracked.txt"],
@@ -113,7 +118,7 @@ class TestObserveTrackedWorktree:
             "dirty_files": [],
         }
 
-    def test_git_failure_is_unknown_evidence(self, git_repo, monkeypatch):
+    def test_git_failure_is_unknown_evidence(self, tmp_path, monkeypatch):
         monkeypatch.setattr(
             dependency_refresh.subprocess,
             "run",
@@ -122,12 +127,12 @@ class TestObserveTrackedWorktree:
             ),
         )
 
-        assert dependency_refresh.observe_tracked_worktree(git_repo) == {
+        assert dependency_refresh.observe_tracked_worktree(tmp_path) == {
             "tracked_files_dirty": None,
             "dirty_files": [],
         }
 
-    def test_dirty_path_strings_are_bounded(self, git_repo, monkeypatch):
+    def test_dirty_path_strings_are_bounded(self, tmp_path, monkeypatch):
         monkeypatch.setattr(
             dependency_refresh.subprocess,
             "run",
@@ -136,7 +141,7 @@ class TestObserveTrackedWorktree:
             ),
         )
 
-        assert dependency_refresh.observe_tracked_worktree(git_repo) == {
+        assert dependency_refresh.observe_tracked_worktree(tmp_path) == {
             "tracked_files_dirty": True,
             "dirty_files": ["x" * 500],
         }
@@ -250,7 +255,7 @@ class TestSaveReport:
         ][0]["command"] == command
 
     def test_invalid_request_preserves_previous_canonical_bytes(
-        self, git_repo, tmp_path
+        self, tmp_path
     ):
         output_dir = tmp_path / "out"
         output_dir.mkdir()
@@ -264,7 +269,7 @@ class TestSaveReport:
         )
 
         problems = dependency_refresh.save_report(
-            output_dir, report_path, git_repo
+            output_dir, report_path, tmp_path
         )
 
         assert problems == ["'tracked_files_dirty' is script-owned"]
@@ -281,14 +286,18 @@ class TestSaveReport:
         report_path = tmp_path / "request.json"
         _write_request(report_path, _request())
 
-        def fail_write(*_args, **_kwargs):
-            raise OSError("disk unavailable")
+        def fail_replace(source, destination):
+            if Path(destination) == canonical:
+                raise OSError("disk unavailable")
+            real_replace(source, destination)
 
-        monkeypatch.setattr(dependency_refresh, "atomic_write_json", fail_write)
+        real_replace = os.replace
+        monkeypatch.setattr(os, "replace", fail_replace)
 
         with pytest.raises(OSError, match="disk unavailable"):
             dependency_refresh.save_report(output_dir, report_path, git_repo)
         assert canonical.read_bytes() == b'{"existing":true}\n'
+        assert list(canonical.parent.iterdir()) == [canonical]
 
     def test_a_second_save_keeps_the_report_it_replaces(self, git_repo, tmp_path):
         """Run B (2026-09-14) saved a false `failed`, then a `completed`
@@ -335,12 +344,12 @@ class TestSaveReport:
         assert canonical["status"] == "failed"
         assert [entry["status"] for entry in canonical["superseded"]] == ["partial", "completed", "failed", "partial", "completed"]
 
-    def test_a_request_may_not_carry_superseded(self, git_repo, tmp_path):
+    def test_a_request_may_not_carry_superseded(self, tmp_path):
         output_dir = tmp_path / "out"
         output_dir.mkdir()
         report_path = tmp_path / "request.json"
         _write_request(report_path, {**_request(), "superseded": []})
-        problems = dependency_refresh.save_report(output_dir, report_path, git_repo)
+        problems = dependency_refresh.save_report(output_dir, report_path, tmp_path)
         assert problems == ["'superseded' is script-owned"]
 
 
@@ -427,7 +436,7 @@ class TestRequestValidation:
         ],
     )
     def test_invalid_report_files_are_rejected(
-        self, git_repo, tmp_path, raw, expected_fragment
+        self, tmp_path, raw, expected_fragment
     ):
         output_dir = tmp_path / "out"
         output_dir.mkdir()
@@ -435,7 +444,7 @@ class TestRequestValidation:
         report_path.write_bytes(raw)
 
         problems = dependency_refresh.save_report(
-            output_dir, report_path, git_repo
+            output_dir, report_path, tmp_path
         )
 
         assert any(expected_fragment in problem for problem in problems)
@@ -491,7 +500,7 @@ class TestCanonicalValidation:
 
 class TestSaveCli:
     def test_invalid_input_prints_each_problem_and_does_not_publish(
-        self, git_repo, tmp_path
+        self, empty_git_repo, tmp_path
     ):
         output_dir = tmp_path / "out"
         output_dir.mkdir()
@@ -508,7 +517,7 @@ class TestSaveCli:
                 "--report",
                 str(report_path),
             ],
-            cwd=git_repo,
+            cwd=empty_git_repo,
             capture_output=True,
             text=True,
         )
@@ -524,7 +533,7 @@ class TestSaveCli:
         assert not _canonical(output_dir).exists()
 
     def test_missing_input_is_an_io_failure_not_invalid_report(
-        self, git_repo, tmp_path
+        self, empty_git_repo, tmp_path
     ):
         output_dir = tmp_path / "out"
         output_dir.mkdir()
@@ -540,7 +549,7 @@ class TestSaveCli:
                 "--report",
                 str(missing_report),
             ],
-            cwd=git_repo,
+            cwd=empty_git_repo,
             capture_output=True,
             text=True,
         )
@@ -549,7 +558,7 @@ class TestSaveCli:
         assert proc.stdout == ""
         assert "INVALID dependency refresh report:" not in proc.stderr
         assert "No such file or directory" in proc.stderr
-        assert dependency_refresh.load_dependency_refresh_report(output_dir) is None
+        assert not _canonical(output_dir).exists()
 
     def test_saved_echo_stays_the_exact_gate_literal(self, git_repo, tmp_path):
         """The step-3 briefing gates on the literal `SAVED

@@ -7,6 +7,7 @@ import stat
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -181,32 +182,22 @@ class TestAllocateRunDir:
         run = run_paths.allocate_run_dir(target)
         assert run_paths.latest_run_dir(target) == run
 
-    def test_two_allocations_in_one_second_get_distinct_ids(self, home):
-        target = run_paths.target_dir("branch", "/r", "feat-x")
-        a = run_paths.allocate_run_dir(target)
-        b = run_paths.allocate_run_dir(target)
-        assert a != b
-
     def test_suffix_exhaustion_keeps_run_id_within_four_hex_digits(self, home, monkeypatch):
-        timestamps = iter((datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc),
-                           datetime(2026, 1, 2, 3, 4, 6, tzinfo=timezone.utc)))
-
         class FrozenDateTime(datetime):
             @classmethod
             def now(cls, tz):
-                return next(timestamps)
+                return datetime(2026, 1, 2, 3, 4, 5, tzinfo=timezone.utc)
 
         monkeypatch.setattr(run_paths, "datetime", FrozenDateTime)
+        monkeypatch.setattr(run_paths.secrets, "token_hex", lambda _size: "1000")
         target = run_paths.target_dir("branch", "/r", "feat-x")
         runs = target / "runs"
         runs.mkdir(parents=True)
-        exhausted = runs / "20260102T030405Z-ffff"
-        exhausted.mkdir()
+        (runs / "20260102T030405Z-ffff").mkdir()
 
         run = run_paths.allocate_run_dir(target)
 
-        assert run != exhausted
-        assert run_paths.RUN_ID_RE.match(run.name)
+        assert run.name == "20260102T030406Z-1000"
 
     def test_retries_when_the_selected_run_id_collides(
         self, home, monkeypatch
@@ -261,26 +252,44 @@ class TestAllocateRunDir:
         assert run_paths.allocate_run_dir(target).is_dir()
 
     def test_live_allocator_lock_times_out_and_an_unlocked_file_is_harmless(
-        self, home, monkeypatch
+        self, home, tmp_path
     ):
         target = run_paths.target_dir("branch", "/r", "feat-x")
         target.mkdir(parents=True)
         lock_path = target / ".run-allocation.lock"
-        lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
-        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        monkeypatch.setattr(
-            run_paths, "_ALLOCATION_LOCK_TIMEOUT_SECONDS", 0.05, raising=False
-        )
-        started = time.monotonic()
-        try:
-            with pytest.raises(TimeoutError, match="allocator lock"):
-                run_paths.allocate_run_dir(target)
-        finally:
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
-            os.close(lock_fd)
+        worker = """
+import sys
+import time
+from pathlib import Path
 
-        assert time.monotonic() - started < 1
-        assert not (target / "runs").exists()
+sys.path.insert(0, sys.argv[1])
+from review import run_paths
+
+timeout = run_paths._ALLOCATION_LOCK_TIMEOUT_SECONDS = 0.05
+started = time.monotonic()
+try:
+    run_paths.allocate_run_dir(Path(sys.argv[2]))
+except TimeoutError as error:
+    elapsed = time.monotonic() - started
+    assert "allocator lock" in str(error), error
+    assert elapsed >= timeout, "allocator expired before its deadline"
+    assert elapsed < 1, f"contended allocator took {elapsed:.3f}s to report its deadline"
+else:
+    raise AssertionError("allocation succeeded while another process held its lock")
+"""
+
+        with lock_path.open("wb") as lock_file:
+            fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                result = subprocess.run(
+                    [sys.executable, "-c", worker, str(SCRIPT.parents[1]), str(target)],
+                    cwd=tmp_path, capture_output=True, text=True, timeout=5,
+                )
+            except subprocess.TimeoutExpired:
+                pytest.fail("contended allocator did not report its deadline within 5 seconds")
+            assert result.returncode == 0, result.stderr
+            assert not (target / "runs").exists()
+
         assert run_paths.allocate_run_dir(target).is_dir()
 
     def test_concurrent_processes_preserve_allocation_order_and_retention(
@@ -338,43 +347,61 @@ print(run_paths.allocate_run_dir(target))
             "f000", "e000", "d000", "c000", "b000", "a000",
             "9000", "8000", "7000", "6000", "5000", "4000",
         ]
-        processes = [
-            subprocess.Popen(
-                [
-                    sys.executable,
-                    "-c",
-                    worker,
-                    str(scripts_dir),
-                    str(target),
-                    str(gate),
-                    str(ready_dir / str(index)),
-                    suffix,
-                    str(0.1 + index * 0.01),
-                ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
-            for index, suffix in enumerate(suffixes)
-        ]
-        deadline = time.monotonic() + 5
-        while len(list(ready_dir.iterdir())) != len(processes):
-            if time.monotonic() >= deadline:
-                pytest.fail("concurrent allocators did not reach the start gate")
-            time.sleep(0.005)
-        gate.touch()
-        results = [process.communicate(timeout=15) for process in processes]
+        def stop(process):
+            if process.poll() is None:
+                process.kill()
+            process.communicate(timeout=5)
 
-        assert [
-            (process.returncode, stderr)
-            for process, (_stdout, stderr) in zip(processes, results)
-        ] == [(0, "")] * len(processes)
+        with ExitStack() as children:
+            processes = []
+            for index, suffix in enumerate(suffixes):
+                process = subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-c",
+                        worker,
+                        str(scripts_dir),
+                        str(target),
+                        str(gate),
+                        str(ready_dir / str(index)),
+                        suffix,
+                        str(0.1 + index * 0.01),
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    cwd=tmp_path,
+                )
+                children.callback(stop, process)
+                processes.append(process)
+
+            deadline = time.monotonic() + 5
+            while len(list(ready_dir.iterdir())) != len(processes):
+                for process in processes:
+                    if process.poll() is not None:
+                        _, stderr = process.communicate(timeout=5)
+                        pytest.fail(f"allocator exited before reaching the start gate: {stderr}")
+                if time.monotonic() >= deadline:
+                    pytest.fail("concurrent allocators did not reach the start gate")
+                time.sleep(0.005)
+
+            # Every process enters the allocator once. The scan pause under
+            # the first acquired lock gives the others a chance to wait.
+            gate.touch()
+            results = [process.communicate(timeout=15) for process in processes]
+
+        for process, (_stdout, stderr) in zip(processes, results):
+            assert process.returncode == 0, stderr
+            assert not stderr
+        allocated = [Path(stdout.strip()) for stdout, _stderr in results]
+        assert len(set(allocated)) == len(processes)
         survivors = sorted(
             path for path in (target / "runs").iterdir()
             if path.is_dir() and run_paths.RUN_ID_RE.match(path.name)
         )
         creation_order = sorted(survivors, key=lambda path: path.stat().st_mtime_ns)
         assert len(survivors) == run_paths.KEEP_RUNS
+        assert survivors == sorted(allocated)[-run_paths.KEEP_RUNS:]
         assert creation_order == survivors
         assert run_paths.latest_run_dir(target) == survivors[-1]
 
@@ -382,11 +409,16 @@ print(run_paths.allocate_run_dir(target))
 class TestPruneRuns:
     def test_keeps_the_newest_ten(self, home):
         target = run_paths.target_dir("branch", "/r", "feat-x")
-        runs = [run_paths.allocate_run_dir(target) for _ in range(12)]
-        survivors = sorted((target / "runs").iterdir())
-        assert len(survivors) == 10
-        assert runs[0] not in survivors and runs[1] not in survivors
-        assert run_paths.latest_run_dir(target) == runs[-1]
+        previous = [
+            target / "runs" / f"20000101T000000Z-{index:04x}" for index in range(11)
+        ]
+        for run in previous:
+            run.mkdir(parents=True)
+
+        allocated = run_paths.allocate_run_dir(target)
+
+        assert sorted((target / "runs").iterdir()) == [*previous[2:], allocated]
+        assert run_paths.latest_run_dir(target) == allocated
 
 
 class TestInternalLayout:
@@ -474,19 +506,21 @@ class TestCli:
             env={**os.environ, "HOME": str(home), "PIRATEGOAT_TOOLS_HOME": ""},
         )
 
-    def test_allocate_prints_an_existing_run_dir_and_seeds_run_config(self, home):
-        result = self._run(home, "allocate", "--kind", "pr", "--repo-root", "/r", "--target", "42")
-        assert result.returncode == 0, result.stderr
-        run_dir = Path(result.stdout.strip())
+    def test_allocate_and_latest_report_the_same_configured_run(self, home):
+        target_args = ("--kind", "pr", "--repo-root", "/r", "--target", "42")
+        allocated = self._run(home, "allocate", *target_args)
+        assert allocated.returncode == 0, allocated.stderr
+        run_dir = Path(allocated.stdout.strip())
+        assert run_dir.is_absolute()
+        assert run_dir.parent == run_paths.target_dir("pr", "/r", "42") / "runs"
         assert run_dir.is_dir()
         config = json.loads((run_dir / "run-config.json").read_text())
         assert config == {"target_dir": str(run_dir.parent.parent)}
 
-    def test_latest_finds_the_allocated_run(self, home):
-        first = self._run(home, "allocate", "--kind", "pr", "--repo-root", "/r", "--target", "42")
-        latest = self._run(home, "latest", "--kind", "pr", "--repo-root", "/r", "--target", "42")
-        assert latest.returncode == 0
-        assert Path(latest.stdout.strip()).resolve() == Path(first.stdout.strip()).resolve()
+        latest = self._run(home, "latest", *target_args)
+
+        assert latest.returncode == 0, latest.stderr
+        assert latest.stdout.splitlines() == [str(run_dir)]
 
     def test_allocate_rejects_a_dot_only_direct_cli_target(self, home):
         """The dot-only value table is `TestSafeSegment`'s; this is the
@@ -539,17 +573,6 @@ class TestPrTestTree:
             os.umask(old_umask)
         assert stat.S_IMODE(run.stat().st_mode) == 0o700
         assert stat.S_IMODE(review.stat().st_mode) == 0o755
-
-    def test_retention_keeps_the_newest_ten(self, home):
-        runs = [
-            run_paths.allocate_pr_test_run_dir("/r", "7")
-            for _ in range(run_paths.KEEP_RUNS + 2)
-        ]
-        kept = sorted(
-            p.name
-            for p in (run_paths.pr_test_target_dir("/r", "7") / "runs").iterdir()
-        )
-        assert kept == [r.name for r in runs[-run_paths.KEEP_RUNS:]]
 
     def test_artifacts_resolve_at_the_run_root_from_their_own_registry(self, home):
         run = run_paths.allocate_pr_test_run_dir("/r", "7")

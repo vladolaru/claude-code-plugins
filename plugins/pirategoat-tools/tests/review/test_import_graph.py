@@ -13,14 +13,12 @@ rejected before its comment is written.
 """
 
 import ast
-import sys
 from pathlib import Path
 
 TESTS_DIR = Path(__file__).resolve().parent.parent
 PLUGIN_ROOT = TESTS_DIR.parent
 SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
 REVIEW_DIR = SCRIPTS_DIR / "review"
-sys.path.insert(0, str(SCRIPTS_DIR))
 
 # The one import a module body may still perform. `agent/output.py`'s
 # builder logs telemetry, and `telemetry.py` reaches `critic_adjustments`

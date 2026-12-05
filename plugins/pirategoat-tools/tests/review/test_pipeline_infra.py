@@ -3,13 +3,9 @@
 import json
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
-TESTS_DIR = Path(__file__).resolve().parent.parent  # review/ -> tests/
-
-sys.path.insert(0, str(TESTS_DIR))
 from helpers.pipeline_process import init_repo, run_pipeline
 from review import run_paths
 
@@ -139,12 +135,6 @@ class TestStateManagement:
         loaded = mod.read_config(str(tmp_path))
         assert loaded["mode"] == "pr"
         assert loaded["pr_number"] == "42"
-
-    def test_write_and_read_state(self, mod, tmp_path):
-        state = {"current_step": 1, "completed_steps": [], "resolved_params": {}}
-        mod.write_state(str(tmp_path), state)
-        loaded = mod.read_state(str(tmp_path))
-        assert loaded["completed_steps"] == []
 
     @pytest.mark.parametrize(
         "payload", ['["a"]', '"scalar"', "7"], ids=["array", "string", "int"]
@@ -556,15 +546,13 @@ class TestCLIIntegration:
         helpers/pipeline_process.py). The repo lives in a subdirectory,
         never at tmp_path itself, and remains a sibling of tmp_path/out so
         run artifacts cannot dirty the repo."""
+        config_home = tmp_path / "xdg"
+        config_home.mkdir()
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(config_home))
         (tmp_path / "repo").mkdir()
         init_repo(tmp_path / "repo")
         (tmp_path / "out").mkdir()
         monkeypatch.chdir(tmp_path / "repo")
-
-    def test_step_1_pr_mode_exits_0(self, tmp_path):
-        r = run_pipeline("--step", "1", "--mode", "pr",
-                       "--output-dir", str(tmp_path / "out"), "--pr-number", "42", cwd=tmp_path / "repo")
-        assert r.returncode == 0
 
     def test_step_creates_tmp_for_a_bare_caller_supplied_output_dir(self, tmp_path):
         """pirategoat-bot passes `--output-dir` to a directory it made itself
@@ -578,6 +566,8 @@ class TestCLIIntegration:
                        "--output-dir", str(tmp_path / "out"), "--pr-number", "42", cwd=tmp_path / "repo")
         assert r.returncode == 0
         assert (tmp_path / "out" / "tmp").is_dir()
+        config = json.loads((tmp_path / "out" / "run-config.json").read_text())
+        assert config["refresh_dependencies"] is False
 
     def test_invalid_step_exits_1(self, tmp_path):
         r = run_pipeline("--step", "99", "--mode", "pr",
@@ -601,6 +591,7 @@ class TestCLIIntegration:
         config = json.loads(config_path.read_text())
         assert config["mode"] == "pr"
         assert config["pr_number"] == "42"
+        assert config["refresh_dependencies"] is False
         state = json.loads(state_path.read_text())
         assert "run_id" in state
         assert len(state["run_id"]) > 0

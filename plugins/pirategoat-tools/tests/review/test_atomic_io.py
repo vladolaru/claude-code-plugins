@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from review import atomic_io
 from review.atomic_io import (
     atomic_write_json, atomic_write_text, collect_json_object, output_dir_lock,
     read_json_object,
@@ -89,11 +90,24 @@ class TestSameDirectoryTempFile:
 class TestOutputDirectoryLock:
     def test_lock_uses_directory_descriptor_without_creating_artifact(self, tmp_path):
         before = list(tmp_path.iterdir())
+        fcntl = atomic_io.fcntl
+
+        def acquire_shared_lock():
+            fd = os.open(tmp_path, os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            finally:
+                os.close(fd)
 
         with output_dir_lock(str(tmp_path)):
             assert list(tmp_path.iterdir()) == before
+            if fcntl is not None:
+                with pytest.raises(BlockingIOError):
+                    acquire_shared_lock()
 
         assert list(tmp_path.iterdir()) == before
+        if fcntl is not None:
+            acquire_shared_lock()
 
 
 def _calls_os_replace(source_path):

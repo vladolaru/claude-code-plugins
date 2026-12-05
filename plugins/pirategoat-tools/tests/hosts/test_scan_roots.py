@@ -8,7 +8,7 @@ import hosts.scan_roots as scan_roots_module
 from hosts.chain import ResolverChain
 from hosts.resolvers.wp_env import WpEnvResolver
 from hosts.scan_roots import (
-    MAX_DIRS_PER_LEVEL, ORIGIN_CONFIG, ORIGIN_REPO, ORIGIN_SUBDIRECTORY, scan_roots,
+    ORIGIN_CONFIG, ORIGIN_REPO, ORIGIN_SUBDIRECTORY, scan_roots,
 )
 
 
@@ -55,10 +55,12 @@ def test_dot_directories_dependency_roots_and_symlinks_are_skipped(make_repo, tm
     assert _relatives(result) == ["", "src"]
 
 
-def test_directory_caps_hold(make_repo):
-    repo = make_repo({f"d{n:03d}/keep": "" for n in range(MAX_DIRS_PER_LEVEL + 5)})
-    result = scan_roots(str(repo))
-    assert len([r for r in result.roots if r.origin == ORIGIN_SUBDIRECTORY]) == MAX_DIRS_PER_LEVEL
+def test_directory_caps_hold(tmp_path, monkeypatch):
+    monkeypatch.setattr(scan_roots_module, "MAX_DIRS_PER_LEVEL", 2)
+    for dirname in ("c", "a", "b"):
+        (tmp_path / dirname).mkdir()
+    result = scan_roots(str(tmp_path))
+    assert _relatives(result) == ["", "a", "b"]
 
 
 def test_configured_roots_are_added_after_the_scan(make_repo):

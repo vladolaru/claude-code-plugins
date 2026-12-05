@@ -4,18 +4,14 @@ import copy
 import json
 import os
 import re
-import sys
 from pathlib import Path
 
 import pytest
 
-TESTS_DIR = Path(__file__).resolve().parent.parent  # review/ -> tests/
-
-sys.path.insert(0, str(TESTS_DIR))
 from helpers.context_fixtures import COMPLETE_CONTEXT
+from helpers.pipeline_process import PIPELINE_SCRIPT_PATH as SCRIPT_PATH
 from helpers.pipeline_process import init_repo, run_pipeline
 from helpers.review_fixtures import canonical_findings_ledger
-from conftest import PIPELINE_SCRIPT_PATH as SCRIPT_PATH
 
 
 from helpers.review_fixtures import artifact_file as _artifact  # noqa: E402
@@ -985,7 +981,9 @@ class TestStep6DispatchAgents:
         assert "background watchdog" not in text
 
     def test_codex_dispatch_uses_spawn_agent_and_canonical_reviewer(self, mod, tmp_path):
-        """Codex dispatch reads the canonical reviewer instead of copying it."""
+        """Each Codex task reads and bootstraps the same reviewer identity."""
+        import shlex
+
         state = self._make_state_with_agents()
         ctx = {"git": {"git_range": "abc..HEAD"}}
         config = {"host": "codex"}
@@ -994,11 +992,18 @@ class TestStep6DispatchAgents:
         )
         text = "\n".join(g["actions"])
 
-        assert "spawn_agent" in text
-        assert "agents/code-reviewer.md" in text
-        assert "agents/security-reviewer.md" in text
-        assert "task name `code_reviewer`" in text
-        assert "task name `security_reviewer`" in text
+        for reviewer, task in (
+            ("code-reviewer", "code_reviewer"),
+            ("security-reviewer", "security_reviewer"),
+        ):
+            block = text.split(f"**{reviewer}:**", 1)[1]
+            instructions, command, _ = block.split("```", 2)
+            assert "spawn_agent" in instructions
+            assert f"agents/{reviewer}.md" in instructions
+            assert f"task name `{task}`" in instructions
+            args = shlex.split(command)
+            assert Path(args[1]).name == "bootstrap.py"
+            assert args[args.index("--agent") + 1] == reviewer
         assert "Claude Code packaging metadata" in text
         assert "Agent tool" not in text
 
@@ -1480,8 +1485,11 @@ class TestStep7SaveReviewBaseline:
         )
 
     def test_codex_host_wait_uses_per_minute_polling(self, mod, tmp_path):
-        """Codex-host wait guidance: foreground --wait --max-seconds 60 cadence,
-        not the Claude notification/end-turn mechanism."""
+        """Codex polls once a minute and recovers a reviewer that never started."""
+        from review.agents_status import check_status
+
+        plan = {"agents": [{"name": "security-reviewer", "status": "DISPATCH"}]}
+        _artifact(tmp_path, "dispatch_plan").write_text(json.dumps(plan))
         state = {"completed_steps": [], "resolved_params": {"git_range": "abc..HEAD"}}
         ctx = {"git": {"git_range": "abc..HEAD", "base_ref": "main"}}
         config = {"host": "codex"}
@@ -1495,6 +1503,23 @@ class TestStep7SaveReviewBaseline:
 
         # Must not carry the Claude-host end-turn/notification mechanism
         assert "END YOUR TURN" not in text
+
+        # A required reviewer without a started marker can coexist with ALL_DONE.
+        status = check_status(str(tmp_path))
+        assert status["all_done"] is True
+        [missing_reviewer] = status["agents"]
+        assert missing_reviewer == {"name": "security-reviewer", "status": "NOT_DISPATCHED"}
+        recovery_prefix = f"- {missing_reviewer['status']} agents: "
+        recovery = next(
+            action for action in g["actions"] if action.startswith(recovery_prefix)
+        )
+        directive = recovery.removeprefix(recovery_prefix)
+        reviewer = re.escape(missing_reviewer["name"])
+        target = rf"them|the missing (?:agents|reviewers)|`{reviewer}`|{reviewer}"
+        assert re.match(
+            rf"(?:re-?)?dispatch\s+(?:{target})(?=[\s,.;]|$)", directive, re.IGNORECASE
+        ), recovery
+        assert re.search(r"\bre-?check\b", directive, re.IGNORECASE), recovery
 
     @pytest.mark.parametrize("host", ["claude", "codex"])
     def test_a_failed_bootstrap_is_never_dispatched_again(self, mod, tmp_path, host):
@@ -2981,7 +3006,16 @@ class TestStep11PresentResults:
         assert guidance["blocks_progress"] is True
         assert guidance["handoff"]
         assert "review-report.md" in "\n".join(guidance["handoff"])
-        assert "Prepared state:" in "\n".join(guidance["actions"])
+        actions = guidance["actions"]
+        [rerun_instruction] = [
+            action for action in actions if "re-run step 11" in action
+        ]
+        assert "`pipeline-result.json`" in rerun_instruction
+        assert not any(
+            re.search(r"\bpresent\s+(?:to the user|a formatted summary)\b", action, re.IGNORECASE)
+            for action in actions
+        )
+        assert "Prepared state:" in "\n".join(actions)
         assert "Projection:" not in rendered
         assert "PIPELINE WAITING" in rendered
         assert "--step 11" in rendered
@@ -3006,6 +3040,18 @@ class TestStep11PresentResults:
 
         assert guidance.get("blocks_progress") is False
         assert guidance["handoff"] is None
+        actions = guidance["actions"]
+        published = actions.index("Published output files:")
+        published_paths = set()
+        for action in actions[published + 1:]:
+            if not action.startswith("- `"):
+                break
+            published_paths.add(action.split("`", 2)[1])
+        assert {
+            str(tmp_path / "review-report.md"),
+            str(tmp_path / "pipeline-result.json"),
+        } <= published_paths
+        assert not any("formatted summary" in action for action in actions)
         assert "Published: status=success  verdict=APPROVE" in rendered
         assert "PIPELINE WAITING" not in rendered
         assert "PIPELINE COMPLETE" in rendered
@@ -3061,17 +3107,6 @@ class TestStep11PresentResults:
         assert guidance["blocks_progress"] is True
         assert "Prepared state:" in text
         assert "Published:" not in text
-
-    def test_non_interactive_confirms_files_only(self, mod, tmp_path):
-        """Non-interactive mode lists output files, no user presentation."""
-        config = {"mode": "pr", "interactive": False}
-        state = {"completed_steps": []}
-        ctx = {}
-        g = mod.get_step_guidance(11, "pr", state, ctx, config=config)
-        text = "\n".join(g["actions"])
-        assert "review-report.md" in text
-        assert "pipeline-result.json" in text
-        assert "Present to the user" not in text
 
     def test_zero_written_markdown_includes_a_regeneration_command(
         self, mod, tmp_path
@@ -3437,21 +3472,18 @@ class TestDegradedPaths:
     """Degraded-path scenarios and pipeline-result.json contract (rule 31)."""
 
     def test_scenario_c_critic_failed(self, mod, tmp_path):
-        """Step 11 should show critic_verdict as unavailable when critic failed.
-
-        `state["critic_verdict"]` is the sole signal for this — there is
-        no separate `degradation["critic_failed"]` flag in production
-        (grep confirms nothing under scripts/ ever sets it); a missing,
-        unparseable, or SKIPPED critic verdict all collapse into
-        "unavailable" via `critic_verdict_for_state()` before step 11
-        even reaches this briefing.
-        """
-        state = {"completed_steps": [], "critic_verdict": "unavailable"}
-        ctx = {}
-        config = {"mode": "pr", "interactive": True}
-        g = mod.get_step_guidance(11, "pr", state, ctx, config=config)
-        text = "\n".join(g["actions"])
-        assert "unavailable" in text.lower()
+        """A settled ledger is still the report's source when critique fails."""
+        state = {
+            "completed_steps": [], "critic_verdict": "unavailable",
+            "ledger_status": "ok", "publication_pending": True,
+        }
+        guidance = mod.get_step_guidance(
+            11, "pr", state, {}, config={"interactive": True}, output_dir=str(tmp_path),
+        )
+        [critic_action] = [
+            action for action in guidance["actions"] if "Critic verdict unavailable" in action
+        ]
+        assert "settled record" in critic_action
 
 
 class TestStep10QuickMode:

@@ -81,18 +81,18 @@ def test_core_remote_ref_produces_unresolved(make_repo):
     assert u["root"] == ""
 
 
-@pytest.mark.parametrize("ref", ["trunk", "feature/x"])
-def test_core_remote_branch_ref_is_not_a_version(make_repo, ref):
+def test_core_remote_branch_ref_is_not_a_version(make_repo):
     """A `#ref` names a branch as readily as a version, and a branch name
     can be private. Only a version-shaped ref is recorded; the raw pin
     stays in `raw`, which no projection carries."""
-    repo = make_repo({".wp-env.override.json": json.dumps({
-        "core": f"WordPress/WordPress#{ref}"
-    })})
+    content = "WordPress/WordPress#feature/x"
+    repo = make_repo({".wp-env.override.json": json.dumps({"core": content})})
     result = WpEnvResolver().resolve(str(repo))
-    u = result.unresolved[0]
-    assert u["version"] is None
-    assert u["raw"] == f"WordPress/WordPress#{ref}"
+    assert result.entries == []
+    assert result.unresolved == [{
+        "name": "wordpress", "version": None, "reason": "remote_ref_not_local",
+        "source": "wp-env", "raw": content, "root": "",
+    }]
 
 
 def test_plugin_remote_branch_ref_is_not_a_version(make_repo):
@@ -115,21 +115,23 @@ def test_plugin_remote_branch_ref_is_not_a_version(make_repo):
 def test_plugins_array_mix_of_local_and_remote(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
-    jetpack = tmp_path / "jetpack-dev-tools"
-    jetpack.mkdir()
+    jetpack = tmp_path / "jetpack-develop" / "projects" / "plugins" / "jetpack-dev-tools"
+    jetpack.mkdir(parents=True)
     (repo / ".wp-env.override.json").write_text(json.dumps({
         "plugins": [
-            "../jetpack-dev-tools",
+            "../jetpack-develop/projects/plugins/jetpack-dev-tools",
             "Automattic/jetpack-debug-helper#2.2.4",
         ]
     }))
     result = WpEnvResolver().resolve(str(repo))
     # Local dir -> resolved; remote ref -> unresolved
-    assert len(result.entries) == 1
-    assert result.entries[0].name == "jetpack-dev-tools"
-    assert len(result.unresolved) == 1
-    assert result.unresolved[0]["name"] == "jetpack-debug-helper"
-    assert result.unresolved[0]["root"] == ""
+    assert [(entry.name, entry.path) for entry in result.entries] == [
+        ("jetpack-dev-tools", str(jetpack)),
+    ]
+    assert result.unresolved == [{
+        "name": "jetpack-debug-helper", "version": "2.2.4", "reason": "remote_ref_not_local",
+        "source": "wp-env", "raw": "Automattic/jetpack-debug-helper#2.2.4", "root": "",
+    }]
 
 
 def test_override_merges_with_base(tmp_path):
@@ -233,28 +235,15 @@ def test_symlinked_in_repo_mapping_resolving_outside_is_a_runtime_host(tmp_path)
     assert entry.path == str(repo / "wc-link")
 
 
-def test_local_plugin_outside_repo_is_runtime_host(tmp_path):
-    repo = tmp_path / "plugin-under-review"
-    repo.mkdir()
-    external = tmp_path / "woocommerce-develop" / "plugins" / "woocommerce"
-    external.mkdir(parents=True)
-    (repo / ".wp-env.json").write_text(json.dumps({
-        "plugins": ["../woocommerce-develop/plugins/woocommerce"]
-    }))
-    result = WpEnvResolver().resolve(str(repo))
-    assert len(result.entries) == 1
-    assert result.entries[0].name == "woocommerce"
-    assert result.entries[0].path == str(external.resolve())
-
-
 def test_wp_env_tolerates_non_string_source_values(tmp_path):
     """mappings values can be objects (wp-env ref form) — must not crash."""
     (tmp_path / ".wp-env.json").write_text(
         json.dumps({"mappings": {"wp-content/plugins/foo": {"ref": "main"}}})
     )
     result = WpEnvResolver().resolve(str(tmp_path))
-    # Object-form source is not a local path; should be skipped or recorded as unresolved
     assert result.entries == []
+    assert result.unresolved == []
+    assert result.notes == {}
 
 
 def test_a_wp_env_file_two_levels_down_is_read_relative_to_its_own_directory(tmp_path):

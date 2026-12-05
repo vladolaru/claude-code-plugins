@@ -7,6 +7,7 @@ import re
 import subprocess
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -16,8 +17,6 @@ TESTS_DIR = Path(__file__).resolve().parent.parent  # review/ -> tests/
 PLUGIN_ROOT = TESTS_DIR.parent
 SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
 SCRIPT_PATH = SCRIPTS_DIR / "review" / "critic_adjustments.py"
-sys.path.insert(0, str(SCRIPTS_DIR))
-sys.path.insert(0, str(TESTS_DIR))
 
 from helpers.critic_seeds import (
     _adjudicate,
@@ -2481,15 +2480,14 @@ class TestPublicationAndAdjudicationShareOneLock:
 
         @contextmanager
         def thread_lock(_output_dir):
-            if threading.current_thread().name == "adjudicate":
+            if lock.locked():
                 adjudicate_reached_lock.set()
             with lock:
                 yield
 
         def blocking_write(output_dir, verdict, proposal):
-            if threading.current_thread().name == "critic-save":
-                save_inside_write.set()
-                assert release_save.wait(timeout=5)
+            save_inside_write.set()
+            assert release_save.wait(timeout=5)
             return real_write(output_dir, verdict, proposal)
 
         monkeypatch.setattr(
@@ -2500,51 +2498,31 @@ class TestPublicationAndAdjudicationShareOneLock:
         monkeypatch.setattr(
             critic_adjustments_module, "write_critic_verdict", blocking_write
         )
-        monkeypatch.setattr(
-            critic_module.critic_adjustments, "write_critic_verdict",
-            blocking_write, raising=False,
-        )
-
-        results = {}
 
         def run_save():
-            results["save"] = critic_module.run_save(type("Args", (), {
+            return critic_module.run_save(type("Args", (), {
                 "output_dir": str(tmp_path),
                 "verdict": "REVISE",
                 "findings": str(findings_source),
                 "adjustments": str(proposal_source),
             })())
 
-        def run_adjudicate():
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            save = workers.submit(run_save)
             try:
-                results["adjudicated"] = _adjudicate(
-                    tmp_path, old_ids, verified=(0,)
+                assert save_inside_write.wait(timeout=5)
+                adjudication = workers.submit(
+                    _adjudicate, tmp_path, old_ids, verified=(0,)
                 )
-            except ValueError as error:
-                results["error"] = str(error)
+                assert adjudicate_reached_lock.wait(timeout=5)
+                assert not adjudication.done()
+            finally:
+                release_save.set()
 
-        save_thread = threading.Thread(target=run_save, name="critic-save")
-        adjudicate_thread = threading.Thread(
-            target=run_adjudicate, name="adjudicate"
-        )
-        save_thread.start()
-        assert save_inside_write.wait(timeout=5)
-        adjudicate_thread.start()
-        # `adjudicate_reached_lock` fires the instant the adjudicate thread
-        # calls `output_dir_lock`, before it blocks trying to acquire the
-        # real lock `blocking_write` still holds — so the thread cannot
-        # have produced a result yet, with no sleep needed to prove it.
-        assert adjudicate_reached_lock.wait(timeout=5)
-        assert adjudicate_thread.is_alive()
-        assert "adjudicated" not in results and "error" not in results
-        release_save.set()
-        save_thread.join(timeout=5)
-        adjudicate_thread.join(timeout=5)
+            assert save.result(timeout=5) == 0
+            with pytest.raises(ValueError, match="unknown adjustment id"):
+                adjudication.result(timeout=5)
 
-        assert results["save"] == 0
-        assert "error" in results, (
-            "the superseded proposal's ids are not in the new one"
-        )
         proposal = json.loads(
             _artifact(tmp_path, "critic_adjustments").read_text()
         )
@@ -2791,10 +2769,6 @@ class TestQuickModeSkipsCritic:
     """Step 10's orchestration records the quick-mode skip and its briefing
     announces it. Both used to spell ("approve", "comment") by hand; both
     now read this one test, derived from the verdict ladder."""
-
-    def test_the_skip_verdicts_are_the_ledger_verdicts_below_request_changes(self):
-        from review.critic_adjustments import QUICK_MODE_SKIP_VERDICTS
-        assert QUICK_MODE_SKIP_VERDICTS == ("approve", "comment")
 
     @pytest.mark.parametrize("quick, verdict, skips", [
         (True, "approve", True),

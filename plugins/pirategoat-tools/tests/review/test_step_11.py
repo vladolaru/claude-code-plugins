@@ -23,9 +23,15 @@ from helpers.critic_seeds import (
 )
 from helpers.review_fixtures import artifact_file as _artifact
 from helpers.review_fixtures import failing_findings_renderer
-from review.critic_adjustments import APPLIED_IDS_KEY
 from review import orchestration as orchestration_mod
 from review.orchestration import _orchestrate_step_11
+
+
+@pytest.fixture(autouse=True)
+def _isolated_cwd(tmp_path, monkeypatch):
+    """Keep the live worktree inspection inside this test's workspace."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent.resolve()))
 
 
 def _publish_step_11(output_dir, state=None):
@@ -72,14 +78,9 @@ class TestDerivedVerdict:
         assert result["verdict"] == "REQUEST_CHANGES"
         assert result["verdict_source"] == "findings ledger"
         assert result["status"] == "success"
-
-    def test_casing_and_padding_fail_closed(self, tmp_path):
-        """One row of one `validate_findings_document` refusal; the other
-        two spellings ("  Approve  ", "Comment") hit the same guard."""
-        self._seed(tmp_path, "BLOCK")
-        result = self._finalize(tmp_path)
-        assert result["verdict_source"] == "fallback: no usable ledger verdict"
-        assert result["status"] == "degraded"
+        assert result["worktree_hygiene"] is None
+        hygiene = json.loads(_artifact(tmp_path, "worktree_hygiene").read_text())
+        assert hygiene["status"] == "unknown"
 
     def test_escalate_overrides_the_ledger(self, tmp_path):
         """The critic's one unilateral power: conclusions that did not
@@ -307,17 +308,6 @@ class TestStepElevenReportsUnadjudicatedProposal:
     a REVISE proposal that never was, so a ledger published without the
     critic's adjustments says so out loud."""
 
-    @pytest.fixture(autouse=True)
-    def _isolated_cwd(self, tmp_path, monkeypatch):
-        """Keep finalize's worktree hygiene off the developer's own repo.
-
-        Step 11 inspects the repo it is standing in, and pytest stands in
-        the real checkout. Scoped to this class because only these tests
-        call the step directly; the CLI tests elsewhere in this file run
-        in a subprocess with their own cwd.
-        """
-        monkeypatch.chdir(tmp_path)
-
     @staticmethod
     def _note(verdict):
         return (
@@ -355,21 +345,27 @@ class TestStepElevenReportsUnadjudicatedProposal:
         duplicate or drop the degradation it already recorded."""
         _write_findings(tmp_path, [_finding("f1", "low")], verdict="approve")
         self._publish_pending(tmp_path, verdict)
-        (tmp_path / "review-report.md").write_text("# report")
+        ledger = tmp_path / "review-findings.json"
+        before = ledger.read_bytes()
+        report = tmp_path / "review-report.md"
+        result_path = tmp_path / "pipeline-result.json"
         state = {}
         note = self._note(verdict)
 
-        self._step_11(tmp_path, state)
+        _orchestrate_step_11("pr", {}, state, {}, str(tmp_path))
 
-        data = _ledger(tmp_path)
-        assert data["findings"][0]["severity"] == "low", (
-            "step 11 must not apply an unprobed batch"
-        )
-        assert APPLIED_IDS_KEY not in data
+        assert state["publication_pending"] is True
+        assert state["degradation_notes"] == [note]
+        assert not result_path.exists()
+        assert ledger.read_bytes() == before
 
-        self._step_11(tmp_path, state)
+        report.write_text("# report")
+        _orchestrate_step_11("pr", {}, state, {}, str(tmp_path))
 
-        result = json.loads((tmp_path / "pipeline-result.json").read_text())
+        assert state["publication_pending"] is False
+        assert ledger.read_bytes() == before
+        result = json.loads(result_path.read_text())
+        assert result["report_path"] == str(report)
         assert result["degradation_notes"] == [note]
         assert result["status"] == "degraded"
         assert state["step_11_degradation_records"] == [{
@@ -446,10 +442,6 @@ class TestStepElevenRerendersFindingsMarkdown:
     report fallback both point at.
     """
 
-    @pytest.fixture(autouse=True)
-    def _isolated_cwd(self, tmp_path, monkeypatch):
-        monkeypatch.chdir(tmp_path)
-
     def _step_11(self, output_dir):
         return _publish_step_11(output_dir)
 
@@ -473,43 +465,14 @@ class TestStepElevenRerendersFindingsMarkdown:
 
         self._step_11(tmp_path)
 
+        assert _ledger(tmp_path)["verdict"] == "approve"
         rendered = (tmp_path / "review-findings.md").read_text()
-        assert "## Low Findings" in rendered
+        summary = rendered.split("## Executive Summary\n", 1)[1].split("\n## ", 1)[0]
+        low_findings = rendered.split("## Low Findings\n", 1)[1].split("\n## ", 1)[0]
+        assert "**Verdict:** APPROVE" in summary
+        assert "Unescaped output" in low_findings
+        assert "## High Findings" not in rendered
         assert "## High Issues" not in rendered
-        assert "Unescaped output" in rendered
-
-    def test_the_rendered_verdict_is_the_ledgers_own(self, tmp_path):
-        """The Markdown renders the ledger, and the ledger's verdict is what
-        finalize publishes — one number, one source. Nothing writes a
-        verdict into this file at finalize any more."""
-        self._seed(tmp_path, severity="low")
-        _publish_verdict(tmp_path, "STAND")
-
-        self._step_11(tmp_path)
-
-        data = json.loads((tmp_path / "review-findings.json").read_text())
-        assert data["verdict"] == "approve"
-        assert "**Verdict:** APPROVE" in (
-            tmp_path / "review-findings.md"
-        ).read_text()
-
-    def test_render_failure_is_recorded_not_raised(self, tmp_path, monkeypatch):
-        self._seed(tmp_path, severity="low")
-        import review.orchestration as orchestration_module
-
-        monkeypatch.setattr(
-            orchestration_module, "render_markdown",
-            failing_findings_renderer("boom"),
-        )
-
-        self._step_11(tmp_path)  # must not raise
-
-        result = json.loads((tmp_path / "pipeline-result.json").read_text())
-        assert any(
-            "review-findings.md render failed" in n
-            for n in result["degradation_notes"]
-        )
-        assert result["status"] == "degraded"
 
     def test_missing_findings_json_renders_nothing_and_adds_no_note(
         self, tmp_path

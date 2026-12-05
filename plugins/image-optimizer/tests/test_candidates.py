@@ -1019,7 +1019,7 @@ def _commit_two_versions(repo, factory):
     first = factory.logo().read_bytes()
     a.write_bytes(first)
     run("add", "a.png")
-    run("commit", "-qm", "base")
+    run("commit", "--no-gpg-sign", "-qm", "base")
     a.write_bytes(factory.logo(name="l2.png", size=(60, 60)).read_bytes())
     return a, first
 
@@ -1299,17 +1299,29 @@ def test_the_run_reports_the_variant_that_will_be_written(capsys):
 
 
 @pytest.mark.parametrize("kind", ["png", "p3-jpeg"])
-def test_an_unchanged_rerun_prepares_and_writes_nothing(factory, toolset, device_icc, tmp_path, monkeypatch, kind):
+def test_an_unchanged_rerun_prepares_and_writes_nothing(factory, toolset, request, tmp_path, monkeypatch, kind):
     # every candidate comes from the folder: no decode, colour count, colour conversion or pixel file is needed
-    tools = toolset("recompress", "high", {"png", "jpeg"})
-    src = (factory.gradient() if kind == "png" else factory.photo(name="p3.jpg", icc=device_icc)).resolve()
+    if kind == "png":
+        tools = toolset("recompress", "high", {"png"})
+        src = factory.gradient().resolve()
+    else:
+        tools = toolset("recompress", "high", {"jpeg"})
+        src = factory.photo(name="p3.jpg", icc=request.getfixturevalue("device_icc")).resolve()
     out = tmp_path / "out"
     [first] = C.run([src], opts(out, "high"), tools, log=quiet)
     work: list[str] = []
-    monkeypatch.setattr(C, "display_pixels", lambda *a, **k: work.append("decode"))
-    monkeypatch.setattr(Image.Image, "getcolors", lambda *a, **k: work.append("count colours"))
-    monkeypatch.setattr(Image.Image, "save", lambda *a, **k: work.append("write"))
-    monkeypatch.setattr(C.shutil, "copyfile", lambda *a, **k: work.append("copy"))
+
+    def observe(operation, original):
+        def observed(*args, **kwargs):
+            work.append(operation)
+            return original(*args, **kwargs)
+
+        return observed
+
+    monkeypatch.setattr(C, "display_pixels", observe("decode", C.display_pixels))
+    monkeypatch.setattr(Image.Image, "getcolors", observe("count colours", Image.Image.getcolors))
+    monkeypatch.setattr(Image.Image, "save", observe("write", Image.Image.save))
+    monkeypatch.setattr(C.shutil, "copyfile", observe("copy", C.shutil.copyfile))
     [again] = C.run([src], opts(out, "high"), tools, log=quiet)
     assert work == [] and again["notes"] == first["notes"] and again["source"] == first["source"]
 

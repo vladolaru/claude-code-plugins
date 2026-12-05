@@ -116,18 +116,35 @@ def test_row_takes_in_place_from_the_record(target, resize, in_place):
     assert harness._row(job, "icon", "icon/a.png", record, 1.0, 0)["in_place"] is in_place
 
 
-def test_run_checks_every_job_s_tools_before_writing_anything(factory, tmp_path, monkeypatch):
-    corpus = tiny_corpus(factory, tmp_path)
-    seen = []
+def test_run_checks_every_job_s_tools_before_writing_anything(factory, tmp_path, monkeypatch, toolset):
+    corpus = tmp_path / "corpus"
+    image = corpus / "photo-small" / "a.png"
+    image.parent.mkdir(parents=True)
+    factory.gradient(size=(96, 32)).rename(image)
+    manifest.write([manifest.entry_for(image, corpus, category="photo-small", origin="test", transform="",
+                                      license="CC0")], corpus)
 
-    def blocked(*args, **kwargs):
-        seen.append((args, kwargs))
-        raise T.ToolingError("BLOCKED: cjpegli")
-    monkeypatch.setattr(harness.T, "ensure", blocked)
-    with pytest.raises(T.ToolingError, match="cjpegli"):
-        harness.run(corpus, tmp_path / "refused", [harness.Job("high", ("photo-small",), "high")], say=lambda _: None)
-    assert not (tmp_path / "refused").exists()
-    assert seen and all("allow_missing" not in kwargs for _, kwargs in seen)  # a run never waives a tool
+    # Lossless PNG can run. High PNG needs the same encoder plus metrics and the deliberately absent pngquant.
+    tools = {**toolset("recompress", "lossless", {"png"}), **toolset("compare")}
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for name in ("oxipng", "ffmpeg", "ssimulacra2"):
+        (bin_dir / name).symlink_to(tools[name].path)
+    env = T.Env(path=str(bin_dir), bundle=None, kegs=())
+    ensure = T.ensure
+
+    def ensure_in_test_env(job, profile, formats, target="keep", allow_missing=()):
+        assert not allow_missing, f"benchmark preflight waived {allow_missing}"
+        return ensure(job, profile, formats, target, allow_missing, env=env)
+
+    monkeypatch.setattr(harness.T, "ensure", ensure_in_test_env)
+    jobs = [harness.Job("lossless", ("photo-small",), "lossless"),
+            harness.Job("high", ("photo-small",), "high")]
+    run_dir = tmp_path / "refused"
+
+    with pytest.raises(T.ToolingError, match="pngquant"):
+        harness.run(corpus, run_dir, jobs, say=lambda _: None)
+    assert not run_dir.exists()
 
 
 def test_report_header_names_the_missing_optional_tools(tmp_path):

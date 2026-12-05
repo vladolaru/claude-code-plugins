@@ -11,20 +11,21 @@ a merge-base exists and the range contains "..".
 """
 
 import argparse
+import importlib.util
 import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
-import shutil
+from functools import cache
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 # ---------------------------------------------------------------------------
-# Path setup — import review/agent/scope.py as a module
+# Scope executable path
 # ---------------------------------------------------------------------------
 TESTS_DIR = Path(__file__).resolve().parent.parent.parent  # agent/ -> review/ -> tests/
 PLUGIN_ROOT = TESTS_DIR.parent
@@ -32,10 +33,6 @@ SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
 REVIEW_SCOPE_SCRIPT = SCRIPTS_DIR / "review" / "agent" / "scope.py"
 
 # Import review_scope module functions directly for unit testing
-sys.path.insert(0, str(SCRIPTS_DIR))
-import importlib
-import importlib.util
-
 _scope_spec = importlib.util.spec_from_file_location("review_scope", str(REVIEW_SCOPE_SCRIPT))
 review_scope = importlib.util.module_from_spec(_scope_spec)
 _scope_spec.loader.exec_module(review_scope)
@@ -378,10 +375,21 @@ class TestMergeBaseGatingIntegration:
     branch is NOT stale (< STALE_BRANCH_THRESHOLD commits behind).
     """
 
-    _repos: dict = {}
-
+    @pytest.fixture(scope="class")
     @classmethod
-    def _setup_repo(cls, behind_count: int) -> str:
+    def merge_base_repo(cls):
+        """Share each divergent history and clean up even if Git setup fails."""
+        with tempfile.TemporaryDirectory(prefix="test-merge-base-") as root:
+            @cache
+            def repo_behind_main(behind_count: int) -> str:
+                repo = tempfile.mkdtemp(dir=root)
+                cls._populate_repo(repo, behind_count)
+                return repo
+
+            yield repo_behind_main
+
+    @staticmethod
+    def _populate_repo(tmp: str, behind_count: int) -> None:
         """Create a repo where main has advanced N commits past the branch point.
 
         Layout:
@@ -389,12 +397,6 @@ class TestMergeBaseGatingIntegration:
               ├── main: N extra commits (each adding a .php file)
               └── feature: 1 commit (adding feature.php)
         """
-        cache_key = f"merge-base-{behind_count}"
-        if cache_key in cls._repos:
-            return cls._repos[cache_key]
-
-        tmp = tempfile.mkdtemp(prefix="test-merge-base-")
-
         def _git(*args):
             return subprocess.run(
                 ["git"] + list(args),
@@ -432,29 +434,22 @@ class TestMergeBaseGatingIntegration:
         _git("add", ".")
         _git("commit", "-m", "feature commit")
 
-        cls._repos[cache_key] = tmp
-        return tmp
-
     _scope_cache: dict = {}
 
     @classmethod
     def teardown_class(cls):
-        for path in cls._repos.values():
-            shutil.rmtree(path, ignore_errors=True)
-        cls._repos.clear()
         cls._scope_cache.clear()
 
     @classmethod
-    def _build_scope_in_repo(cls, repo, domain="code", range_spec="main..HEAD",
-                             no_merge_base=False):
+    def _build_scope_in_repo(cls, repo, no_merge_base=False):
         """Call build_scope() directly, cached by (repo, no_merge_base)."""
         cache_key = (repo, no_merge_base)
         if cache_key in cls._scope_cache:
             return cls._scope_cache[cache_key]
 
         args = argparse.Namespace(
-            domain=domain,
-            range=range_spec,
+            domain="code",
+            range="main..HEAD",
             format="json",
             diff_line_cap=2000,
             base_ref_only=False,
@@ -483,44 +478,36 @@ class TestMergeBaseGatingIntegration:
 
     # -- The critical fix: non-stale branches also get rebased --
 
-    def test_non_stale_branch_still_rebased_to_merge_base(self):
-        """3 commits behind (not stale) → range MUST still be rebased.
+    def test_non_stale_branch_still_rebased_to_merge_base(self, merge_base_repo):
+        """One commit behind (not stale) → range must still be rebased.
 
         This is the core fix: previously, branches < STALE_BRANCH_THRESHOLD
         behind would use the raw two-dot range, including unrelated trunk files.
         """
-        repo = self._setup_repo(3)
+        repo = merge_base_repo(1)
         data = self._scope_json(repo)
         bf = data["branch_freshness"]
 
-        assert bf["is_stale"] is False, "3 behind should NOT be stale"
+        assert bf["is_stale"] is False
+        assert bf["behind"] == 1
         assert bf["range_rebased"] is True, (
             "Non-stale branch must still be rebased to merge-base"
         )
-        # Only the feature file should be in scope
-        assert data["total_changed"] == 1, (
-            f"Expected 1 file (feature.php), got {data['total_changed']}: {data['files']}"
-        )
-
-    def test_1_commit_behind_still_rebased(self):
-        """Even 1 commit behind should rebase (any divergence matters)."""
-        repo = self._setup_repo(1)
-        data = self._scope_json(repo)
-
-        assert data["branch_freshness"]["range_rebased"] is True
+        assert data["files"] == ["feature.php"]
         assert data["total_changed"] == 1
 
-    def test_stale_branch_still_rebased(self):
+    def test_stale_branch_still_rebased(self, merge_base_repo):
         """Stale branches (>10 behind) continue to work as before: rebase,
         the stale warning, a valid merge-base SHA, and a range rewritten to
         start at that SHA all remain present."""
-        repo = self._setup_repo(15)
+        repo = merge_base_repo(11)
         data = self._scope_json(repo)
         bf = data["branch_freshness"]
 
         assert bf["is_stale"] is True
         assert bf["range_rebased"] is True
-        assert bf["behind"] == 15
+        assert bf["behind"] == 11
+        assert data["files"] == ["feature.php"]
         assert data["total_changed"] == 1
 
         merge_base = bf["merge_base"]
@@ -537,29 +524,33 @@ class TestMergeBaseGatingIntegration:
 
     # -- --no-merge-base escape hatch --
 
-    def test_no_merge_base_flag_prevents_rebase(self):
+    def test_no_merge_base_flag_prevents_rebase(self, merge_base_repo):
         """--no-merge-base should prevent rebase even when merge-base
         exists, on both a non-stale and a stale branch."""
-        repo = self._setup_repo(3)
+        repo = merge_base_repo(1)
         data = self._scope_json(repo, no_merge_base=True)
         assert data["branch_freshness"]["range_rebased"] is False
         # Without merge-base rebase, we see trunk files + feature file
-        assert data["total_changed"] == 4  # 3 trunk + 1 feature
+        assert data["total_changed"] == 2  # 1 trunk + 1 feature
+        assert sorted(data["files"]) == ["feature.php", "trunk-file-0.php"]
 
-        stale_repo = self._setup_repo(15)
+        stale_repo = merge_base_repo(11)
         stale_data = self._scope_json(stale_repo, no_merge_base=True)
         assert stale_data["branch_freshness"]["range_rebased"] is False
-        assert stale_data["total_changed"] == 16  # 15 trunk + 1 feature
+        assert stale_data["total_changed"] == 12  # 11 trunk + 1 feature
+        assert set(stale_data["files"]) == {
+            "feature.php", *(f"trunk-file-{i}.php" for i in range(11)),
+        }
 
     # -- Text output format --
 
-    def test_text_output_shows_range_rebased_for_non_stale(self):
+    def test_text_output_shows_range_rebased_for_non_stale(self, merge_base_repo):
         """Text output includes RANGE_REBASED even when not stale, and the
-        branch_freshness data agrees: not stale, 3 commits behind."""
-        repo = self._setup_repo(3)
+        branch_freshness data agrees: not stale, one commit behind."""
+        repo = merge_base_repo(1)
         data = self._scope_json(repo)
         assert data["branch_freshness"]["is_stale"] is False
-        assert data["branch_freshness"]["behind"] == 3
+        assert data["branch_freshness"]["behind"] == 1
 
         text = self._scope_text(repo)
         assert "RANGE_REBASED: true" in text
@@ -1852,13 +1843,6 @@ class TestA11yUiEvidenceSniff:
         finally:
             os.chdir(saved_cwd)
 
-    def test_backend_only_bare_ts_leaves_a11y_scope(self, tmp_path):
-        self._make_repo(tmp_path, {
-            "server/orders.ts": self._BACKEND_TS,
-            "src/Cart.tsx": "export const Cart = () => <button>Buy</button>;\n",
-        })
-        assert self._scope_files(tmp_path, "a11y") == ["src/Cart.tsx"]
-
     def test_bare_ts_with_markup_evidence_in_the_patch_stays(self, tmp_path):
         """An aria- attribute call and inline JSX are both patch-level UI
         evidence for an otherwise bare .ts file."""
@@ -1878,9 +1862,9 @@ class TestA11yUiEvidenceSniff:
             "src/announce.ts", "src/render.ts",
         ]
 
-    def test_bare_ts_with_evidence_only_on_disk_stays(self, tmp_path):
-        """A UI module edited only in its data layer shows no marker in the
-        hunk. The bounded on-disk read is what keeps it in scope."""
+    def test_disk_evidence_survives_a_run_from_a_subdirectory(self, tmp_path):
+        """A data-only patch needs the bounded disk read, which must resolve
+        paths from the Git root even when the process runs below it."""
         ui_module_v1 = (
             "import { createElement } from 'react';\n"
             "const LABEL = 'Total';\n"
@@ -1906,29 +1890,11 @@ class TestA11yUiEvidenceSniff:
         assert changed and not any(
             review_scope._patch_line_has_ui_evidence(line) for line in changed
         )
-        # ...but the file on disk does.
+        # ...but the file on disk does, from both working directories.
         assert self._scope_files(tmp_path, "a11y") == ["src/price.ts"]
-
-    def test_disk_evidence_survives_a_run_from_a_subdirectory(self, tmp_path):
-        """Regression: the on-disk read used to open the git-root-relative
-        path against the process CWD. From any subdirectory that raises
-        OSError, reads as "no evidence", and silently drops a genuine UI
-        file from a11y scope."""
-        ui_module_v1 = (
-            "import { createElement } from 'react';\n"
-            "const LABEL = 'Total';\n"
-            "export const price = (n: number) => `$${n}`;\n"
-        )
-        self._make_repo(
-            tmp_path,
-            {"src/price.ts": ui_module_v1.replace("`$${n}`", "`EUR ${n}`")},
-            base_files={"src/price.ts": ui_module_v1},
-        )
-        subdir = tmp_path / "src"
-        assert subdir.is_dir()
-        assert self._scope_files(tmp_path, "a11y", cwd=subdir) == [
-            "src/price.ts"
-        ]
+        assert self._scope_files(
+            tmp_path, "a11y", cwd=tmp_path / "src"
+        ) == ["src/price.ts"]
 
     def test_unresolvable_repo_root_keeps_every_candidate(self, tmp_path,
                                                           monkeypatch):
@@ -1997,7 +1963,7 @@ class TestA11yUiEvidenceSniff:
             "src/Cart.tsx": "export const Cart = () => <button>Buy</button>;\n",
         })
         # a11y drops it; nothing else does.
-        assert "server/orders.ts" not in self._scope_files(tmp_path, "a11y")
+        assert self._scope_files(tmp_path, "a11y") == ["src/Cart.tsx"]
         for domain in ("code", "security", "architecture", "patterns", "reliability"):
             assert "server/orders.ts" in self._scope_files(tmp_path, domain), domain
 

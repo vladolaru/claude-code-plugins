@@ -74,6 +74,10 @@ def test_a_missing_path_is_all_none(tmp_path):
 
 
 def test_git_read_returns_none_on_failure(tmp_path, monkeypatch):
-    assert identity.git_read(tmp_path, "rev-parse", "HEAD") is None
-    monkeypatch.setattr(identity.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(OSError("no git")))
-    assert identity.git_read(tmp_path, "rev-parse", "HEAD") is None
+    test_dir = tmp_path / "non-repository"
+    test_dir.mkdir()
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    assert identity.git_read(test_dir, "rev-parse", "HEAD") is None
+
+    monkeypatch.setenv("PATH", str(test_dir))
+    assert identity.git_read(test_dir, "rev-parse", "HEAD") is None

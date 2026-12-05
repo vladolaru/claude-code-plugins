@@ -2,6 +2,7 @@
 
 import json
 import os
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -59,10 +60,10 @@ class TestEmitterBasics:
     def test_includes_timestamp(self, mod, tmp_path):
         emitter = mod.PipelineEventEmitter(str(tmp_path))
         emitter.emit("test_event", {})
-        events = _read_events(tmp_path)
-        assert "ts" in events[0]
-        # ISO format check
-        assert "T" in events[0]["ts"]
+        event, = _read_events(tmp_path)
+        timestamp = event["ts"]
+        assert timestamp[10:11] == "T"
+        assert datetime.fromisoformat(timestamp).utcoffset() == timedelta(0)
 
     def test_preserves_extra_fields(self, mod, tmp_path):
         emitter = mod.PipelineEventEmitter(str(tmp_path))
@@ -126,12 +127,16 @@ class TestEmitterHelpers:
 
 
 class TestErrorResilience:
-    def test_never_throws_on_bad_path(self, mod):
-        emitter = mod.PipelineEventEmitter("/nonexistent/path/that/does/not/exist")
-        # Should not raise
+    def test_never_throws_on_bad_path(self, mod, tmp_path):
+        output_dir = tmp_path / "blocked"
+        output_dir.write_text("existing file")
+        emitter = mod.PipelineEventEmitter(str(output_dir))
+
         emitter.emit("test", {})
         emitter.milestone("test", step=1)
         emitter.deliverable("test")
+
+        assert output_dir.read_text() == "existing file"
 
     def test_never_throws_on_unserializable_data(self, mod, tmp_path):
         emitter = mod.PipelineEventEmitter(str(tmp_path))

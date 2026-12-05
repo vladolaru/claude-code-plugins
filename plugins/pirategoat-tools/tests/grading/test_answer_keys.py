@@ -11,20 +11,22 @@ fixture must actually apply. Runs in pytest with zero model calls.
 import importlib.util
 import re
 import shutil
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from helpers.graders import DEFAULT_LINE_TOLERANCE, SEVERITY_RANK, VALID_VERDICTS
+
 TESTS_DIR = Path(__file__).resolve().parent.parent  # grading/ -> tests/
 EVAL_SCRIPT = TESTS_DIR / "grading" / "eval_agent_compliance.py"
 
-sys.path.insert(0, str(TESTS_DIR))
-from helpers.graders import DEFAULT_LINE_TOLERANCE, SEVERITY_RANK, VALID_VERDICTS
-
 _spec = importlib.util.spec_from_file_location("_eval_for_keys", str(EVAL_SCRIPT))
 _mod = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_mod)
+with pytest.MonkeyPatch.context() as mp:
+    mp.setattr(sys, "path", sys.path.copy())
+    _spec.loader.exec_module(_mod)
 SCENARIOS = _mod.SCENARIOS
 ALL_AGENTS = _mod.ALL_AGENTS
 
@@ -38,27 +40,38 @@ KEYED_ENTRIES = [
 ]
 
 _SEVERITY_BASES = {"doctrine", "evidence_capped"}
+_COUNT_GATES = (
+    "max_unexpected", "min_check_count", "max_unclaimed_review_file_count",
+)
 
 # Keys that expect_not_applicable silently disables in grade_detection's
 # short-circuit — their presence alongside it is always an authoring error.
 _NA_INCOMPATIBLE = (
-    "required_findings", "acceptable_findings", "max_severity", "max_unexpected",
-    "verdict_in",
+    "required_findings", "acceptable_findings", "max_severity", "verdict_in",
+    *_COUNT_GATES,
 )
 
 
 def _has_gate(key: dict) -> bool:
     """True when the key asserts at least one graded condition.
 
-    max_unexpected/max_severity gate on presence (0 and "info" are valid
-    gates), so truthiness is not enough.
+    Count gates can use zero as their threshold.
     """
     return bool(
         key.get("verdict_in")
         or key.get("required_findings")
         or key.get("expect_not_applicable")
         or key.get("max_severity") is not None
-        or key.get("max_unexpected") is not None
+        or any(key.get(field) is not None for field in _COUNT_GATES)
+    )
+
+
+def _declared_diff_sections(diff_text):
+    """Read the Git headers and raw sections of the repository's text fixtures."""
+    return re.findall(
+        r"^diff --git a/[^\n]+? b/([^\n]+)\n(.*?)(?=^diff --git |\Z)",
+        diff_text,
+        re.MULTILINE | re.DOTALL,
     )
 
 
@@ -112,14 +125,25 @@ def _diff_new_files(diff_text: str) -> dict:
 
 
 @pytest.mark.parametrize("name,scenario", KEYED_SCENARIOS, ids=[n for n, _ in KEYED_SCENARIOS])
-def test_keyed_scenario_fixture_applies(name, scenario):
+def test_keyed_scenario_fixture_applies(name, scenario, tmp_path, monkeypatch):
     diff = scenario.get("diff")
     assert diff, f"{name}: keyed scenario has no fixture diff"
-    # setup_temp_git_repo is the harness's own repo-setup path — it raises
-    # FileNotFoundError on a missing fixture and RuntimeError on apply
-    # failure, so calling it validates "fixture applies" on the exact repo
-    # layout the eval uses instead of a parallel re-implementation.
-    shutil.rmtree(_mod.setup_temp_git_repo(diff), ignore_errors=True)
+    declared_paths = {path for path, _ in _declared_diff_sections(Path(diff).read_text())}
+    assert declared_paths, f"{diff}: no Git file headers"
+
+    monkeypatch.setattr(_mod.tempfile, "tempdir", str(tmp_path))
+    repo = _mod.setup_temp_git_repo(diff)
+    try:
+        branch = subprocess.check_output(
+            ["git", "branch", "--show-current"], cwd=repo, text=True,
+        )
+        changed = subprocess.check_output(
+            ["git", "diff", "--name-only", "-z", "main..HEAD"], cwd=repo, text=True,
+        )
+        assert branch.strip() == "feature"
+        assert set(changed.split("\0")[:-1]) == declared_paths
+    finally:
+        shutil.rmtree(repo)
 
 
 @pytest.mark.parametrize(
@@ -138,19 +162,12 @@ def test_answer_key_is_well_formed(name, agent, key):
         assert key["max_severity"] in SEVERITY_RANK, (
             f"{name}/{agent}: invalid max_severity {key['max_severity']!r}"
         )
-    max_unexpected = key.get("max_unexpected")
-    if max_unexpected is not None:
-        # grade_detection compares len(unexpected) <= max_unexpected — a
-        # string raises TypeError after paid dispatches, a negative makes
-        # the gate unsatisfiable, and bool is an int subclass in disguise.
-        assert (
-            isinstance(max_unexpected, int)
-            and not isinstance(max_unexpected, bool)
-            and max_unexpected >= 0
-        ), (
-            f"{name}/{agent}: max_unexpected must be a non-negative int, "
-            f"got {max_unexpected!r}"
-        )
+    for field in _COUNT_GATES:
+        threshold = key.get(field)
+        if threshold is not None:
+            assert type(threshold) is int and threshold >= 0, (
+                f"{name}/{agent}: {field} must be a non-negative int, got {threshold!r}"
+            )
     if key.get("expect_not_applicable"):
         for field in _NA_INCOMPATIBLE:
             assert key.get(field) is None, (
@@ -293,6 +310,7 @@ new file mode 100644
 
 
 def test_new_file_contents_preserve_lines_beginning_with_double_plus():
+    _assert_hunk_counts(_DOUBLE_PLUS_SOURCE_DIFF, "double-plus")
     assert _diff_new_file_contents(_DOUBLE_PLUS_SOURCE_DIFF) == {
         "src/counter.php": [
             "++$counter;", "++ b/not-a-header", "echo $counter;",
@@ -304,8 +322,7 @@ def test_new_file_spans_ignore_header_shaped_hunk_content():
     assert _diff_new_files(_DOUBLE_PLUS_SOURCE_DIFF) == {"src/counter.php": 3}
 
 
-@pytest.mark.parametrize("diff_path", ALL_FIXTURE_DIFFS, ids=[p.name for p in ALL_FIXTURE_DIFFS])
-def test_fixture_hunk_counts_are_exact(diff_path):
+def _assert_hunk_counts(diff_text, fixture_name):
     """Every hunk's declared new-side count must equal its carried lines.
 
     The new-side count in `+start,count` covers context PLUS added lines;
@@ -313,24 +330,33 @@ def test_fixture_hunk_counts_are_exact(diff_path):
     modification hunk. A short count makes git apply silently drop the
     trailing lines.
     """
-    for record in _diff_files(diff_path.read_text()):
+    records = _diff_files(diff_text)
+    declared_hunks = [
+        (path, len(re.findall(r"^@@ ", section, re.MULTILINE)))
+        for path, section in _declared_diff_sections(diff_text)
+    ]
+    assert declared_hunks and all(count > 0 for _, count in declared_hunks), (
+        f"{fixture_name}: missing Git file or hunk headers"
+    )
+    assert [(record["path"], len(record["hunks"])) for record in records] == declared_hunks, (
+        f"{fixture_name}: parsed files or hunks differ from the Git headers"
+    )
+    for record in records:
         for hunk in record["hunks"]:
             actual = sum(
                 1 for line in hunk["lines"]
                 if line.startswith(("+", " ")) or line == ""
             )
             assert hunk["count"] == actual, (
-                f"{diff_path.name}: {record['path']} hunk declares "
+                f"{fixture_name}: {record['path']} hunk declares "
                 f"{hunk['count']} new-side lines but carries {actual} — "
                 f"git apply silently drops the excess"
             )
 
 
-def test_hunk_counts_include_source_lines_beginning_with_double_plus(tmp_path):
-    diff_path = tmp_path / "double-plus.diff"
-    diff_path.write_text(_DOUBLE_PLUS_SOURCE_DIFF)
-
-    test_fixture_hunk_counts_are_exact(diff_path)
+@pytest.mark.parametrize("diff_path", ALL_FIXTURE_DIFFS, ids=[p.name for p in ALL_FIXTURE_DIFFS])
+def test_fixture_hunk_counts_are_exact(diff_path):
+    _assert_hunk_counts(diff_path.read_text(), diff_path.name)
 
 
 # Comment tails may legitimately carry unbalanced delimiters in prose; URLs
@@ -338,16 +364,35 @@ def test_hunk_counts_include_source_lines_beginning_with_double_plus(tmp_path):
 _COMMENT_TAIL = re.compile(r"(^|\s)//.*$")
 
 
-@pytest.mark.parametrize("diff_path", ALL_FIXTURE_DIFFS, ids=[p.name for p in ALL_FIXTURE_DIFFS])
+def _declared_new_source_paths(diff_text):
+    return {
+        path for path, section in _declared_diff_sections(diff_text)
+        if Path(path).suffix in _BALANCED_EXTS
+        and re.search(r"^--- /dev/null$", section, re.MULTILINE)
+    }
+
+
+_SOURCE_DIFFS = [
+    path for path in ALL_FIXTURE_DIFFS if _declared_new_source_paths(path.read_text())
+]
+
+
+@pytest.mark.parametrize("diff_path", _SOURCE_DIFFS, ids=[p.name for p in _SOURCE_DIFFS])
 def test_fixture_sources_are_balanced(diff_path):
     """New source files must close every delimiter they open.
 
     A truncation tripwire, not a parser: fixture sources are simple enough
     that unbalanced braces/parens/brackets always mean dropped lines.
     """
-    for path, lines in _diff_new_file_contents(diff_path.read_text()).items():
-        if Path(path).suffix not in _BALANCED_EXTS:
-            continue
+    diff_text = diff_path.read_text()
+    sources = {
+        path: lines for path, lines in _diff_new_file_contents(diff_text).items()
+        if Path(path).suffix in _BALANCED_EXTS
+    }
+    assert sources.keys() == _declared_new_source_paths(diff_text), (
+        f"{diff_path.name}: parsed new source paths differ from the Git headers"
+    )
+    for path, lines in sources.items():
         stack = []
         for n, line in enumerate(lines, start=1):
             for ch in _COMMENT_TAIL.sub("", line):

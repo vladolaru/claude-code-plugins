@@ -15,9 +15,9 @@ Validates:
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
-import tempfile
 from collections import Counter
 from pathlib import Path
 
@@ -55,30 +55,6 @@ def _fixture(name: str) -> Path:
     return FIXTURES_DIR / name
 
 
-def _make_project_tree(tmp_path: Path, session_id: str, agent_files: list) -> Path:
-    """Create a minimal project tree for testing.
-
-    Structure: tmp_path/<hash>/<session_id>.jsonl + <session_id>/subagents/agent-*.jsonl
-    """
-    project_dir = tmp_path / "test-project"
-    project_dir.mkdir()
-
-    # Create session jsonl (can be empty)
-    session_file = project_dir / f"{session_id}.jsonl"
-    session_file.write_text("")
-
-    # Create subagents dir with trace files
-    subagents_dir = project_dir / session_id / "subagents"
-    subagents_dir.mkdir(parents=True)
-
-    for agent_file in agent_files:
-        src = _fixture(agent_file)
-        dst = subagents_dir / agent_file
-        dst.write_text(src.read_text())
-
-    return project_dir
-
-
 # =============================================================================
 # TestResolveProjectDir
 # =============================================================================
@@ -89,36 +65,31 @@ class TestResolveProjectDir:
 
     def test_direct_derivation(self, tmp_path, monkeypatch):
         """Hash derived from path should resolve when directory exists."""
-        # Create a fake ~/.claude/projects/<hash> structure
         fake_projects = tmp_path / "projects"
         monkeypatch.setattr(mod, "CLAUDE_PROJECTS_DIR", fake_projects)
 
-        # Simulate /foo/bar -> -foo-bar -> foo-bar
-        project_dir = tmp_path / "foo" / "bar"
-        project_dir.mkdir(parents=True)
+        # A one-component absolute path has no leading hyphen in its encoded
+        # directory name, so it cannot resolve through a suffix match.
+        encoded_project = fake_projects / "dex-audit-project"
+        encoded_project.mkdir(parents=True)
 
-        hash_name = str(project_dir).replace("/", "-").lstrip("-")
-        (fake_projects / hash_name).mkdir(parents=True)
-
-        result = resolve_project_dir(str(project_dir))
-        assert result == fake_projects / hash_name
+        assert resolve_project_dir("/dex-audit-project") == encoded_project
 
     def test_fallback_scan(self, tmp_path, monkeypatch):
         """When direct hash fails, should scan for suffix match."""
         fake_projects = tmp_path / "projects"
         monkeypatch.setattr(mod, "CLAUDE_PROJECTS_DIR", fake_projects)
 
-        # Create a directory with a different prefix but matching suffix
-        (fake_projects / "some-prefix-myproject").mkdir(parents=True)
+        fallback_project = fake_projects / "some-prefix-myproject"
+        fallback_project.mkdir(parents=True)
 
         # Project dir that won't match direct hash but has name "myproject"
         project_dir = tmp_path / "other" / "myproject"
         project_dir.mkdir(parents=True)
 
-        result = resolve_project_dir(str(project_dir))
-        assert result.name.endswith("myproject")
+        assert resolve_project_dir(str(project_dir)) == fallback_project
 
-    def test_nonexistent_exits(self, tmp_path, monkeypatch):
+    def test_nonexistent_exits(self, tmp_path, monkeypatch, capsys):
         """Should exit 1 when no matching directory exists."""
         fake_projects = tmp_path / "projects"
         fake_projects.mkdir()
@@ -127,6 +98,10 @@ class TestResolveProjectDir:
         with pytest.raises(SystemExit) as exc_info:
             resolve_project_dir("/nonexistent/path/to/project")
         assert exc_info.value.code == 1
+        assert capsys.readouterr().err == (
+            "Error: Could not resolve project dir '/nonexistent/path/to/project' "
+            "to a Claude projects directory\n"
+        )
 
 
 # =============================================================================
@@ -139,24 +114,15 @@ class TestFindLatestSession:
 
     def test_picks_most_recent(self, tmp_path):
         """Should select the session with the newest .jsonl mtime."""
-        project_path = tmp_path
+        for session_id, mtime in [("session-old", 1_700_000_000), ("session-new", 1_700_000_100)]:
+            session_file = tmp_path / f"{session_id}.jsonl"
+            session_file.touch()
+            os.utime(session_file, (mtime, mtime))
+            subagents_dir = tmp_path / session_id / "subagents"
+            subagents_dir.mkdir(parents=True)
+            (subagents_dir / "agent-test.jsonl").touch()
 
-        # Create two sessions with subagents
-        for i, sid in enumerate(["session-old", "session-new"]):
-            (project_path / f"{sid}.jsonl").write_text("")
-            sa_dir = project_path / sid / "subagents"
-            sa_dir.mkdir(parents=True)
-            (sa_dir / "agent-test.jsonl").write_text("{}")
-
-        # Make "session-new" more recent
-        import time
-        old_file = project_path / "session-old.jsonl"
-        new_file = project_path / "session-new.jsonl"
-        # Touch old file to be older
-        os.utime(old_file, (time.time() - 100, time.time() - 100))
-
-        result = find_latest_session(project_path)
-        assert result == "session-new"
+        assert find_latest_session(tmp_path) == "session-new"
 
     def test_requires_subagents_dir(self, tmp_path):
         """Sessions without subagents/ dir should be ignored."""
@@ -176,11 +142,6 @@ class TestFindLatestSession:
         result = find_latest_session(project_path)
         assert result == ""
 
-    def test_no_sessions(self, tmp_path):
-        """Empty project directory should return empty string."""
-        result = find_latest_session(tmp_path)
-        assert result == ""
-
 
 # =============================================================================
 # TestFindSubagentTraces
@@ -191,27 +152,24 @@ class TestFindSubagentTraces:
     """find_subagent_traces filters compact agents and handles edge cases."""
 
     def test_filters_compact_agents(self, tmp_path):
-        """agent-acompact-* files should be excluded."""
-        project_path = _make_project_tree(
-            tmp_path, "test-session",
-            ["agent-basic.jsonl", "agent-acompact-test.jsonl"],
-        )
+        """Return every user trace and count the excluded compact traces."""
+        subagents_dir = tmp_path / "test-session" / "subagents"
+        subagents_dir.mkdir(parents=True)
+        for name in (
+            "agent-basic.jsonl",
+            "agent-bash-heavy.jsonl",
+            "agent-with-errors.jsonl",
+            "agent-acompact-test.jsonl",
+        ):
+            (subagents_dir / name).touch()
 
-        traces, filtered = find_subagent_traces(project_path, "test-session")
-        assert len(traces) == 1
+        traces, filtered = find_subagent_traces(tmp_path, "test-session")
+        assert sorted(trace.name for trace in traces) == [
+            "agent-bash-heavy.jsonl",
+            "agent-basic.jsonl",
+            "agent-with-errors.jsonl",
+        ]
         assert filtered == 1
-        assert "acompact" not in traces[0].name
-
-    def test_returns_all_non_compact(self, tmp_path):
-        """All non-compact agents should be returned."""
-        project_path = _make_project_tree(
-            tmp_path, "test-session",
-            ["agent-basic.jsonl", "agent-bash-heavy.jsonl", "agent-with-errors.jsonl"],
-        )
-
-        traces, filtered = find_subagent_traces(project_path, "test-session")
-        assert len(traces) == 3
-        assert filtered == 0
 
     def test_missing_subagents_dir(self, tmp_path):
         """Missing subagents directory should return empty list."""
@@ -271,8 +229,8 @@ class TestParseTrace:
         assert data["tool_calls"]["Bash"] == 1
         assert data["tool_calls"]["Read"] == 1
 
-    def test_malformed_trace(self):
-        """Malformed fixture: skips bad lines, extracts what it can."""
+    def test_malformed_trace(self, capsys):
+        """Warn about each malformed line and preserve the valid records."""
         data = parse_trace(_fixture("agent-malformed.jsonl"))
         assert data["agent_id"] == "malformed"
         # Should still get data from valid lines
@@ -280,6 +238,10 @@ class TestParseTrace:
         assert data["initial_prompt"] == "Do something"
         assert data["total_input_tokens"] == 300
         assert data["total_output_tokens"] == 100
+        assert capsys.readouterr().err.splitlines() == [
+            "Warning: Skipping unparseable line 2 in agent-malformed.jsonl",
+            "Warning: Skipping unparseable line 4 in agent-malformed.jsonl",
+        ]
 
     def test_empty_file(self, tmp_path):
         """Empty trace file should return default structure."""
@@ -337,8 +299,7 @@ class TestDetectAgentType:
 
     def test_first_keyword_wins(self):
         """When multiple keywords match, the first in priority order wins."""
-        # "explore" comes before "review" in the keywords list
-        result = detect_agent_type("explore and review the code")
+        result = detect_agent_type("review and explore the code")
         assert result == "Explore"
 
 
@@ -467,77 +428,45 @@ class TestFormatOutput:
         }
         return (data, agent_type, patterns or [])
 
-    def test_contains_header(self):
-        agents = [self._make_agent_tuple()]
-        output = format_output("abc123", agents, 0)
-        assert "=== Sub-Agent Behavior Summary ===" in output
-
-    def test_contains_session_id(self):
-        agents = [self._make_agent_tuple()]
-        output = format_output("session-xyz", agents, 0)
-        assert "Session: session-xyz" in output
-
-    def test_contains_agent_count(self):
-        agents = [self._make_agent_tuple(), self._make_agent_tuple(agent_id="test-2")]
-        output = format_output("s1", agents, 0)
-        assert "Agents analyzed: 2" in output
-
     def test_contains_filtered_count(self):
         agents = [self._make_agent_tuple()]
         output = format_output("s1", agents, 3)
         assert "filtered 3 compact/system agents" in output
 
-    def test_no_filtered_when_zero(self):
-        agents = [self._make_agent_tuple()]
-        output = format_output("s1", agents, 0)
-        assert "filtered" not in output
-
-    def test_contains_agent_header(self):
-        agents = [self._make_agent_tuple(agent_id="abc", agent_type="Review")]
-        output = format_output("s1", agents, 0)
-        assert "--- Agent abc (Review, sonnet) ---" in output
-
     def test_contains_tool_usage(self):
         agents = [self._make_agent_tuple()]
-        output = format_output("s1", agents, 0)
+        output = format_output("s1", agents, 0).splitlines()
         assert "Tool usage:" in output
-        assert "Read: 5" in output
+        assert "  Read: 5, Grep: 3" in output
 
     def test_contains_patterns(self):
         patterns = [{"code": "BASH_FOR_FILES", "message": "Used Bash for file ops"}]
         agents = [self._make_agent_tuple(patterns=patterns)]
-        output = format_output("s1", agents, 0)
+        output = format_output("s1", agents, 0).splitlines()
         assert "Patterns flagged:" in output
-        assert "[BASH_FOR_FILES]" in output
+        assert "  [BASH_FOR_FILES] Used Bash for file ops" in output
 
     def test_contains_aggregate_stats(self):
-        agents = [self._make_agent_tuple()]
-        output = format_output("s1", agents, 0)
-        assert "=== Aggregate Stats ===" in output
-        assert "Total sub-agent tokens:" in output
-        assert "Total sub-agent tool calls:" in output
-        assert "Most-used tools:" in output
+        agents = [
+            self._make_agent_tuple(),
+            self._make_agent_tuple(
+                agent_id="test-2", tool_calls=Counter({"Bash": 8, "Read": 2}), tokens=900,
+            ),
+        ]
+        output = format_output("s1", agents, 0).splitlines()
+        assert "Total sub-agent tokens: 2,100" in output
+        assert "Total sub-agent tool calls: 18" in output
+        assert "Total sub-agent duration: 60s" in output
+        assert "Most-used tools: Bash (8), Read (7), Grep (3)" in output
 
     def test_prompt_truncation(self):
         """Prompts longer than 100 chars should be truncated."""
-        data = {
-            "agent_id": "long",
-            "model": "claude-sonnet-4-5-20250929",
-            "initial_prompt": "A" * 200,
-            "first_timestamp": "",
-            "last_timestamp": "",
-            "tool_calls": Counter(),
-            "tool_errors": 0,
-            "read_paths": [],
-            "bash_commands": [],
-            "total_input_tokens": 0,
-            "total_output_tokens": 0,
-        }
-        agents = [(data, "general", [])]
-        output = format_output("s1", agents, 0)
-        assert "..." in output
-        # Should not contain the full 200 A's
-        assert "A" * 200 not in output
+        prefix = "0123456789" * 10
+        data, agent_type, patterns = self._make_agent_tuple()
+        data["initial_prompt"] = prefix + " text beyond the limit"
+
+        output = format_output("s1", [(data, agent_type, patterns)], 0).splitlines()
+        assert f"Prompt: {prefix}..." in output
 
 
 # =============================================================================
@@ -606,108 +535,71 @@ class TestComputeDurationSeconds:
 class TestIntegration:
     """End-to-end subprocess tests against fixture directory."""
 
-    def _run_script(self, *args, expect_exit=0) -> subprocess.CompletedProcess:
+    @pytest.fixture
+    def cli_project(self, tmp_path):
+        project_dir = tmp_path / "dex's project"
+        project_dir.mkdir()
+        home = tmp_path / "home"
+        encoded_name = "-".join(project_dir.resolve().parts[1:])
+        project_traces = home / ".claude" / "projects" / encoded_name
+        project_traces.mkdir(parents=True)
+        return home, project_dir, project_traces
+
+    def _run_script(self, *args, expect_exit=0, home=None) -> subprocess.CompletedProcess:
         """Run analyze-subagents.py as subprocess."""
-        cmd = [sys.executable, str(SCRIPT_PATH)] + list(args)
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        cmd = [sys.executable, str(SCRIPT_PATH), *args]
+        env = dict(os.environ, HOME=str(home)) if home is not None else None
+        result = subprocess.run(cmd, capture_output=True, text=True, env=env)
         assert result.returncode == expect_exit, (
             f"Expected exit {expect_exit}, got {result.returncode}.\n"
             f"stdout: {result.stdout}\nstderr: {result.stderr}"
         )
         return result
 
-    def test_exit_2_no_data(self, tmp_path):
-        """Exit code 2 when no sub-agent data exists."""
-        # Create a fake project that resolves but has no sessions
-        fake_projects = tmp_path / "projects"
-        project_dir = tmp_path / "myproject"
-        project_dir.mkdir()
+    def test_exit_2_no_data(self, cli_project):
+        """Report exit 2 for an empty project and exit 1 for an unresolved one."""
+        home, project_dir, _project_traces = cli_project
 
-        hash_name = str(project_dir).replace("/", "-").lstrip("-")
-        (fake_projects / hash_name).mkdir(parents=True)
+        result = self._run_script("--project-dir", str(project_dir), home=home, expect_exit=2)
 
-        env = os.environ.copy()
-        # We can't easily override CLAUDE_PROJECTS_DIR via env,
-        # so we test against a project-dir that won't resolve
-        result = self._run_script(
-            "--project-dir", str(tmp_path / "nonexistent"),
-            expect_exit=1,
+        assert result.stdout == ""
+        assert result.stderr == "No sub-agent data found.\n"
+
+        unresolved_project = project_dir.with_name("unresolved-project")
+        result = self._run_script("--project-dir", str(unresolved_project), home=home, expect_exit=1)
+
+        assert result.stdout == ""
+        assert result.stderr == (
+            f"Error: Could not resolve project dir '{unresolved_project}' "
+            "to a Claude projects directory\n"
         )
-        assert "Error" in result.stderr or "Could not resolve" in result.stderr
 
-    def test_exit_0_with_fixtures(self, tmp_path):
-        """Exit code 0 with valid fixture data, produces expected output."""
-        # Build a project tree that looks like a real Claude session
-        project_dir = tmp_path / "project"
-        project_dir.mkdir()
-
+    def test_exit_0_with_fixtures(self, cli_project):
+        """Discover the session and analyze both user traces through the CLI."""
+        home, project_dir, project_traces = cli_project
         session_id = "test-session-001"
-        session_file = project_dir / f"{session_id}.jsonl"
-        session_file.write_text("")
-
-        subagents_dir = project_dir / session_id / "subagents"
+        (project_traces / f"{session_id}.jsonl").touch()
+        subagents_dir = project_traces / session_id / "subagents"
         subagents_dir.mkdir(parents=True)
+        for name in ("agent-basic.jsonl", "agent-bash-heavy.jsonl"):
+            shutil.copyfile(_fixture(name), subagents_dir / name)
 
-        # Copy fixtures
-        for fixture_name in ["agent-basic.jsonl", "agent-bash-heavy.jsonl"]:
-            src = _fixture(fixture_name)
-            (subagents_dir / fixture_name).write_text(src.read_text())
+        result = self._run_script("--project-dir", str(project_dir), home=home)
 
-        # Patch: we need to override CLAUDE_PROJECTS_DIR
-        # Run with --session to skip auto-detection, but we need resolve_project_dir
-        # to work. Instead, create a wrapper that sets the path.
-        wrapper = tmp_path / "run_test.py"
-        wrapper.write_text(f"""
-import sys
-sys.path.insert(0, '{PLUGIN_ROOT / "scripts"}')
-import importlib.util
-spec = importlib.util.spec_from_file_location("analyze_subagents", '{SCRIPT_PATH}')
-mod = importlib.util.module_from_spec(spec)
-
-# Patch CLAUDE_PROJECTS_DIR before exec
-import types
-from pathlib import Path
-
-original_code = spec.loader.get_code("analyze_subagents")
-spec.loader.exec_module(mod)
-
-# Override and run
-mod.CLAUDE_PROJECTS_DIR = Path('{tmp_path}')
-
-# Simulate: resolve_project_dir("project") should find {project_dir}
-import argparse
-mod.CLAUDE_PROJECTS_DIR = Path('{tmp_path}')
-
-# Direct call to main logic
-project_path = Path('{project_dir}')
-session_id = mod.find_latest_session(project_path)
-if not session_id:
-    session_id = '{session_id}'
-
-traces, filtered = mod.find_subagent_traces(project_path, session_id)
-agents = []
-for trace_path in traces:
-    agent_data = mod.parse_trace(trace_path)
-    agent_type = mod.detect_agent_type(agent_data.get("initial_prompt", ""))
-    agent_patterns = mod.detect_patterns(agent_data)
-    agents.append((agent_data, agent_type, agent_patterns))
-
-output = mod.format_output(session_id, agents, filtered)
-print(output)
-""")
-
-        result = subprocess.run(
-            [sys.executable, str(wrapper)],
-            capture_output=True,
-            text=True,
-        )
-        assert result.returncode == 0, f"stderr: {result.stderr}"
-
-        output = result.stdout
-        assert "=== Sub-Agent Behavior Summary ===" in output
-        assert "Agents analyzed: 2" in output
+        assert result.stderr == ""
+        output = result.stdout.splitlines()
+        assert output[:3] == [
+            "=== Sub-Agent Behavior Summary ===",
+            f"Session: {session_id}",
+            "Agents analyzed: 2",
+        ]
+        assert "filtered" not in result.stdout
+        assert "--- Agent bash-heavy (Search, haiku) ---" in output
+        assert "--- Agent basic (Explore, sonnet) ---" in output
+        assert "  Bash: 6" in output
+        assert "  Read: 1" in output
+        assert "[BASH_FOR_FILES]" in result.stdout
         assert "=== Aggregate Stats ===" in output
-        assert "BASH_FOR_FILES" in output or "BASH_HEAVY" in output
 
     def test_help_flag(self):
         """--help should exit 0 and show usage."""

@@ -1,3 +1,4 @@
+import hashlib
 import sys
 from pathlib import Path
 
@@ -18,6 +19,7 @@ def test_manifest_round_trips_and_hashes(tmp_path, factory):
     f = corpus / "icon" / "a.png"
     f.write_bytes(factory.logo().read_bytes())
     e = MF.entry_for(f, corpus, category="icon", origin="synthetic", transform="seed=1", license="MIT (generated)")
-    assert e.path == "icon/a.png" and e.width == 120 and len(e.sha256) == 64
+    assert e.path == "icon/a.png" and e.width == e.height == 120
+    assert e.sha256 == hashlib.sha256(f.read_bytes()).hexdigest()
     MF.write([e], corpus)
     assert MF.read(corpus) == [e]

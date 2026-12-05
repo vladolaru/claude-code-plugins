@@ -1,13 +1,8 @@
 """Tests for review command files — shared structural tests + review commands."""
 
-import sys
-from pathlib import Path
+import re
 
 import pytest
-
-TESTS_DIR = Path(__file__).resolve().parent.parent  # commands/ -> tests/
-
-sys.path.insert(0, str(TESTS_DIR))
 
 from helpers.command_helpers import (
     read_command,
@@ -59,13 +54,8 @@ class TestAllCommandsStructural:
 
     def test_the_list_names_every_command_file(self):
         """A command left out of ALL_COMMANDS is checked by nothing here."""
-        on_disk = sorted(path.name for path in COMMANDS_DIR.glob("*.md"))
+        on_disk = sorted(path.name for path in COMMANDS_DIR.glob("*.md") if path.is_file())
         assert sorted(ALL_COMMANDS) == on_disk
-
-    @pytest.mark.parametrize("command", ALL_COMMANDS)
-    def test_command_file_exists(self, command):
-        path = COMMANDS_DIR / command
-        assert path.is_file(), f"Command file not found: {path}"
 
     @pytest.mark.parametrize("command", ALL_COMMANDS)
     def test_has_frontmatter_with_description(self, command):
@@ -80,8 +70,9 @@ class TestAllCommandsStructural:
         """`argument-hint` is the parameter preview Claude Code shows while the
         command is typed; a command without one looks like it takes nothing."""
         content = read_command(command)
-        if "$ARGUMENTS" not in content:
-            pytest.skip(f"{command} reads no arguments")
+        # All currently shipped commands consume host-supplied arguments.
+        _, _, body = content.split("---", 2)
+        assert "$ARGUMENTS" in body, f"{command}: drops host-supplied arguments"
         hint = parse_frontmatter(content).get("argument-hint", "").strip("\"'")
         assert hint, f"{command}: reads $ARGUMENTS but declares no 'argument-hint'"
         assert hint[0] in "[<", (
@@ -173,9 +164,32 @@ class TestDependencyRefreshFlagDocumented:
         "pr-review.md", "full-code-review.md", "code-review.md",
     ])
     def test_command_documents_refresh_deps(self, command):
-        text = (COMMANDS_DIR / command).read_text()
-        assert "--refresh-deps" in text
-        assert "refresh" in text.lower()
+        text = read_command(command)
+        invocation = next(
+            (block for block in re.finditer(r"```bash\n(.*?)\n```", text, re.DOTALL)
+             if "review/pipeline.py" in block[1]),
+            None,
+        )
+        assert invocation is not None, f"{command}: missing pipeline invocation"
+        assert "[--refresh-deps]" in invocation[1]
+
+        # Examples also mention the flag. The prose before them tells the
+        # orchestrator when to pass it to the pipeline.
+        statements = (
+            sentence
+            for paragraph in text[:invocation.start()].split("\n\n")
+            for sentence in re.split(r"(?<=[.!?])\s+", paragraph.split("\n- ", 1)[0])
+        )
+        user_request = re.compile(
+            r"\b(?:if|when)\s+the\s+user\b.*?\b(?:asks?|requests?)\b.*?\b(?:refresh|install)\b",
+            re.IGNORECASE | re.DOTALL,
+        )
+        assert any(
+            "`pipeline.py`" in sentence
+            and re.search(r"\b(?:add|pass|include)\s+`--refresh-deps`", sentence, re.IGNORECASE)
+            and user_request.search(sentence)
+            for sentence in statements
+        ), f"{command}: missing opt-in guidance for --refresh-deps"
 
 
 class TestDurableReviewRunDirectories:
@@ -269,9 +283,8 @@ class TestRuntimeVerificationCommands:
         assert "[PR_URL_or_number] [battle]" in content
         assert "mode word" in content
 
-    def test_pr_test_runs_the_registered_skill(self, marketplace_skills):
+    def test_pr_test_skill_is_registered(self, marketplace_skills):
         assert "verifying-prs-at-runtime" in marketplace_skills
-        assert "`verifying-prs-at-runtime` skill" in read_command("pr-test.md")
 
     CHAIN_STEPS = ["## 1. Consent", "## 2. Review", "## 3. Verify", "## 4. Restore"]
 
@@ -321,8 +334,14 @@ class TestRuntimeVerificationCommands:
         # Reducing a URL to its number would test this repository's PR of
         # that number when the URL names another repository.
         content = read_command("pr-test.md")
-        assert "as given" in content
-        assert "Extract the number" not in content
+        arguments = content.split("## Arguments", 1)[1].split("## Run", 1)[0]
+        rules = re.split(r"(?m)^[ \t]*- ", arguments)[1:]
+        assert any(
+            "PR URL" in rule and "PR number" in rule
+            and "Pass it to the skill as given" in " ".join(rule.split())
+            for rule in rules
+        )
+        assert "extract the number" not in content.lower()
 
     def test_the_chain_tests_the_commit_that_was_reviewed(self):
         content = read_command("pr-review-and-test.md")
@@ -341,9 +360,8 @@ class TestRuntimeVerificationCommands:
 
     def test_pr_test_names_no_step_number_of_the_skill(self):
         # It said "step 1 to step 11" after the skill grew a twelfth step.
-        import re
-        run = (COMMANDS_DIR / "pr-test.md").read_text().split("## Run", 1)[1]
-        assert "verifying-prs-at-runtime" in run
+        run = read_command("pr-test.md").split("## Run", 1)[1]
+        assert "`verifying-prs-at-runtime` skill" in run
         assert not re.search(r"step \d", run)
 
     def test_the_chain_says_whose_step_12_it_means_after_the_skill_ran(self):

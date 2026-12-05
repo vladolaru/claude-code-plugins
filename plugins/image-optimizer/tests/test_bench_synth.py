@@ -29,21 +29,16 @@ def test_an_icon_renders_with_soft_alpha(tmp_path):
         assert im.width == 256 and partial > 0
 
 
-def test_edge_cases_cover_the_audit(tmp_path):
-    entries = E.build_all(tmp_path, tools={})
-    names = {Path(e.path).name for e in entries}
-    for expected in ("anim.png", "gamma10.png", "cmyk.jpg", "deep16.png", "orient-8.jpg", "jpeg-named.png",
-                     "lfs-pointer.png", "accessible.svg", "anim.gif", "gray.jpg", "tiny-16.png"):
-        assert expected in names
-    assert I.read_facts(tmp_path / "edge" / "anim.png").frames > 1
-
-
 def test_edge_cases_are_deterministic_and_complete(tmp_path):
     first = E.build_all(tmp_path / "a", tools={})
     second = E.build_all(tmp_path / "b", tools={})
     assert [(e.path, e.sha256) for e in first] == [(e.path, e.sha256) for e in second]
     assert len(first) == 18 and {e.category for e in first} == {"edge"} and {e.origin for e in first} == {"synthetic"}
     assert all(e.transform and e.license for e in first)
+    expected = {"anim.png", "gamma10.png", "cmyk.jpg", "deep16.png", "orient-8.jpg", "jpeg-named.png",
+                "lfs-pointer.png", "accessible.svg", "anim.gif", "gray.jpg", "tiny-16.png"}
+    assert {f"edge/{name}" for name in expected} <= {e.path for e in first}
+    assert I.read_facts(tmp_path / "a" / "edge" / "anim.png").frames > 1
     for n in range(2, 9):  # every orientation tag is stored, and the pixels display upright
         facts = I.read_facts(tmp_path / "a" / "edge" / f"orient-{n}.jpg")
         assert facts.orientation == n and facts.display_width == 300

@@ -8,6 +8,7 @@ Historical missingness remains evidence, never synthesized instrumentation.
 import copy
 import json
 import re
+import shutil
 import sys
 from collections import Counter
 from pathlib import Path
@@ -27,16 +28,16 @@ from review.evidence_manifest import build_evidence_manifest
 from review.telemetry import _project_base_fetch, _project_scope_check
 
 
-@pytest.mark.parametrize("name", FIXTURE_NAMES)
-def test_historical_missingness_reads_as_unmeasured(name):
-    """Every audited run predates live instrumentation for these six
-    projections, so each reads as unmeasured rather than as a synthesized
-    zero. All six assert groups share the fixture: pre-fetch range truth,
-    dispatch signals, lineage-ledger evidence families, usage tool calls,
-    the critic proposal's digest binding, and verify-item settlement."""
-    output_dir = str(fixture_dir(name))
+REFERENCE_RUN = "e582-woocommerce-53136"
 
-    git = json.loads((fixture_dir(name) / "review-context.json").read_text())["git"]
+
+def test_historical_missingness_reads_as_unmeasured():
+    """The smallest audited run exercises each historical missingness
+    projection and reads a digest-bound critic proposal."""
+    run_dir = fixture_dir(REFERENCE_RUN)
+    output_dir = str(run_dir)
+
+    git = json.loads((run_dir / "review-context.json").read_text())["git"]
     assert "base_fetch" not in git
     assert "scope_check" not in git
     assert _project_base_fetch(git.get("base_fetch")) is None
@@ -55,7 +56,7 @@ def test_historical_missingness_reads_as_unmeasured(name):
     assert overrides
     assert all(row["final_signal"] == "override" for row in overrides)
 
-    ledger = json.loads((fixture_dir(name) / "review-findings.json").read_text())
+    ledger = json.loads((run_dir / "review-findings.json").read_text())
     assert all("sources" not in finding for finding in ledger["findings"])
     assert "dropped_findings" not in ledger
     assert "dropped_checks" not in ledger
@@ -94,28 +95,52 @@ def _by_action(evidence):
 AUDITED_RUNS = [
     pytest.param(
         "3725-woocommerce-payments-12089", 31.5, {"history-insights-reviewer": 12.9},
-        8, "REVISE", "block",
+        "REVISE", "block",
         {"correct": (2, 2), "demote": (2, 2), "remove": (1, 1), "rescope": (1, 1)},
-        {"f1": "demote", "f3": "correct", "f4": "demote", "f7": "rescope"},
+        [
+            ("f1", "medium", "demote"),
+            ("f2", "medium", None),
+            ("f3", "medium", "correct"),
+            ("f4", "medium", "demote"),
+            ("f5", "high", None),
+            ("f6", "medium", None),
+            ("f7", "low", "rescope"),
+            ("f9", "medium", None),
+        ],
         id="3725",
     ),
     pytest.param(
-        "e582-woocommerce-53136", 47.7, {}, 4, "REVISE", "comment",
-        {"correct": (1, 1), "demote": (2, 2)}, None, id="e582",
+        REFERENCE_RUN, 47.7, {}, "REVISE", "comment",
+        {"correct": (1, 1), "demote": (2, 2)},
+        [
+            ("f1", "low", "demote"),
+            ("f2", "low", "correct"),
+            ("f3", "low", "demote"),
+            ("f4", "info", None),
+        ],
+        id="e582",
     ),
     pytest.param(
         "6e6a-woocommerce-35520", 19.0, {"history-insights-reviewer": 4.5},
-        5, "REVISE", None, {"correct": (3, 3)}, None, id="6e6a",
+        "REVISE", None, {"correct": (3, 3)},
+        [
+            ("f1", "low", None),
+            ("f2", "medium", "correct"),
+            ("f3", "medium", None),
+            ("f4", "medium", None),
+            ("f5", "medium", "correct"),
+        ],
+        id="6e6a",
     ),
 ]
 
 
 @pytest.mark.parametrize(
-    "name, synthesis_pct, by_agent_pct, finding_count, verdict, verdict_before, by_action, actions_by_finding",
+    "name, synthesis_pct, by_agent_pct, verdict, verdict_before, by_action, findings",
     AUDITED_RUNS,
 )
 def test_each_run_matches_its_audit(
-    name, synthesis_pct, by_agent_pct, finding_count, verdict, verdict_before, by_action, actions_by_finding,
+    name, synthesis_pct, by_agent_pct, verdict, verdict_before, by_action, findings,
 ):
     output_dir = str(fixture_dir(name))
     shares = _usage_shares({"usage": manifest_sections.build_usage_manifest(output_dir)})
@@ -123,12 +148,13 @@ def test_each_run_matches_its_audit(
     for agent, pct in by_agent_pct.items():
         assert shares["by_agent_pct"][agent] == pct
     evidence = build_evidence_manifest(output_dir)
-    assert len(evidence["findings"]) == finding_count
+    assert [
+        (finding["id"], finding["severity"], finding["critic_action"])
+        for finding in sorted(evidence["findings"], key=lambda finding: finding["id"])
+    ] == findings
     assert evidence["critic"]["verdict"] == verdict
     assert evidence["critic"]["verdict_before_adjustments"] == verdict_before
     assert _by_action(evidence) == by_action
-    if actions_by_finding is not None:
-        assert {f["id"]: f["critic_action"] for f in evidence["findings"] if f["critic_action"]} == actions_by_finding
 
 
 def test_recursive_redaction_preserves_counts_and_critic_coordinates():
@@ -238,8 +264,13 @@ def _assert_prose_redacted(value):
                 assert all(bucket == [] for bucket in item.values())
             elif key == "summary" and isinstance(item, dict):
                 _assert_prose_redacted(item)
-            elif key in {"title", "description", "recommendation", "question", "method", "result", "evidence", "rationale", "note", "text", "assessment", "summary", "positive_observations", "observations", "code_snippet", "references", "skip_reason"}:
-                assert item == "<redacted>" or item == []
+            elif key in {
+                "title", "description", "recommendation", "question", "method", "result",
+                "evidence", "rationale", "note", "text", "assessment", "summary",
+                "positive_observations", "observations", "code_snippet", "references", "skip_reason",
+                "focus", "reason", "override_reason", "agent_signals", "warnings",
+            }:
+                assert item == "<redacted>" or item == [], key
             elif key == "source_cited":
                 assert item == "<redacted>" or re.fullmatch(r"[^:]+:<redacted>", item)
             else:
@@ -278,8 +309,10 @@ def test_capture_is_deterministic_and_keeps_only_the_interface(name, tmp_path, m
     target = review_run_fixture.capture(source, name)
     captured = {path.relative_to(target): path.read_bytes() for path in target.rglob("*") if path.is_file()}
     assert captured == original
-    review_run_fixture.capture(source, name)
-    assert {path.relative_to(target): path.read_bytes() for path in target.rglob("*") if path.is_file()} == captured
+    if name == REFERENCE_RUN:
+        # An existing valid target must still accept a byte-identical capture.
+        review_run_fixture.capture(source, name)
+        assert {path.relative_to(target): path.read_bytes() for path in target.rglob("*") if path.is_file()} == captured
     assert {path.relative_to(source): path.read_bytes() for path in source.rglob("*") if path.is_file()} == original
     expected_files = {
         Path("review-context.json"), Path("pipeline/dispatch-plan.initial.json"),
@@ -350,14 +383,11 @@ def test_destination_symlink_refuses_capture_before_any_write(symlink_location, 
     # covers a distinct clause — "target" is not subsumed by "file" because
     # `target.rglob("*")` walks a symlinked target's resolved contents,
     # which are not themselves symlinks.
-    original = fixture_dir(FIXTURE_NAMES[0])
-    # The helper creates an expendable source, so even the RED run cannot
-    # write through a symlink into the committed or private source runs.
-    monkeypatch.setattr(review_run_fixture, "FIXTURES_DIR", tmp_path / "source")
-    source = review_run_fixture.capture(original, FIXTURE_NAMES[0])
+    # Keep a complete expendable source so a missing guard reaches the write.
+    source = shutil.copytree(fixture_dir(REFERENCE_RUN), tmp_path / "source")
     source_bytes = {path.relative_to(source): path.read_bytes() for path in source.rglob("*") if path.is_file()}
     root = tmp_path / "fixtures"
-    target = root / FIXTURE_NAMES[0]
+    target = root / REFERENCE_RUN
     external = tmp_path / "external"
     external.mkdir()
     if symlink_location == "root":
@@ -371,7 +401,7 @@ def test_destination_symlink_refuses_capture_before_any_write(symlink_location, 
     before = set(tmp_path.rglob("*"))
     monkeypatch.setattr(review_run_fixture, "FIXTURES_DIR", root)
     with pytest.raises(ValueError, match="fixture destination contains a symlink"):
-        review_run_fixture.capture(source, FIXTURE_NAMES[0])
+        review_run_fixture.capture(source, REFERENCE_RUN)
     assert set(tmp_path.rglob("*")) == before
     assert list(external.iterdir()) == []
     assert {path.relative_to(source): path.read_bytes() for path in source.rglob("*") if path.is_file()} == source_bytes

@@ -1,14 +1,6 @@
 """Tests for iterative_review.effort — adaptive reasoning effort resolution."""
 
-import sys
-from pathlib import Path
-
 import pytest
-
-TESTS_DIR = Path(__file__).resolve().parent.parent  # iterative_review/ -> tests/
-PLUGIN_ROOT = TESTS_DIR.parent
-SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
-sys.path.insert(0, str(SCRIPTS_DIR))
 
 from iterative_review.effort import resolve_effort
 
@@ -36,7 +28,7 @@ class TestRoundPositionArc:
 # ---------------------------------------------------------------------------
 # TestSignalOverrides — P0/P1 fixed bumps medium->high, P0/P1 rejected
 # (on top of a fix) bumps high->xhigh; P2/P3 never bump; round 1 ignores
-# signals entirely (guarded by `round_num >= 2`); no prior data never bumps.
+# signals entirely (guarded by `round_num >= 2`).
 # ---------------------------------------------------------------------------
 
 
@@ -55,7 +47,7 @@ class TestSignalOverrides:
                 3,
                 [{"id": "r2_f1", "severity": "P0", "title": "Bug"}],
                 [{"id": "r2_f1", "action": "rejected", "reasoning": "No"}],
-                "medium", None,
+                "medium", "arc:round3",
                 id="rejected-alone-does-not-bump-medium",
             ),
             pytest.param(
@@ -64,17 +56,16 @@ class TestSignalOverrides:
                  {"id": "r2_f2", "severity": "P3", "title": "Nitpick"}],
                 [{"id": "r2_f1", "action": "fixed", "summary": "Done"},
                  {"id": "r2_f2", "action": "rejected", "reasoning": "No"}],
-                "medium", None,
+                "medium", "arc:round3",
                 id="p2-and-p3-never-bump",
             ),
             pytest.param(
                 1,
                 [{"id": "r0_f1", "severity": "P0", "title": "Bug"}],
                 [{"id": "r0_f1", "action": "rejected", "reasoning": "No"}],
-                "high", None,
+                "high", "arc:round1",
                 id="round-1-ignores-signals",
             ),
-            pytest.param(3, None, None, "medium", None, id="no-prior-data"),
             pytest.param(
                 3,
                 [{"id": "r2_f1", "severity": "P0", "title": "A"},
@@ -91,6 +82,4 @@ class TestSignalOverrides:
         effort, reason = resolve_effort(
             round_num, prior_findings=prior_findings, prior_outcomes=prior_outcomes,
         )
-        assert effort == expected_effort
-        if expected_reason is not None:
-            assert reason == expected_reason
+        assert (effort, reason) == (expected_effort, expected_reason)

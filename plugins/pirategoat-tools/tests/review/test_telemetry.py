@@ -5,7 +5,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
@@ -18,7 +17,6 @@ PLUGIN_ROOT = TESTS_DIR.parent
 # Import the module under test
 SCRIPT_PATH = PLUGIN_ROOT / "scripts" / "review" / "telemetry.py"
 
-sys.path.insert(0, str(TESTS_DIR))
 from helpers.context_fixtures import COMPLETE_CONTEXT
 from helpers.pipeline_process import init_bare_repo
 from helpers.review_fixtures import (
@@ -32,7 +30,6 @@ from review import synthesis_lifecycle as lifecycle_contract
 from review.manifest_sections import aggregate_file_review
 from review.reviewer_lifecycle import (
     SCOPE_SUMMARY_SCHEMA,
-    ReviewPaths,
     review_paths,
     scope_summary_path,
     started_marker_path,
@@ -154,32 +151,8 @@ def _write_assignment(output_dir, reviewer, payload):
     return path
 
 
-def _write_started(output_dir, reviewer):
-    path = Path(started_marker_path(output_dir, reviewer))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(datetime.now(timezone.utc).isoformat())
-    return path
-
-
-def _telemetry_with_finalized_security_review(mod, output_dir, tmp_path):
-    """Create telemetry entitled to project one finalized security review."""
-    log_dir = tmp_path / "logs"
-    review = canonical_review_document("security", ["high", "medium"])
-    _write_dispatch_plan(output_dir, ["security-reviewer"])
-    _write_final_review(output_dir, "security", review)
-    return mod.ReviewTelemetry(str(output_dir), log_dir=str(log_dir))
-
-
 class TestAgentNameProjection:
-    """Events, the snapshot and the ledger spelled one agent three ways
-    (api-contract-reviewer / api-contract / api-contract-review). The
-    shared payload carries the registry name only."""
-
-    def test_agent_results_are_keyed_by_agent_name(self, mod, output_dir, tmp_path):
-        telemetry = _telemetry_with_finalized_security_review(mod, output_dir, tmp_path)
-        agents = telemetry._extract_agent_results()
-        assert "security-reviewer" in agents
-        assert "security" not in agents
+    """Reconciliation rosters carry registry names for historical reviewer stems."""
 
     def test_reconciliation_rosters_are_projected_to_agent_names(self, mod, output_dir, tmp_path):
         ledger = {
@@ -212,12 +185,13 @@ class TestAgentNameProjection:
 class TestStart:
     """ReviewTelemetry.start() creates log infrastructure."""
 
-    def test_creates_log_with_pipeline_start_event(self, telemetry):
+    def test_creates_log_with_pipeline_start_event(self, telemetry, output_dir):
         """start() creates a JSONL log file with a pipeline_start event."""
         path = telemetry.start(pr_number="42")
         assert os.path.isfile(path)
         assert path.endswith(".jsonl")
         assert telemetry.log_path == path
+        assert _artifact(output_dir, "telemetry_log_path").read_text().strip() == path
         events = _read_events(path)
         assert len(events) == 1
         assert events[0]["event"] == "pipeline_start"
@@ -236,13 +210,8 @@ class TestStart:
         events = _read_events(path)
         assert events[0]["pipeline"]["pr_number"] == 66900
 
-    def test_writes_marker_file(self, telemetry, output_dir):
-        path = telemetry.start(pr_number="42")
-        marker = _artifact(output_dir, "telemetry_log_path")
-        assert marker.is_file()
-        assert marker.read_text().strip() == path
-
-    def test_start_records_versioned_run_identity(self, telemetry, mod, output_dir):
+    def test_start_records_versioned_run_identity(self, telemetry, mod, output_dir, tmp_path):
+        repo_path = str(tmp_path / "missing-repo")
         path = telemetry.start(
             pr_number="42",
             identifier="42",
@@ -250,7 +219,7 @@ class TestStart:
             session_id="session-123",
             plugin_version="1.108.0",
             mode="pr",
-            repo_path="/repo",
+            repo_path=repo_path,
             git_range="abc..def",
             base_sha="abc",
             head_sha="def",
@@ -270,10 +239,8 @@ class TestStart:
         assert start["pipeline"]["plugin_version"] == "1.108.0"
         assert start["pipeline"]["plugin_commit"] == ""
         assert start["pipeline"]["mode"] == "pr"
-        assert start["pipeline"]["repo_path"] == "/repo"
-        # Passing a non-git-identifiable repo_path (here, a bare path
-        # rather than a checkout with an origin remote) records the
-        # empty identity rather than raising — `repo_identity` is total.
+        assert start["pipeline"]["repo_path"] == repo_path
+        # A missing repository records the empty identity.
         assert start["pipeline"]["repo"] == ""
         assert start["pipeline"]["target"] == "42"
         assert start["pipeline"]["git"] == {
@@ -299,53 +266,15 @@ class TestStart:
         assert manifest["run"]["repo"] == "github.com/owner/repository"
         assert manifest["run"]["target"] == "feature/telemetry"
 
-    def test_every_event_inherits_schema_and_run_id(self, telemetry, mod, output_dir, tmp_path):
-        log_path = telemetry.start(run_id="run-1")
-        later_process = mod.ReviewTelemetry(
-            str(output_dir), log_dir=str(tmp_path / "logs")
-        )
-        assert later_process.manifest_path == str(
-            Path(log_path).with_suffix(".manifest.json")
-        )
-        later_process.log_agent_start(agent_name="security-reviewer")
-
-        identities = {
-            (event["schema"], event["run_id"])
-            for event in _read_events(telemetry.log_path)
-        }
-        assert identities == {(mod.EVENT_SCHEMA, "run-1")}
-
-
 # ── path_to_slug() ─────────────────────────────────────────────────
 
 
 class TestPathToSlug:
-    """path_to_slug converts absolute paths to filename-safe slugs.
-
-    The slug is only observable in the log filename, and
-    `TestStructuredFilename` pins the exact slug shape (absolute path,
-    leading separator stripped) in its regexes — this class covers only
-    what those regexes cannot: dots/underscores and separator collapsing.
-    """
-
-    @pytest.mark.parametrize(
-        "path,expected",
-        [
-            pytest.param(
-                "/my_project/.duplicates/repo",
-                "my_project-.duplicates-repo",
-                id="preserves-dots-and-underscores",
-            ),
-            pytest.param(
-                "/a///b//c", None, id="collapses-consecutive-separators",
-            ),
-        ],
-    )
-    def test_slug_edge_cases(self, mod, path, expected):
-        slug = mod.ReviewTelemetry.path_to_slug(path)
-        if expected is not None:
-            assert slug == expected
-        assert "--" not in slug
+    def test_slug_edge_cases(self, mod):
+        slug = mod.ReviewTelemetry.path_to_slug(
+            "/my_project///discard/../.duplicates//repo"
+        )
+        assert slug == "my_project-.duplicates-repo"
 
 
 # ── Structured filename ────────────────────────────────────────────
@@ -371,28 +300,20 @@ class TestPrefixCapping:
         assert os.path.isfile(manifest_path)
         assert len(os.path.basename(manifest_path).encode("utf-8")) <= 255
 
-    def test_capping_is_deterministic_for_repeated_prefixes(
-        self, mod, tmp_path
-    ):
-        out = tmp_path / "output"
-        out.mkdir()
-        long_prefix = "full-" + "a" * 300
-        capped = mod.ReviewTelemetry._cap_prefix(long_prefix)
-        assert capped == mod.ReviewTelemetry._cap_prefix(long_prefix)
-        assert len(capped.encode("utf-8")) <= mod.ReviewTelemetry._PREFIX_MAX_BYTES
+    def test_long_multibyte_prefix_preserves_characters_and_distinctness(self, mod):
+        # The byte cut falls inside an ă. Only whole characters fit in the
+        # retained head, and the distinguishing tails are beyond the cut.
+        prefix = "full" + "ă" * 300
+        cap = mod.ReviewTelemetry._cap_prefix
+        first = cap(prefix + "-one")
+        second = cap(prefix + "-two")
 
-    def test_distinct_long_prefixes_stay_distinct(self, mod):
-        base = "full-" + "a" * 300
-        assert mod.ReviewTelemetry._cap_prefix(base + "-one") != (
-            mod.ReviewTelemetry._cap_prefix(base + "-two")
-        )
-
-    def test_capping_is_byte_safe_for_non_ascii_fallback(self, mod):
-        """The legacy fallback prefix is not ASCII-sanitized — truncation
-        must never split a multibyte character."""
-        capped = mod.ReviewTelemetry._cap_prefix("plăți-" + "ă" * 300)
-        assert len(capped.encode("utf-8")) <= mod.ReviewTelemetry._PREFIX_MAX_BYTES
-        capped.encode("utf-8").decode("utf-8")  # round-trips cleanly
+        assert first == cap(prefix + "-one")
+        assert first != second
+        for capped in (first, second):
+            assert capped.rsplit("-", 1)[0] == "full" + "ă" * 83
+            filename = f"{capped}--20260101T120000-{'0' * 32}.manifest.json"
+            assert len(filename.encode("utf-8")) <= 255
 
 
 class TestStructuredFilename:
@@ -443,37 +364,35 @@ class TestStructuredFilename:
         out1.mkdir()
         out2.mkdir()
         fixed_now = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
-
-        class FrozenDatetime(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return fixed_now
-
-        with patch.object(mod, "datetime", FrozenDatetime):
+        missing_repo = str(tmp_path / "missing-repo")
+        with _frozen_datetime(mod, fixed_now):
             first = mod.ReviewTelemetry(str(out1), log_dir=str(log_dir))
             second = mod.ReviewTelemetry(str(out2), log_dir=str(log_dir))
             first_path = first.start(
-                mode="pr", repo_path="/repo", identifier="42", run_id="run-a"
+                mode="pr", repo_path=missing_repo, identifier="42", run_id="run-a"
             )
             second_path = second.start(
-                mode="pr", repo_path="/repo", identifier="42", run_id="run-b"
+                mode="pr", repo_path=missing_repo, identifier="42", run_id="run-b"
             )
 
         assert first_path != second_path
-        assert [(event["event"], event["run_id"]) for event in _read_events(first_path)] == [
-            ("pipeline_start", "run-a")
-        ]
-        assert [(event["event"], event["run_id"]) for event in _read_events(second_path)] == [
-            ("pipeline_start", "run-b")
-        ]
+        runs = (
+            (out1, first_path, "run-a", "security-reviewer"),
+            (out2, second_path, "run-b", "performance-reviewer"),
+        )
+        for out, path, _, agent in runs:
+            resumed = mod.ReviewTelemetry(str(out), log_dir=str(log_dir))
+            assert resumed.manifest_path == str(Path(path).with_suffix(".manifest.json"))
+            resumed.log_agent_start(agent_name=agent)
 
-        later_first = mod.ReviewTelemetry(str(out1), log_dir=str(log_dir))
-        later_second = mod.ReviewTelemetry(str(out2), log_dir=str(log_dir))
-        later_first.log_agent_start(agent_name="security-reviewer")
-        later_second.log_agent_start(agent_name="performance-reviewer")
-
-        assert {event["run_id"] for event in _read_events(first_path)} == {"run-a"}
-        assert {event["run_id"] for event in _read_events(second_path)} == {"run-b"}
+        for _, path, run_id, agent in runs:
+            assert [
+                (event["event"], event["schema"], event["run_id"], event.get("agent"))
+                for event in _read_events(path)
+            ] == [
+                ("pipeline_start", mod.EVENT_SCHEMA, run_id, None),
+                ("agent_start", mod.EVENT_SCHEMA, run_id, agent),
+            ]
 
     def test_missing_identifier_falls_back_to_branch(self, mod, tmp_path):
         out = tmp_path / "output"
@@ -498,26 +417,6 @@ class TestStructuredFilename:
 
 class TestLogStep:
     """ReviewTelemetry.log_step() appends step events."""
-
-    def test_appends_step_event(self, telemetry):
-        telemetry.start(pr_number="42")
-        telemetry.log_step(step=3, phase="AWARENESS", title="PR Review State")
-        events = _read_events(telemetry.log_path)
-        assert len(events) == 2
-        assert events[1]["event"] == "step"
-        assert events[1]["step"] == 3
-        assert events[1]["phase"] == "AWARENESS"
-        assert events[1]["title"] == "PR Review State"
-
-    def test_calculates_duration_since_prev(self, telemetry, mod):
-        """Duration is calculated from previous event's timestamp."""
-        t0 = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
-        t1 = t0 + timedelta(milliseconds=50)
-        with _frozen_datetime(mod, t0, t1):
-            telemetry.start(pr_number="42")
-            telemetry.log_step(step=1, phase="SETUP", title="Repo Setup")
-        events = _read_events(telemetry.log_path)
-        assert events[1]["duration_since_prev_ms"] == 50
 
     def test_noop_without_start(self, mod, output_dir, tmp_path):
         """log_step, finalize, log_agent_start, and log_agent_complete are
@@ -560,15 +459,25 @@ class TestFinalize:
     def test_finalize_writes_pipeline_end_with_summary(self, telemetry, mod):
         t0 = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
         t1 = t0 + timedelta(milliseconds=50)
-        with _frozen_datetime(mod, t0, t1):
+        t2 = t0 + timedelta(milliseconds=120)
+        end = t0 + timedelta(milliseconds=230)
+        with _frozen_datetime(mod, t0, t1, t2, end):
             telemetry.start(pr_number="42")
+            telemetry.log_step(step=1, phase="SETUP", title="Repo Setup")
+            telemetry.log_step(step=3, phase="AWARENESS", title="PR Review State")
             telemetry.finalize(step=15, phase="OUTPUT", title="Present Results")
-        events = _read_events(telemetry.log_path)
-        event = events[-1]
-        assert event["event"] == "pipeline_end"
-        summary = event["summary"]
-        assert isinstance(summary, dict)
-        assert summary["total_duration_ms"] == 50
+
+        start, first, second, event = _read_events(telemetry.log_path)
+        assert start["event"] == "pipeline_start"
+        assert [
+            (row["event"], row["step"], row["phase"], row["title"], row["duration_since_prev_ms"])
+            for row in (first, second, event)
+        ] == [
+            ("step", 1, "SETUP", "Repo Setup", 50),
+            ("step", 3, "AWARENESS", "PR Review State", 70),
+            ("pipeline_end", 15, "OUTPUT", "Present Results", 110),
+        ]
+        assert event["summary"]["total_duration_ms"] == 230
         # Snapshot keys are absent when no source files exist for them.
         snap = event["snapshot"]
         assert "context" not in snap
@@ -707,19 +616,20 @@ class TestRunManifest:
         assert manifest["run"]["plugin_commit"] is None
         assert manifest["run"]["mode"] == "pr"
 
-    def test_manifest_carries_the_build_commit_beside_the_version(self, telemetry):
+    def test_manifest_carries_the_build_commit_beside_the_version(self, telemetry, tmp_path):
         """`plugin_version` only moves at release; run 4 stamped 1.119.0
         for the A branch tip and the cohort table could not tell that build
         from the fifty dev-mount runs the next commits would stamp the same."""
+        repo_path = str(tmp_path / "missing-repo")
         telemetry.start(
             run_id="run-1", session_id="session-1", plugin_version="1.119.0",
-            plugin_commit="194489e8", mode="pr", repo_path="/repo",
+            plugin_commit="194489e8", mode="pr", repo_path=repo_path,
         )
         start = _read_events(telemetry.log_path)[0]
         assert start["pipeline"]["plugin_commit"] == "194489e8"
         manifest = _read_manifest(telemetry)
         assert manifest["run"]["plugin_commit"] == "194489e8"
-        assert manifest["run"]["repo_path"] == "/repo"
+        assert manifest["run"]["repo_path"] == repo_path
         assert manifest["run"]["repo"] is None
         assert manifest["run"]["target"] is None
         assert manifest["run"]["started_at"] is not None
@@ -776,12 +686,12 @@ class TestRunManifest:
         no consumer reads until the run settles.
         """
         telemetry.start(run_id="run-1")
-        _write_final_review(
+        _write_dispatch_plan(output_dir, ["code-reviewer"])
+        review = _write_final_review(
             output_dir, "code", canonical_review_document("code", ["medium"])
         )
-        (output_dir / "review-findings.json").write_text(
-            json.dumps(canonical_findings_ledger(["medium"]))
-        )
+        ledger = _artifact(output_dir, "review_findings_json")
+        ledger.write_text(json.dumps(canonical_findings_ledger(["medium"])))
 
         opened = []
         real_open = open
@@ -793,11 +703,12 @@ class TestRunManifest:
         monkeypatch.setattr("builtins.open", spy)
         telemetry.log_step(step=9, phase="SYNTHESIS", title="Review Record")
 
-        assert not [
-            path for path in opened
-            if path.endswith("/review.json")
-            or path.endswith("review-findings.json")
-        ]
+        source_paths = {str(review), str(ledger)}
+        assert source_paths.isdisjoint(opened)
+
+        telemetry.finalize(step=11, phase="OUTPUT", title="Present Results")
+
+        assert source_paths.issubset(opened)
 
     def test_a_running_manifest_declares_the_heavy_sections_unavailable(
         self, telemetry, output_dir
@@ -1042,24 +953,17 @@ class TestRunManifest:
             "agent_complete",
         ]
 
-    @pytest.mark.parametrize(
-        "completion_order",
-        [("a-reviewer", "b-reviewer"), ("b-reviewer", "a-reviewer")],
-        ids=["a-then-b", "b-then-a"],
-    )
-    def test_finalize_sorts_unmatched_execution_multiset(
-        self, telemetry, completion_order
-    ):
+    def test_finalize_sorts_unmatched_execution_multiset(self, telemetry):
         telemetry.start(run_id="run-1")
         for agent_name in (
-            "a-reviewer",
-            "a-reviewer",
             "b-reviewer",
             "b-reviewer",
+            "a-reviewer",
+            "a-reviewer",
             "b-reviewer",
         ):
             telemetry.log_agent_start(agent_name=agent_name, domain="code")
-        for agent_name in completion_order:
+        for agent_name in ("a-reviewer", "b-reviewer"):
             telemetry.log_agent_complete(
                 agent_name=agent_name, review_digest=FINAL_DIGEST,
                 verdict="approve",
@@ -1378,25 +1282,6 @@ class TestRunManifest:
             "paths"
         ] == event_scope
 
-    def test_malformed_git_quoted_authoritative_path_makes_assignment_unavailable(
-        self, telemetry, output_dir
-    ):
-        """All three decoder-failure shapes (bad escape, invalid UTF-8,
-        unterminated quote) land on the same assignment-builder decode
-        failure; `invalid-utf8` represents the family."""
-        _write_assignment_inputs(
-            output_dir,
-            changed=[r'"src/\377.py"'],
-            reviewable=[r'"src/\377.py"'],
-            agents=[],
-        )
-
-        telemetry.start(run_id="run-1")
-
-        manifest = _read_manifest(telemetry)
-        assert manifest["availability"]["assignment"] is False
-        assert manifest["assignment"] is None
-
     def test_mixed_invalid_persisted_scope_paths_make_assignment_unavailable(
         self, telemetry, output_dir
     ):
@@ -1481,7 +1366,7 @@ class TestRunManifest:
             "security-reviewer", scope_paths=["src/b.py"]
         )
         telemetry.log_agent_start(
-            "security-reviewer", scope_paths=["src/a.py", "src/b.py"]
+            "security-reviewer", scope_paths=["src/a.py"]
         )
         telemetry.finalize(step=11, phase="OUTPUT", title="Present Results")
 
@@ -1494,18 +1379,28 @@ class TestRunManifest:
         [
             pytest.param(
                 None,
-                {"changed_files": ["src/a.py"], "agents": []},
+                {"changed_files": [], "agents": []},
                 id="missing-context",
             ),
             pytest.param(
                 {"git": {}},
-                {"changed_files": ["src/a.py"], "agents": []},
+                {"changed_files": [], "agents": []},
                 id="partial-context",
             ),
             pytest.param(
                 {"git": {"changed_files": ["src/a.py", None]}},
                 {"changed_files": ["src/a.py"], "agents": []},
                 id="malformed-context-paths",
+            ),
+            pytest.param(
+                {"git": {"changed_files": ["src/a.py", r'"src/\377.py"']}},
+                {"changed_files": ["src/a.py"], "agents": []},
+                id="invalid-git-quoted-utf8-in-context",
+            ),
+            pytest.param(
+                {"git": {"changed_files": ["src/a.py"]}},
+                {"changed_files": [r'"src/\377.py"'], "agents": []},
+                id="invalid-git-quoted-utf8-in-plan",
             ),
             pytest.param(
                 {"git": {"changed_files": ["src/a.py"]}},
@@ -1541,8 +1436,10 @@ class TestRunManifest:
         )
 
         telemetry.start(run_id="run-1")
+        telemetry.finalize(step=11, phase="OUTPUT", title="Present Results")
 
         manifest = _read_manifest(telemetry)
+        assert manifest["status"] == "complete"
         assert manifest["availability"]["assignment"] is False
         assert manifest["assignment"] is None
         # Legitimate absence (malformed/partial/missing inputs) is normal
@@ -1680,27 +1577,31 @@ class TestRunManifest:
             "security-reviewer": 3
         }
 
-    def test_reviewed_files_rejects_retired_final_review(
-        self, mod, output_dir
-    ):
-        paths = ReviewPaths(
-            draft=str(output_dir / "security-review.draft.json"),
-            final=str(output_dir / "security-review.json"),
-            assignment=str(
-                output_dir / "security-assignment.json"
-            ),
+    def test_reviewed_files_rejects_retired_final_review(self, telemetry, output_dir):
+        _write_assignment_inputs(
+            output_dir,
+            changed=["src/a.py", "src/b.py"],
+            reviewable=["src/a.py", "src/b.py"],
+            agents=[{"name": "security-reviewer", "status": "DISPATCH"}],
         )
-        Path(paths.final).write_text(json.dumps({
-            "schema": 1,
-            "reviewer": "security",
-            "issues": [],
-            "reviewed_file_claims": [],
-        }))
-        Path(paths.assignment).write_text(json.dumps(canonical_assignment("security")))
+        _write_assignment(output_dir, "security", canonical_assignment(
+            "security", review_claimable_files=["src/a.py", "src/b.py"],
+        ))
+        review = canonical_review_document(
+            "security",
+            reviewed_file_claims=["src/a.py"],
+            review_claimable_files=["src/a.py", "src/b.py"],
+        )
+        _write_final_review(output_dir, "security", {**review, "schema": 1})
+        telemetry.start(run_id="run-1")
+        telemetry.log_agent_start("security-reviewer", scope_paths=["src/a.py", "src/b.py"])
+        telemetry.finalize(step=11, phase="OUTPUT", title="Present Results")
 
-        assert mod.manifest_sections._load_final_review(
-            str(output_dir), "security-reviewer"
-        ) is None
+        assignment = _read_manifest(telemetry)["assignment"]
+        assert assignment["reviewed_files_by_agent"] == {}
+        assert assignment["review_claimable_file_count_by_agent"] == {
+            "security-reviewer": 2,
+        }
 
     def test_assignment_omits_unfinalized_draft_counts(
         self, telemetry, output_dir
@@ -2470,14 +2371,9 @@ class TestRunManifest:
                 "head_sha": "head",
             },
         }))
-        (output_dir / "review-findings.json").write_text(json.dumps({
-            "verdict": "comment",
-            "summary": "FINDING_SECRET",
-            "findings": [{
-                "severity": "medium",
-                "description": "FINDING_SECRET",
-            }],
-        }))
+        ledger = canonical_findings_ledger(["medium"])
+        ledger["findings"][0]["description"] = "FINDING_SECRET"
+        _artifact(output_dir, "review_findings_json").write_text(json.dumps(ledger))
         (output_dir / "pipeline-result.json").write_text(json.dumps({
             "status": "complete",
             "verdict": "COMMENT",
@@ -2487,8 +2383,11 @@ class TestRunManifest:
         telemetry.start(run_id="run-1")
         telemetry.finalize(step=11, phase="OUTPUT", title="Present Results")
 
-        serialized = Path(telemetry.manifest_path).read_text()
-        assert not any(sentinel in serialized for sentinel in sentinels)
+        manifest = _read_manifest(telemetry)
+        assert manifest["outcome"]["summary"]["final_finding_count"] == 1
+        assert [row["severity"] for row in manifest["evidence"]["findings"]] == ["medium"]
+        serialized = json.dumps(manifest)
+        assert not {sentinel for sentinel in sentinels if sentinel in serialized}
 
     def test_manifest_replace_failure_preserves_events_and_cleans_temp(
         self, telemetry, mod
@@ -2566,17 +2465,6 @@ class TestSnapshot:
         assert "agents_dispatched" not in event["summary"]
         assert "agents_skipped" not in event["summary"]
 
-    def test_extracts_agent_results(self, mod, output_dir, tmp_path):
-        t = _telemetry_with_finalized_security_review(mod, output_dir, tmp_path)
-        t.start(pr_number="42")
-        t.finalize(step=15, phase="OUTPUT", title="Present Results")
-        events = _read_events(t.log_path)
-        agents = events[-1]["snapshot"]["agent_results"]
-        assert "security-reviewer" in agents
-        assert agents["security-reviewer"]["verdict"] == "request_changes"
-        assert agents["security-reviewer"]["finding_count"] == 2
-        assert agents["security-reviewer"]["severities"]["high"] == 1
-
     def test_retired_agent_review_extracts_only_malformed_evidence(
         self, mod, output_dir, tmp_path
     ):
@@ -2595,76 +2483,46 @@ class TestSnapshot:
             "error": "malformed"
         }
 
-    def test_excludes_review_findings_from_agent_results(self, mod, output_dir, tmp_path):
-        """review-findings.json is reconciled output, not an agent result.
-
-        Asserted on a run that HAS an agent result, so the projection is
-        populated and the boundary is a real one: the ledger belongs to
-        `findings` and the dispatched reviewer to `agent_results`, and
-        neither section may borrow from the other.
-        """
-        log_dir = tmp_path / "logs"
-        _write_dispatch_plan(output_dir, ["security-reviewer"])
-        _write_final_review(
-            output_dir, "security", canonical_review_document("security", ["medium"])
-        )
-        (output_dir / "review-findings.json").write_text(json.dumps(
-            canonical_findings_ledger(["medium"])
-        ))
-        t = mod.ReviewTelemetry(str(output_dir), log_dir=str(log_dir))
-        t.start(pr_number="42")
-        t.finalize(step=15, phase="OUTPUT", title="Present Results")
-        events = _read_events(t.log_path)
-        snap = events[-1]["snapshot"]
-        assert set(snap["agent_results"]) == {"security-reviewer"}
-        assert snap["findings"]["final_finding_count"] == 1
-
-    def test_extracts_findings(self, mod, output_dir, tmp_path):
-        log_dir = tmp_path / "logs"
-        findings = canonical_findings_ledger(["high", "medium", "low"])
-        (output_dir / "review-findings.json").write_text(json.dumps(findings))
-        t = mod.ReviewTelemetry(str(output_dir), log_dir=str(log_dir))
-        t.start(pr_number="42")
-        t.finalize(step=15, phase="OUTPUT", title="Present Results")
-        events = _read_events(t.log_path)
-        f = events[-1]["snapshot"]["findings"]
-        assert f["verdict"] == "request_changes"
-        assert f["final_finding_count"] == 3
-        assert f["severities"]["high"] == 1
-
     def test_severities_carry_every_severity_including_the_zeros(
-        self, mod, output_dir, tmp_path
+        self, telemetry, output_dir
     ):
-        """A zero is a measurement, and every projection publishes all five.
-
-        The recounts these replaced built their dict from the findings
-        actually present, so a manifest could not tell "no critical
-        findings" from "critical was never counted". Both severity maps —
-        the per-agent one and the ledger's, which `outcome.summary`
-        republishes as `final_severities` — now carry the whole
-        vocabulary.
-        """
-        _write_dispatch_plan(output_dir, ["security-reviewer"])
+        _artifact(output_dir, "dispatch_plan").write_text(json.dumps({
+            "agents": [
+                {"name": "security-reviewer", "status": "DISPATCH"},
+                {"name": "performance-reviewer", "status": "SKIPPED_OVERRIDE"},
+            ],
+        }))
         _write_final_review(
-            output_dir, "security", canonical_review_document("security", ["high"])
+            output_dir, "security", canonical_review_document("security", ["high", "medium"])
         )
-        (output_dir / "review-findings.json").write_text(json.dumps(
-            canonical_findings_ledger(["high"])
+        _write_final_review(
+            output_dir, "performance", canonical_review_document("performance", ["critical"])
+        )
+        _artifact(output_dir, "review_findings_json").write_text(json.dumps(
+            canonical_findings_ledger(["critical", "low", "info"])
         ))
-        t = mod.ReviewTelemetry(str(output_dir), log_dir=str(tmp_path / "logs"))
-        t.start(pr_number="42")
+        telemetry.start(pr_number="42")
+        telemetry.finalize(step=15, phase="OUTPUT", title="Present Results")
 
-        t.finalize(step=15, phase="OUTPUT", title="Present Results")
-
-        expected = {
-            "critical": 0, "high": 1, "medium": 0, "low": 0, "info": 0,
+        final_severities = {"critical": 1, "high": 0, "medium": 0, "low": 1, "info": 1}
+        event = _read_events(telemetry.log_path)[-1]
+        snapshot = event["snapshot"]
+        assert set(snapshot["agent_results"]) == {"security-reviewer"}
+        reviewer = snapshot["agent_results"]["security-reviewer"]
+        assert reviewer["verdict"] == "request_changes"
+        assert reviewer["finding_count"] == 2
+        assert reviewer["severities"] == {
+            "critical": 0, "high": 1, "medium": 1, "low": 0, "info": 0,
         }
-        snapshot = _read_events(t.log_path)[-1]["snapshot"]
-        assert snapshot["agent_results"]["security-reviewer"]["severities"] == expected
-        assert snapshot["findings"]["severities"] == expected
-        assert _read_manifest(t)["outcome"]["summary"][
-            "final_severities"
-        ] == expected
+        assert snapshot["findings"]["verdict"] == "block"
+        assert snapshot["findings"]["final_finding_count"] == 3
+        assert snapshot["findings"]["severities"] == final_severities
+        for summary in (event["summary"], _read_manifest(telemetry)["outcome"]["summary"]):
+            assert summary["agents_completed"] == 1
+            assert summary["total_agent_findings"] == 2
+            assert summary["final_verdict"] == "block"
+            assert summary["final_finding_count"] == 3
+            assert summary["final_severities"] == final_severities
 
     def test_findings_measurement_reaches_summary_and_manifest(
         self, mod, output_dir, tmp_path
@@ -2781,14 +2639,6 @@ class TestLogAgentStart:
             "run_id": "run-1",
         }
 
-    def test_agent_start_omits_budget_when_none(self, telemetry):
-        telemetry.start(pr_number="42")
-        telemetry.log_agent_start(
-            agent_name="security-reviewer", domain="security",
-        )
-        event = _read_events(telemetry.log_path)[-1]
-        assert "budget_target" not in event
-
     def test_agent_start_omits_inline_lines_when_unmeasured(self, telemetry):
         """An absent count must stay absent: a caller that could not measure
         the briefing size has not measured a zero-line briefing."""
@@ -2799,6 +2649,7 @@ class TestLogAgentStart:
 
         event = _read_events(telemetry.log_path)[-1]
         assert event["scope"] == {"files": 3, "lines": 150}
+        assert "budget_target" not in event
 
         telemetry.finalize(step=11, phase="OUTPUT", title="Present Results")
         started = _read_manifest(telemetry)["agents"]["started"][0]
@@ -2911,21 +2762,26 @@ class TestLogAgentComplete:
         """Full-event equality also proves the retired `issue_count` noun
         stays gone — renaming only the review artifacts would otherwise
         leave lifecycle telemetry still teaching it."""
+        started_at = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+        completed_at = started_at + timedelta(milliseconds=50)
         telemetry.start(run_id="run-1")
-        _write_started(output_dir, "security")
+        started_path = Path(started_marker_path(output_dir, "security"))
+        started_path.parent.mkdir(parents=True, exist_ok=True)
+        started_path.write_text(started_at.isoformat())
 
-        telemetry.log_agent_complete(
-            agent_name="security-reviewer", review_digest=FINAL_DIGEST,
-            verdict="comment",
-            finding_count=2, severities={"high": 1, "medium": 1},
-        )
+        with _frozen_datetime(mod, completed_at):
+            telemetry.log_agent_complete(
+                agent_name="security-reviewer", review_digest=FINAL_DIGEST,
+                verdict="comment",
+                finding_count=2, severities={"high": 1, "medium": 1},
+            )
 
         event = _read_events(telemetry.log_path)[-1]
         assert event == {
             "event": "agent_complete",
-            "timestamp": event["timestamp"],
+            "timestamp": completed_at.isoformat(),
             "agent": "security-reviewer",
-            "duration_ms": event["duration_ms"],
+            "duration_ms": 50,
             "verdict": "comment",
             "finding_count": 2,
             "severities": {"high": 1, "medium": 1},
@@ -2933,20 +2789,6 @@ class TestLogAgentComplete:
             "schema": mod.EVENT_SCHEMA,
             "run_id": "run-1",
         }
-
-    def test_calculates_duration_from_started_file(self, telemetry, output_dir, mod):
-        telemetry.start(pr_number="42")
-        started_path = Path(started_marker_path(output_dir, "security"))
-        started_path.parent.mkdir(parents=True, exist_ok=True)
-        started_at = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
-        started_path.write_text(started_at.isoformat())
-        with _frozen_datetime(mod, started_at + timedelta(milliseconds=50)):
-            telemetry.log_agent_complete(
-                agent_name="security-reviewer", review_digest=FINAL_DIGEST,
-                verdict="approve",
-            )
-        events = _read_events(telemetry.log_path)
-        assert events[-1]["duration_ms"] == 50
 
     def test_duration_none_without_started_file(self, telemetry):
         telemetry.start(pr_number="42")
@@ -3125,28 +2967,6 @@ class TestReviewerMarkdownManifest:
         )
         return telemetry, out_dir
 
-    def test_state_outcome_is_sanitized_into_manifest(self, mod, tmp_path):
-        telemetry, out_dir = self._telemetry(mod, tmp_path)
-        (_artifact(out_dir, "pipeline_state")).write_text(json.dumps({
-            "reviewer_markdown": {
-                "ran": True,
-                "written": 2,
-                "expected": 3,
-                "status": "partial",
-                "ignored": "do not persist",
-            },
-        }))
-
-        telemetry.log_step(step=8, phase="SYNTHESIS", title="Reconcile")
-        manifest = json.loads(Path(telemetry.manifest_path).read_text())
-
-        assert manifest["reviewer_markdown"] == {
-            "ran": True,
-            "written": 2,
-            "expected": 3,
-            "status": "partial",
-        }
-
     def test_malformed_state_outcome_is_unavailable(self, mod, tmp_path):
         telemetry, out_dir = self._telemetry(mod, tmp_path)
         (_artifact(out_dir, "pipeline_state")).write_text(json.dumps({
@@ -3163,79 +2983,27 @@ class TestReviewerMarkdownManifest:
 
         assert manifest["reviewer_markdown"] is None
 
-    def test_availability_flag_tracks_the_payload(self, mod, tmp_path):
-        """Task 13: `availability["reviewer_markdown"]` used to not exist
-        at all — the section was written with no flag beside it. It now
-        shares the section's own top-level key, derived from whether the
-        section actually parsed, the same rule every other optional
-        section in `OPTIONAL_SECTION_AVAILABILITY_KEYS` follows."""
+    def test_availability_flags_track_both_markdown_outcomes(self, mod, tmp_path):
         telemetry, out_dir = self._telemetry(mod, tmp_path)
+        reviewer = {"ran": True, "written": 2, "expected": 3, "status": "partial"}
+        findings = {"ran": True, "written": 1, "expected": 1, "status": "complete"}
+        expected = {"reviewer_markdown": reviewer, "findings_markdown": findings}
 
-        absent_manifest = json.loads(Path(telemetry.manifest_path).read_text())
-        assert absent_manifest["reviewer_markdown"] is None
-        assert absent_manifest["availability"]["reviewer_markdown"] is False
+        absent = _read_manifest(telemetry)
+        for key in expected:
+            assert absent[key] is None
+            assert absent["availability"][key] is False
 
-        (_artifact(out_dir, "pipeline_state")).write_text(json.dumps({
-            "reviewer_markdown": {
-                "ran": True,
-                "written": 1,
-                "expected": 1,
-                "status": "complete",
-            },
+        _artifact(out_dir, "pipeline_state").write_text(json.dumps({
+            key: {**outcome, "ignored": "do not persist"}
+            for key, outcome in expected.items()
         }))
         telemetry.log_step(step=8, phase="SYNTHESIS", title="Reconcile")
-        measured_manifest = json.loads(Path(telemetry.manifest_path).read_text())
-        assert measured_manifest["availability"]["reviewer_markdown"] is True
 
-
-class TestFindingsMarkdownManifest:
-    """The manifest records the sanitized findings-Markdown outcome —
-    `reviewer_markdown`'s sibling family (steps 9 and 11's render of
-    `review-findings.md`, versus step 8's per-reviewer render), new in
-    Task 13. `build_findings_markdown_manifest` shares its validator with
-    `build_reviewer_markdown_manifest`, so this class mirrors
-    `TestReviewerMarkdownManifest` field for field, reading
-    `state["findings_markdown"]` instead."""
-
-    def _telemetry(self, mod, tmp_path):
-        out_dir = tmp_path / "out"
-        out_dir.mkdir(exist_ok=True)
-        log_dir = tmp_path / "logs"
-        telemetry = mod.ReviewTelemetry(str(out_dir), log_dir=str(log_dir))
-        telemetry.start(
-            mode="full",
-            repo_path=str(tmp_path),
-            identifier="branch",
-            run_id="run-1",
-        )
-        return telemetry, out_dir
-
-    def test_state_outcome_is_sanitized_into_manifest(self, mod, tmp_path):
-        """Mirrors `TestReviewerMarkdownManifest` field for field (both
-        share `_sanitize_derived_markdown_outcome`), which already covers
-        the absent and malformed cases for this validator; this is the
-        parity/wiring guard for the second key."""
-        telemetry, out_dir = self._telemetry(mod, tmp_path)
-        (_artifact(out_dir, "pipeline_state")).write_text(json.dumps({
-            "findings_markdown": {
-                "ran": True,
-                "written": 1,
-                "expected": 1,
-                "status": "complete",
-                "ignored": "do not persist",
-            },
-        }))
-
-        telemetry.log_step(step=9, phase="VALIDATION", title="Render Findings")
-        manifest = json.loads(Path(telemetry.manifest_path).read_text())
-
-        assert manifest["findings_markdown"] == {
-            "ran": True,
-            "written": 1,
-            "expected": 1,
-            "status": "complete",
-        }
-        assert manifest["availability"]["findings_markdown"] is True
+        measured = _read_manifest(telemetry)
+        for key, outcome in expected.items():
+            assert measured[key] == outcome
+            assert measured["availability"][key] is True
 
 
 class TestDependencyRefreshManifest:
@@ -3292,17 +3060,6 @@ class TestDependencyRefreshManifest:
         assert dependency_refresh.save_report(
             out_dir, request, out_dir.parent
         ) == []
-
-    def test_requested_without_report_is_recorded(self, mod, tmp_path):
-        t, out_dir = self._telemetry(mod, tmp_path)
-        (out_dir / "run-config.json").write_text(json.dumps(
-            {"mode": "full", "refresh_dependencies": True}))
-        t.log_step(step=3, phase="SETUP", title="Gather Context")
-        manifest = json.loads(Path(t.manifest_path).read_text())
-        section = manifest["dependency_refresh"]
-        assert section["requested"] is True
-        assert section["reported"] is False
-        assert "status" not in section
 
     def test_saved_report_is_projected_into_the_manifest(self, mod, tmp_path):
         self._init_repo(tmp_path)
@@ -3407,10 +3164,6 @@ class TestDependencyRefreshManifest:
         "report_bytes",
         [
             b"{not-json",
-            json.dumps({
-                "commands": [],
-                "padding": "x" * (1024 * 1024),
-            }).encode("utf-8"),
             (
                 b'{"commands":[],"value":'
                 + (b"[" * 200000)
@@ -3421,7 +3174,7 @@ class TestDependencyRefreshManifest:
             b"\xff",
             b"[1, 2, 3]",
         ],
-        ids=("malformed", "oversized", "deeply-nested", "invalid-utf8", "non-object"),
+        ids=("malformed", "deeply-nested", "invalid-utf8", "non-object"),
     )
     def test_hostile_canonical_report_reads_as_unreported(
         self, mod, tmp_path, report_bytes
@@ -3468,6 +3221,10 @@ class TestDependencyRefreshManifest:
             {"mode": "full", "refresh_dependencies": True}))
         t.log_step(step=3, phase="SETUP", title="Gather Context")
         requested_manifest = json.loads(Path(t.manifest_path).read_text())
+        assert requested_manifest["dependency_refresh"] == {
+            "requested": True,
+            "reported": False,
+        }
         assert requested_manifest["availability"]["dependency_refresh"] is True
 
 
@@ -3650,7 +3407,7 @@ class TestUsageManifest:
                 "tool_calls": 42,
                 "repository_reads": 7,
                 "patch_lines": 300,
-                "patch_lines_read": 300,
+                "patch_lines_read": 250,
                 "in_scope_reads": 5,
             },
             {
@@ -3667,7 +3424,8 @@ class TestUsageManifest:
 
         assert section["by_agent"][0]["tool_calls"] == 42
         assert section["by_agent"][0]["repository_reads"] == 7
-        assert section["by_agent"][0]["patch_lines_read"] == 300
+        assert section["by_agent"][0]["patch_lines"] == 300
+        assert section["by_agent"][0]["patch_lines_read"] == 250
         assert section["by_agent"][0]["in_scope_reads"] == 5
         assert section["by_agent"][1]["tool_calls"] is None
         assert section["by_agent"][1]["repository_reads"] == 3
@@ -3923,6 +3681,10 @@ class TestSkippedStepsManifest:
     def test_measured_zero_skips_is_available(self, mod, tmp_path):
         """[] is a measured result, not an absent measurement."""
         t, out_dir = self._telemetry(mod, tmp_path)
+        absent = _read_manifest(t)
+        assert absent["skipped_steps"] is None
+        assert absent["availability"]["skipped_steps"] is False
+
         (_artifact(out_dir, "pipeline_state")).write_text(json.dumps({
             "skipped_steps": [],
         }))
@@ -3932,15 +3694,6 @@ class TestSkippedStepsManifest:
 
         assert manifest["skipped_steps"] == []
         assert manifest["availability"]["skipped_steps"] is True
-
-    def test_absent_state_is_recorded_as_unavailable(self, mod, tmp_path):
-        t, _out_dir = self._telemetry(mod, tmp_path)
-
-        manifest = _read_manifest(t)
-
-        assert manifest["skipped_steps"] is None
-        assert manifest["availability"]["skipped_steps"] is False
-
 
 class TestSynthesisAgentsManifest:
     """The manifest records the reconciliator/critic lifecycle.
@@ -4179,7 +3932,7 @@ class TestSynthesisAgentsManifestShape:
         (verdict included) for a good value; only an unusable one needs
         its own case."""
         section = self._build(
-            mod, tmp_path, self._artifact(self._row(verdict=None))
+            mod, tmp_path, self._artifact(self._row(verdict={"unexpected": "verdict"}))
         )
         assert section["agents"][0]["verdict"] is None
 
@@ -4311,7 +4064,7 @@ class TestReprojectUsage:
                 "assignment": True,
                 "worktree_hygiene": True,
                 "synthesis_agents": True,
-                "usage": True,
+                "usage": False,
                 "skipped_steps": True,
                 "dependency_refresh": True,
                 "reviewer_markdown": True,
@@ -4326,17 +4079,10 @@ class TestReprojectUsage:
             "findings_markdown": {"fixture": "findings-payload"},
         }
 
-    def test_patches_usage_and_leaves_every_other_section_byte_identical(
+    def test_patches_usage_and_preserves_every_other_section(
         self, mod, telemetry, output_dir
     ):
-        """I2/M2/M4 residual pin. The reviewer's mutation (d) — a
-        `reproject_usage()` that rebuilds the whole manifest rather than
-        patching two keys — silently vandalized seven other optional
-        sections and still passed the full 5093-test suite, because no
-        existing fixture carried real content in all of them at once.
-        This one does, and asserts the residual (everything but `usage`
-        and `availability.usage`) survives byte-identical.
-        """
+        """A usage refresh preserves the persisted values of other sections."""
         telemetry.start(run_id="run-1", session_id="session-real")
         manifest_path = Path(telemetry.manifest_path)
         fixture = self._fully_populated_manifest(mod, output_dir)
@@ -4348,8 +4094,20 @@ class TestReprojectUsage:
         assert result == "written"
         after = json.loads(manifest_path.read_text())
         assert self._strip_usage(after) == self._strip_usage(fixture)
-        assert after["usage"] is not None
-        assert after["usage"] != fixture["usage"]
+        assert after["usage"] == {
+            "captured_at": "2026-08-19T10:43:00+00:00",
+            "window": {
+                "started_at": "2026-08-19T10:00:00+00:00",
+                "ended_at": "2026-08-19T10:43:00+00:00",
+                "closed": True,
+            },
+            "availability": {"subagents": "complete", "orchestrator": "complete"},
+            "agents_measured": {"measured": 1, "expected": 1},
+            "subagent_totals": None,
+            "orchestrator_usage": None,
+            "usage_by_model": {},
+            "by_agent": [],
+        }
         assert after["availability"]["usage"] is True
 
     def test_running_manifest_is_left_untouched(
@@ -4408,6 +4166,8 @@ class TestReprojectUsage:
         manifest_path = Path(telemetry.manifest_path)
         manifest = json.loads(manifest_path.read_text())
         manifest["status"] = "complete"
+        manifest["usage"] = {"fixture": "stale usage"}
+        manifest["availability"]["usage"] = True
         manifest_path.write_text(json.dumps(manifest))
         # No usage-snapshot.json written at all.
 

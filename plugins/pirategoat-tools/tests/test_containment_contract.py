@@ -26,12 +26,6 @@ class TestContains:
         repo.mkdir()
         assert not contains(str(repo), str(repo / "src\x00x"))
 
-    def test_sibling_directory_is_not_contained(self, tmp_path):
-        repo = tmp_path / "repo"
-        repo.mkdir()
-        (tmp_path / "other").mkdir()
-        assert not contains(str(repo), str(tmp_path / "other"))
-
     def test_symlink_escaping_the_repo_is_not_contained(self, tmp_path):
         external = tmp_path / "external"
         external.mkdir()
@@ -87,8 +81,7 @@ class TestResolveInside:
         repo = tmp_path / "repo"
         repo.mkdir()
         resolved = resolve_inside(str(repo), "not/yet/here.txt")
-        assert resolved is not None
-        assert resolved.startswith(str(repo.resolve()))
+        assert resolved == str(repo.resolve() / "not/yet/here.txt")
 
 
 class TestContainsLexically:

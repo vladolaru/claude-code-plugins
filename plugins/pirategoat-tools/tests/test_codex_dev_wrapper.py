@@ -11,6 +11,7 @@ stand-in `codex` on PATH that records how it was called.
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -26,9 +27,10 @@ VERSION = json.loads(
 )["version"]
 PROFILE = "pirategoat-tools-dev"
 USER_CONFIG = 'model = "the-users-own"\n'
+RELEASE_CONTENT = "released plugin\n"
 
 
-def _harness(root):
+def _harness(root, wrapper=WRAPPER):
     """A Codex home under `root`, and a function that runs the wrapper
     against it with a stand-in `codex` that writes its argv to a file."""
     codex_home = root / "codex-home"
@@ -47,7 +49,7 @@ def _harness(root):
 
     def run(*args):
         result = subprocess.run(
-            [str(WRAPPER), *args],
+            [str(wrapper), *args],
             cwd=root,
             env={
                 **os.environ,
@@ -79,12 +81,61 @@ def run_wrapper(harness):
     return harness[1]
 
 
+@pytest.fixture
+def released_file(codex_home):
+    cache = codex_home / "plugins" / "cache"
+    released_file = cache / MARKETPLACE / "pirategoat-tools" / "1.0.0" / "keep.txt"
+    released_file.parent.mkdir(parents=True)
+    released_file.write_text(RELEASE_CONTENT)
+    return released_file
+
+
 @pytest.fixture(scope="module")
-def first_run(tmp_path_factory):
+def dev_checkout(tmp_path_factory):
+    """Mirror the wrapper and generator inputs without writing into the worktree."""
+    checkout = tmp_path_factory.mktemp("dev-checkout")
+    marketplace = Path(".claude-plugin/marketplace.json")
+    inputs = [
+        WRAPPER.relative_to(REPO_ROOT),
+        Path("scripts/generate_codex_compat.py"),
+        Path(".agents/plugins/marketplace.json"),
+        Path("plugins/pirategoat-tools/scripts/review/pipeline.py"),
+        marketplace,
+    ]
+    for plugin in json.loads((REPO_ROOT / marketplace).read_text())["plugins"]:
+        inputs.extend(
+            Path(plugin["source"]) / relative
+            for relative in (
+                ".codex-plugin/plugin.json", "commands", "skills", "codex-skills", "hooks/hooks.json",
+            )
+        )
+    for relative in inputs:
+        source = REPO_ROOT / relative
+        destination = checkout / relative
+        if source.is_symlink() or source.is_file():
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, destination, follow_symlinks=False)
+        elif source.is_dir():
+            shutil.copytree(
+                source, destination, symlinks=True,
+                ignore=shutil.ignore_patterns(
+                    "__pycache__", ".pytest_cache", ".DS_Store", ".venv", "node_modules", ".git",
+                ),
+            )
+
+    cache = checkout / "plugins" / "pirategoat-tools" / "scripts" / "__pycache__"
+    cache.mkdir()
+    (cache / "dev-wrapper-probe.pyc").write_bytes(b"cache entry")
+    return checkout
+
+
+@pytest.fixture(scope="module")
+def first_run(tmp_path_factory, dev_checkout):
     """(Codex home, result, argv) of one run into an untouched Codex home,
     shared by the tests that only read what it left: each run copies the
     whole plugin."""
-    codex_home, run = _harness(tmp_path_factory.mktemp("first-run"))
+    wrapper = dev_checkout / "scripts" / WRAPPER.name
+    codex_home, run = _harness(tmp_path_factory.mktemp("first-run"), wrapper)
     return (codex_home, *run("exec", "review this branch"))
 
 
@@ -123,22 +174,22 @@ def test_the_users_config_is_never_written(first_run):
     assert (codex_home / "config.toml").read_text() == USER_CONFIG
 
 
-def test_the_copy_is_the_working_tree_under_the_manifests_version(first_run):
+def test_the_copy_is_the_working_tree_under_the_manifests_version(first_run, dev_checkout):
     codex_home = first_run[0]
     copy = _copy(codex_home) / VERSION
+    source = dev_checkout / "plugins" / "pirategoat-tools"
     assert (copy / ".codex-plugin" / "plugin.json").is_file()
     assert (copy / "codex-skills" / "pr-review" / "SKILL.md").read_text() == (
-        REPO_ROOT / "plugins" / "pirategoat-tools" / "codex-skills" / "pr-review" / "SKILL.md"
+        source / "codex-skills" / "pr-review" / "SKILL.md"
     ).read_text()
     assert not list(copy.rglob("__pycache__"))
-    assert f"source: {REPO_ROOT / 'plugins' / 'pirategoat-tools'}" in (
-        copy / ".dev-source"
-    ).read_text()
+    assert f"source: {source}" in (copy / ".dev-source").read_text()
 
 
-def test_a_copy_left_by_another_version_or_run_is_replaced(run_wrapper, codex_home):
+def test_a_copy_left_by_another_version_or_run_is_replaced(run_wrapper, codex_home, released_file):
     """Two version directories would give Codex two versions to choose from,
-    and a file the working tree no longer has would still be loaded."""
+    and a file the working tree no longer has would still be loaded.
+    The released install must survive replacing the development copy."""
     older = _copy(codex_home) / "0.0.1"
     older.mkdir(parents=True)
     (older / "left-over.txt").write_text("x")
@@ -150,6 +201,7 @@ def test_a_copy_left_by_another_version_or_run_is_replaced(run_wrapper, codex_ho
 
     assert [path.name for path in _copy(codex_home).iterdir()] == [VERSION]
     assert not removed.exists()
+    assert released_file.read_text() == RELEASE_CONTENT
 
 
 def test_a_second_profile_is_refused_before_anything_is_written(run_wrapper, codex_home):
@@ -161,18 +213,22 @@ def test_a_second_profile_is_refused_before_anything_is_written(run_wrapper, cod
     assert not (codex_home / "plugins").exists()
 
 
-def test_clean_removes_the_copy_and_the_profile_and_nothing_else(run_wrapper, codex_home):
-    released = codex_home / "plugins" / "cache" / MARKETPLACE / "pirategoat-tools" / "1.0.0"
-    released.mkdir(parents=True)
-    (released / "keep.txt").write_text("x")
-    run_wrapper()
+def test_clean_removes_the_copy_and_the_profile_and_nothing_else(run_wrapper, codex_home, released_file):
+    cache = codex_home / "plugins" / "cache"
+    dev_cache = cache / f"{MARKETPLACE}-dev"
+    installed = dev_cache / "pirategoat-tools" / VERSION
+    installed.mkdir(parents=True)
+    (installed / ".dev-source").write_text("source: development checkout\n")
+    profile = codex_home / f"{PROFILE}.config.toml"
+    profile.write_text(f'[plugins."pirategoat-tools@{MARKETPLACE}-dev"]\nenabled = true\n')
 
-    result, _ = run_wrapper("--clean")
+    result, argv = run_wrapper("--clean")
 
     assert result.returncode == 0, result.stderr
-    assert not (codex_home / "plugins" / "cache" / f"{MARKETPLACE}-dev").exists()
-    assert not (codex_home / f"{PROFILE}.config.toml").exists()
-    assert (released / "keep.txt").is_file()
+    assert argv is None
+    assert not dev_cache.exists()
+    assert not profile.exists()
+    assert released_file.read_text() == RELEASE_CONTENT
     assert (codex_home / "config.toml").read_text() == USER_CONFIG
 
 

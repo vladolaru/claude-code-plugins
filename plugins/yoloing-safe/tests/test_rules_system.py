@@ -1,13 +1,10 @@
 """System, database, container, interpreter, and environment rule tests."""
 
-import json
 import os
-import subprocess
 
 import pytest
-from pathlib import Path
 
-SCRIPT = str(Path(__file__).resolve().parent.parent / "scripts" / "pre-tool-use-safety.py")
+from .conftest import run_hook
 
 
 def get_detect(hook, rule_id):
@@ -289,13 +286,6 @@ class TestInlineHeredoc:
 class TestCaseInsensitiveDetection:
     """Credential and zero-access checks must be case-insensitive (Finding 3)."""
 
-    def _run_hook(self, tool_name, tool_input):
-        payload = json.dumps({"tool_name": tool_name, "tool_input": tool_input})
-        return subprocess.run(
-            ["python3", SCRIPT],
-            input=payload, capture_output=True, text=True, timeout=5
-        )
-
     @pytest.mark.parametrize("file_path", [
         "/project/.ENV",
         "/project/.Env",
@@ -305,7 +295,7 @@ class TestCaseInsensitiveDetection:
     ])
     def test_credential_case_insensitive_blocked(self, file_path):
         """Credential patterns should match regardless of case."""
-        r = self._run_hook("Read", {"file_path": file_path})
+        r = run_hook("Read", {"file_path": file_path})
         assert r.returncode == 2, f"Expected {file_path} to be blocked"
 
     @pytest.mark.parametrize("file_path", [
@@ -315,7 +305,7 @@ class TestCaseInsensitiveDetection:
     ])
     def test_credential_safe_case_insensitive_allowed(self, file_path):
         """Safe credential patterns should also match case-insensitively."""
-        r = self._run_hook("Read", {"file_path": file_path})
+        r = run_hook("Read", {"file_path": file_path})
         assert r.returncode == 0, f"Expected {file_path} to be allowed"
 
     @pytest.mark.parametrize("file_path", [
@@ -326,7 +316,7 @@ class TestCaseInsensitiveDetection:
     ])
     def test_zero_access_case_insensitive_blocked(self, file_path):
         """Zero-access paths should match regardless of case."""
-        r = self._run_hook("Read", {"file_path": file_path})
+        r = run_hook("Read", {"file_path": file_path})
         assert r.returncode == 2, f"Expected {file_path} to be blocked"
 
 

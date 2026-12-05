@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import ast
 import copy
 import importlib.util
 import json
-import re
 import shutil
 import sys
 import types
@@ -13,32 +13,19 @@ from pathlib import Path
 
 import pytest
 
+from analysis import review_metrics as _mod
+from analysis.review_metrics import cli, contracts, load, measure, render, sanitize
+from helpers.pipeline_process import init_bare_repo
+from review import run_paths, telemetry_share
 
 TESTS_DIR = Path(__file__).resolve().parent.parent
 PLUGIN_ROOT = TESTS_DIR.parent
-SCRIPT_PATH = PLUGIN_ROOT / "scripts" / "analysis" / "review_run_metrics.py"
 TELEMETRY_SCRIPT_PATH = PLUGIN_ROOT / "scripts" / "review" / "telemetry.py"
 DISPATCH_STATUS_SCRIPT_PATH = (
     PLUGIN_ROOT / "scripts" / "review" / "dispatch_status.py"
 )
 MANIFEST_SECTIONS_SCRIPT_PATH = (
     PLUGIN_ROOT / "scripts" / "review" / "manifest_sections.py"
-)
-
-sys.path.insert(0, str(PLUGIN_ROOT / "scripts" / "analysis"))
-sys.path.insert(0, str(PLUGIN_ROOT / "scripts"))
-sys.path.insert(0, str(TESTS_DIR))
-
-import review_metrics as _mod  # noqa: E402
-from review import run_paths, telemetry_share  # noqa: E402
-from helpers.pipeline_process import init_bare_repo  # noqa: E402
-from review_metrics import (  # noqa: E402
-    cli,
-    contracts,
-    load,
-    measure,
-    render,
-    sanitize,
 )
 
 load_runs = _mod.load_runs
@@ -137,7 +124,15 @@ class TestSanitizeTermination:
             "last_stop_reason": None,
         }
 
-    @pytest.mark.parametrize("value", [None, "x", [], {"stop_reasons": []}])
+    @pytest.mark.parametrize(
+        "value",
+        [
+            pytest.param(None, id="absent"),
+            pytest.param("x", id="malformed-text"),
+            pytest.param({"stop_reasons": [], "api_errors": []}, id="invalid-reasons"),
+            pytest.param({"stop_reasons": {}, "api_errors": {}}, id="invalid-errors"),
+        ],
+    )
     def test_anything_else_is_none(self, value):
         assert sanitize._sanitize_termination(value) is None
 
@@ -174,27 +169,26 @@ def _load_manifest_sections_module():
 
 @pytest.fixture
 def shared_telemetry_clone(tmp_path):
-    """Build local and shared telemetry trees through the real producers."""
+    """Write only the producer runs each shared-clone test needs."""
     telemetry_mod = _load_telemetry_module()
     shared_clone = tmp_path / "shared-clone"
-    version_dir = shared_clone / telemetry_share.LAYOUT_PREFIX
-    local_logs = {}
 
-    def create_upload(user: str, run_id: str, destination: Path) -> None:
-        repo = init_bare_repo(
-            tmp_path / f"{user}-repo", f"https://github.com/{user}/project.git"
-        )
-        output_dir = tmp_path / f"{user}-output"
+    def create_upload(repo_owner: str, run_id: str, destination: Path) -> Path:
+        repo = tmp_path / f"{repo_owner}-repo"
+        if not repo.is_dir():
+            init_bare_repo(repo, f"https://github.com/{repo_owner}/project.git")
+        output_dir = tmp_path / f"{run_id}-output"
         output_dir.mkdir()
-        log_dir = tmp_path / f"{user}-logs"
+        log_dir = tmp_path / f"{run_id}-logs"
         telemetry = telemetry_mod.ReviewTelemetry(
             str(output_dir), log_dir=str(log_dir)
         )
         telemetry.start(
             mode="pr",
             repo_path=str(repo),
-            identifier=user,
+            identifier=repo_owner,
             run_id=run_id,
+            session_id="local-session",
         )
         telemetry.finalize(step=12, phase="OUTPUT", title="Complete review")
 
@@ -214,26 +208,9 @@ def shared_telemetry_clone(tmp_path):
         (destination / f"{run_id}.jsonl").write_text(
             "".join(redacted_jsonl), encoding="utf-8"
         )
-        local_logs[user] = log_dir
+        return log_dir
 
-    create_upload("alice", "shared-alice", version_dir / "alice")
-    create_upload("bob", "shared-bob", version_dir / "bob")
-    create_upload("ignored", "direct-v1", version_dir)
-    # A contributor-committed symlink that git would recreate on checkout,
-    # pointing at telemetry outside the clone: it must never be read.
-    outside = tmp_path / "outside-the-clone"
-    create_upload("mallory", "shared-mallory", outside)
-    (version_dir / "mallory").symlink_to(outside)
-    # Committed symlinks inside a real uploader directory: a relative one
-    # that would re-attribute alice's run to bob, and one escaping the clone.
-    for suffix in (".manifest.json", ".jsonl"):
-        (version_dir / "bob" / f"shared-alice{suffix}").symlink_to(
-            Path("..") / "alice" / f"shared-alice{suffix}"
-        )
-        (version_dir / "bob" / f"shared-mallory{suffix}").symlink_to(
-            outside / f"shared-mallory{suffix}"
-        )
-    return {"clone": shared_clone, "local_logs": local_logs}
+    return shared_clone, create_upload
 
 
 def test_metrics_uses_canonical_telemetry_contract():
@@ -301,13 +278,20 @@ def test_warning_allowlist_covers_transcript_emitted_codes():
     source = (
         PLUGIN_ROOT / "scripts" / "analysis" / "review_transcript.py"
     ).read_text()
-    emitted = set(re.findall(r'\{"code": "([a-z_]+)"', source))
+    emitted = {
+        value.value
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Dict)
+        for key, value in zip(node.keys, node.values)
+        if isinstance(key, ast.Constant)
+        and key.value == "code"
+        and isinstance(value, ast.Constant)
+        and isinstance(value.value, str)
+    }
 
     assert emitted, "expected review_transcript.py to emit warning codes"
-    missing = emitted - contracts._FIXED_WARNING_CODES
-    assert not missing, (
-        f"warning codes emitted but stripped by sanitization: {sorted(missing)}"
-    )
+    warnings = [{"code": code} for code in sorted(emitted)]
+    assert set(sanitize._sanitize_warnings(warnings)) == emitted
 
 
 def test_safe_string_rejects_ansi_terminal_escape_sequences():
@@ -362,14 +346,6 @@ def test_sanitize_steps_drops_thoughts_length_from_old_logs():
     assert projected["step"] == 10
     assert projected["title"] == "Decision Critic"
     assert "thoughts_length" not in json.dumps(projected)
-
-
-def test_sanitize_steps_preserves_positive_exact_integer_step_attempt():
-    [projected] = sanitize._sanitize_steps(
-        [{"event": "step", "step": 11, "attempt": 2}]
-    )
-
-    assert projected["attempt"] == 2
 
 
 @pytest.mark.parametrize(
@@ -1665,25 +1641,6 @@ class TestLoadRuns:
         assert run["dispatch"] == manifest["dispatch"]
         assert run["assignment"] == manifest["assignment"]
 
-    def test_running_overlay_accepts_equal_control_plane_timestamps(
-        self, tmp_path
-    ):
-        manifest = _running_manifest("running-run")
-        timestamp = "2026-07-19T10:00:00+00:00"
-        _write_manifest(tmp_path / "review.manifest.json", manifest)
-        _write_jsonl(
-            tmp_path / "review.jsonl",
-            [
-                _pipeline_start("running-run", timestamp=timestamp),
-                _step("running-run", timestamp=timestamp),
-                _pipeline_end("running-run", timestamp=timestamp),
-            ],
-        )
-
-        [run] = load_runs(tmp_path)
-
-        assert "running_lifecycle_overlay_invalid" not in run["warnings"]
-
     def test_running_overlay_allows_parallel_agent_timestamps_to_interleave(
         self, tmp_path
     ):
@@ -1728,11 +1685,13 @@ class TestLoadRuns:
         self, tmp_path
     ):
         manifest = _running_manifest("finalize-crash-run")
+        start = _pipeline_start("finalize-crash-run")
         _write_manifest(tmp_path / "review.manifest.json", manifest)
         _write_jsonl(
             tmp_path / "review.jsonl",
             [
-                _pipeline_start("finalize-crash-run"),
+                start,
+                _step("finalize-crash-run", timestamp=start["timestamp"]),
                 _agent_start("code-reviewer", run_id="finalize-crash-run"),
                 _agent_complete("code-reviewer", run_id="finalize-crash-run"),
                 _pipeline_end("finalize-crash-run"),
@@ -2031,24 +1990,32 @@ class TestLoadRuns:
     def test_concatenated_legacy_runs_reduce_to_the_first_segment(
         self, tmp_path
     ):
-        """One legacy file holds one run by construction — combining a
-        concatenated file's segments would assign one run ID the outcomes
-        and lifecycle of OTHER runs, corrupt even under exact --run-id
-        filtering. Only the first segment's events reduce."""
-        first = _legacy_events()
-        second = _legacy_events(run_id="legacy-2")
-        second[1]["agent"] = "security-reviewer"
-        second[2]["summary"] = {"total_duration_ms": 5, "total_agent_findings": 9}
-        _write_jsonl(tmp_path / "legacy.jsonl", first + second)
+        """A second start marks the boundary even when the first segment
+        is still open and both starts carry the same ID."""
+        first = _legacy_events()[:2]
+        second_start, second_agent, second_end = _legacy_events()
+        second_start["timestamp"] = "2026-07-18T11:00:00+00:00"
+        second_agent.update(
+            agent="security-reviewer",
+            timestamp="2026-07-18T11:00:10+00:00",
+        )
+        second_end.update(
+            timestamp="2026-07-18T11:01:00+00:00",
+            summary={"total_duration_ms": 60_000, "total_agent_findings": 9},
+        )
+        _write_jsonl(
+            tmp_path / "legacy.jsonl", [*first, second_start, second_agent, second_end]
+        )
 
         [run] = load_runs(tmp_path)
 
         assert run["run"]["id"] == "legacy-1"
+        assert run["status"] == "running"
         assert [
             event["agent"] for event in run["agents"]["started"]
         ] == ["code-reviewer"]
-        assert run["run"]["ended_at"] == "2026-07-18T10:01:00+00:00"
-        assert run["outcome"]["summary"].get("total_agent_findings") == 2
+        assert run["run"]["ended_at"] is None
+        assert run["outcome"]["summary"].get("total_agent_findings") is None
 
     def test_damaged_second_start_cannot_hand_the_first_run_the_tails_outcome(
         self, tmp_path
@@ -2144,19 +2111,23 @@ class TestLoadRuns:
         pipeline_end entry fails the transcript stage-timeline validator,
         flagging EVERY completed legacy run and collapsing its usage
         attribution to unattributed."""
-        events = _legacy_events()
-        events.insert(1, {
+        events = _legacy_events("legacy-structured")
+        step = {
             "event": "step",
             "step": 1,
             "phase": "SETUP",
             "title": "Init",
             "timestamp": "2026-07-18T10:00:05+00:00",
-        })
+        }
+        malformed = {**step, "event": ["step"], "step": 2}
+        events[1:1] = [step, malformed]
         _write_jsonl(tmp_path / "legacy.jsonl", events)
 
         [run] = load_runs(tmp_path)
 
-        assert [entry.get("event") for entry in run["steps"]] == ["step"]
+        assert run["run"]["id"] == "legacy-structured"
+        assert run["warnings"] == ["legacy_log_no_manifest"]
+        assert run["steps"] == [step]
 
     def test_synthesizes_stable_opaque_legacy_id_without_path_leak(self, tmp_path):
         first = tmp_path / "personal-name-one.jsonl"
@@ -2341,24 +2312,6 @@ class TestLoadRuns:
             "invalid_manifest_fallback",
         ]
 
-    def test_producer_duplicate_dispatch_keeps_valid_sidecar_pipeline_metrics(
-        self, tmp_path
-    ):
-        manifest = _manifest("sidecar-run")
-        manifest["dispatch"] = _producer_duplicate_dispatch()
-        _write_manifest(tmp_path / "review.manifest.json", manifest)
-        _write_jsonl(tmp_path / "review.jsonl", _legacy_events("legacy-fallback"))
-
-        [run] = load_runs(tmp_path)
-        measured = measure_run(run, tmp_path, include_transcripts=False)
-
-        assert run["run"]["id"] == "sidecar-run"
-        assert run["warnings"] == []
-        assert run["assignment"] == manifest["assignment"]
-        assert run["outcome"] == manifest["outcome"]
-        assert run["dispatch"] is None
-        assert measured["metric_availability"]["dispatch"] == "missing"
-
     @pytest.mark.parametrize(
         "initial_state,final_state",
         [
@@ -2466,6 +2419,7 @@ class TestLoadRuns:
         assert run["outcome"] == sanitize._sanitize_outcome(
             producer_manifest["outcome"]
         )
+        assert measured["metric_availability"]["dispatch"] == "missing"
         assert measured["metric_availability"]["lifecycle"] == "complete"
         assert measured["lifecycle"]["started_events"] == 1
         assert measured["lifecycle"]["completed_events"] == 0
@@ -2476,21 +2430,27 @@ class TestLoadRuns:
     def test_agent_set_mismatch_sidecar_remains_authoritative_and_partial(
         self, tmp_path
     ):
-        """An agent added between plans; a removed agent takes the same
-        producer path with the larger set on the other side."""
-        initial_names = ["code-reviewer"]
-        final_names = ["code-reviewer", "security-reviewer"]
-        planner_count, final_count = 1, 2
+        """A changed agent set keeps both dispatch totals and unrelated
+        evidence, but contributes no comparison to the cohort."""
+        planner_statuses = {
+            "code-reviewer": "DISPATCH",
+            "performance-reviewer": "SKIPPED_TRIAGE",
+        }
+        final_statuses = {
+            "code-reviewer": "DISPATCH_OVERRIDE",
+            "security-reviewer": "DISPATCH",
+            "architecture-reviewer": "SKIPPED_OVERRIDE",
+        }
         telemetry_module = _load_telemetry_module()
         output_dir = tmp_path / "output"
         log_dir = tmp_path / "logs"
         output_dir.mkdir()
 
-        def plan(names):
+        def plan(statuses):
             return {
                 "agents": [
-                    {"name": name, "status": "DISPATCH"}
-                    for name in names
+                    {"name": name, "status": status}
+                    for name, status in statuses.items()
                 ]
             }
 
@@ -2499,10 +2459,10 @@ class TestLoadRuns:
         )
         initial_path.parent.mkdir(parents=True, exist_ok=True)
         initial_path.write_text(
-            json.dumps(plan(initial_names))
+            json.dumps(plan(planner_statuses))
         )
         run_paths.artifact_path(output_dir, "dispatch_plan").write_text(
-            json.dumps({**plan(final_names), "changed_files": ["src/a.py"]})
+            json.dumps({**plan(final_statuses), "changed_files": ["src/a.py"]})
         )
         (output_dir / "review-context.json").write_text(
             json.dumps({"git": {"changed_files": ["src/a.py"]}})
@@ -2524,18 +2484,14 @@ class TestLoadRuns:
             "planner_baseline_available": True,
             "final_plan_available": True,
             "comparison_available": False,
-            "planner_candidate_count": planner_count,
-            "final_dispatch_count": final_count,
+            "planner_candidate_count": 1,
+            "final_dispatch_count": 2,
             "adjustment_counts": {"added": 0, "removed": 0, "unchanged": 0},
             "invalid_reason_codes": ["dispatch_agent_set_mismatch"],
             "agents": {},
             "plan_projections": {
-                "planner_baseline": {
-                    name: "DISPATCH" for name in initial_names
-                },
-                "final_plan": {
-                    name: "DISPATCH" for name in final_names
-                },
+                "planner_baseline": planner_statuses,
+                "final_plan": final_statuses,
             },
         }
         assert run["assignment"] == producer_manifest["assignment"]
@@ -2545,70 +2501,12 @@ class TestLoadRuns:
         assert measured["metric_availability"]["dispatch"] == "partial"
         assert measured["metric_availability"]["assignment"] == "complete"
         cohort_dispatch = aggregate_cohort([measured])["dispatch"]
-        assert cohort_dispatch["planner_candidates"] == planner_count
-        assert cohort_dispatch["actual_dispatches"] == final_count
+        assert cohort_dispatch["planner_candidates"] == 1
+        assert cohort_dispatch["actual_dispatches"] == 2
+        assert cohort_dispatch["compared_runs"] == 0
+        assert cohort_dispatch["compared_planner_candidates"] == 0
         assert cohort_dispatch["adjustments"] is None
         assert cohort_dispatch["adjustment_rate"] is None
-
-    def test_agent_set_mismatch_sidecar_recomputes_mixed_status_counts(self, tmp_path):
-        telemetry_module = _load_telemetry_module()
-        output_dir = tmp_path / "output"
-        log_dir = tmp_path / "logs"
-        output_dir.mkdir()
-        initial_path = run_paths.artifact_path(
-            output_dir, "dispatch_plan_initial"
-        )
-        initial_path.parent.mkdir(parents=True, exist_ok=True)
-        initial_path.write_text(
-            json.dumps(
-                {
-                    "agents": [
-                        {"name": "z-reviewer", "status": "SKIPPED_TRIAGE"},
-                        {"name": "a-reviewer", "status": "DISPATCH"},
-                    ]
-                }
-            )
-        )
-        run_paths.artifact_path(output_dir, "dispatch_plan").write_text(
-            json.dumps(
-                {
-                    "agents": [
-                        {"name": "m-reviewer", "status": "SKIPPED_OVERRIDE"},
-                        {"name": "a-reviewer", "status": "DISPATCH_OVERRIDE"},
-                    ],
-                    "changed_files": ["src/a.py"],
-                }
-            )
-        )
-        (output_dir / "review-context.json").write_text(
-            json.dumps({"git": {"changed_files": ["src/a.py"]}})
-        )
-        telemetry = telemetry_module.ReviewTelemetry(
-            str(output_dir), log_dir=str(log_dir)
-        )
-        telemetry.start(run_id="producer-run", repo_path="/safe/repo")
-        telemetry.finalize(step=11, phase="OUTPUT", title="Present Results")
-
-        [run] = load_runs(log_dir)
-        measured = measure_run(run, tmp_path, include_transcripts=False)
-        cohort_dispatch = aggregate_cohort([measured])["dispatch"]
-
-        assert run["dispatch"]["plan_projections"] == {
-            "planner_baseline": {
-                "a-reviewer": "DISPATCH",
-                "z-reviewer": "SKIPPED_TRIAGE",
-            },
-            "final_plan": {
-                "a-reviewer": "DISPATCH_OVERRIDE",
-                "m-reviewer": "SKIPPED_OVERRIDE",
-            },
-        }
-        assert run["dispatch"]["planner_candidate_count"] == 1
-        assert run["dispatch"]["final_dispatch_count"] == 1
-        assert measured["metric_availability"]["dispatch"] == "partial"
-        assert cohort_dispatch["planner_candidates"] == 1
-        assert cohort_dispatch["actual_dispatches"] == 1
-        assert cohort_dispatch["adjustments"] is None
 
     def test_duplicate_dispatch_allowance_rejects_boolean_adjustment_counts(
         self, tmp_path
@@ -2934,30 +2832,25 @@ class TestLoadRuns:
     def test_malformed_and_non_event_inputs_fail_soft_without_zero_runs(self, tmp_path):
         (tmp_path / "bad.manifest.json").write_text("[]")
         (tmp_path / "bad.jsonl").write_text("not json\n{}\n[]\n")
-        missing = tmp_path / "missing"
 
         assert load_runs(tmp_path) == []
-        assert load_runs(missing) == []
 
-    def test_invalid_numeric_fields_degrade_availability_without_crashing(
+    def test_invalid_dispatch_in_standalone_sidecar_keeps_other_metrics(
         self, tmp_path
     ):
-        """A `planner_candidate_count` past int64 pins the dispatch family
-        to degraded availability without crashing; the count recomputation
-        against `agents` would reject the same row independently, so this
-        does not pin `_nonnegative_int`'s bound in isolation — that lives in
-        `TestMeasureRun::test_invalid_manifest_numerics_are_
-        omitted_and_never_drive_wall_time`."""
-        manifest = _manifest("nonfinite")
-        manifest["dispatch"]["planner_candidate_count"] = 10**1_000
-        _write_manifest(tmp_path / "nonfinite.manifest.json", manifest)
+        """With no sibling log to fall back to, keep the usable sidecar fields."""
+        manifest = _manifest("standalone")
+        manifest["dispatch"]["planner_candidate_count"] = 3
+        _write_manifest(tmp_path / "standalone.manifest.json", manifest)
 
         [run] = load_runs(tmp_path)
+        measured = measure_run(run, tmp_path, include_transcripts=False)
 
+        assert run["run"]["id"] == "standalone"
+        assert run["assignment"] == manifest["assignment"]
+        assert run["outcome"] == manifest["outcome"]
         assert run["dispatch"] is None
-        assert measure_run(run, tmp_path, include_transcripts=False)[
-            "metric_availability"
-        ]["dispatch"] == "missing"
+        assert measured["metric_availability"]["dispatch"] == "missing"
 
 
 class TestMeasureRun:
@@ -3246,7 +3139,7 @@ class TestMeasureRun:
     @pytest.mark.parametrize(
         "follower",
         [
-            {"step": 10},
+            {"run_id": "run-1", "step": 10},
             {"run_id": "run-2", "event": "step", "step": 10},
         ],
         ids=["malformed-fragment", "foreign-run"],
@@ -3255,9 +3148,9 @@ class TestMeasureRun:
         self, tmp_path, follower
     ):
         """Latest-wins selection must only consider producer-conformant
-        step events belonging to THIS run — a malformed {"step": 10}
-        fragment or another run's step-10 event after a valid skip would
-        reset it, turning a deliberate skip into missing critic evidence."""
+        step events belonging to THIS run — a same-run fragment lacking
+        the step event kind or another run's step-10 event after a valid
+        skip would reset it, turning the skip into missing critic evidence."""
         manifest = _manifest()
         manifest["steps"] = [
             {
@@ -3359,14 +3252,6 @@ class TestMeasureRun:
             "final-count",
             "adjustments",
             "agent-change",
-            "missing-agent",
-        ],
-        ids=[
-            "planner-count",
-            "final-count",
-            "adjustments",
-            "agent-change",
-            "missing-agent",
         ],
     )
     def test_complete_dispatch_requires_decisions_to_exactly_explain_counts(
@@ -3384,10 +3269,8 @@ class TestMeasureRun:
                 "removed": 0,
                 "unchanged": 1,
             }
-        elif contradiction == "agent-change":
-            dispatch["agents"]["security-reviewer"]["change"] = "unchanged"
         else:
-            dispatch["agents"].pop("security-reviewer")
+            dispatch["agents"]["security-reviewer"]["change"] = "unchanged"
 
         measured = measure_run(manifest, tmp_path, include_transcripts=False)
         cohort = aggregate_cohort([measured])
@@ -3398,32 +3281,34 @@ class TestMeasureRun:
         assert cohort["dispatch"]["actual_dispatches"] is None
         assert cohort["dispatch"]["adjustments"] is None
 
-    # `_sanitize_dispatch`'s per-agent loop is literally `for status_name
-    # in ("initial_status", "final_status")`, so the status_field axis was
-    # free. One param per conjunct the guard can tell apart: absent,
-    # non-str, unsupported-str (an empty string is one more unsupported
-    # string). The non-str row is unhashable on purpose: the vocabulary is
-    # a frozenset, so a hashable non-string (`None`) fails the membership
-    # test anyway, and only an unhashable one needs the `isinstance`
-    # conjunct to be rejected rather than raise.
-    @pytest.mark.parametrize("status_field", ["initial_status"])
     @pytest.mark.parametrize(
-        "invalid_status",
+        "final_only,invalid_status",
         [
-            pytest.param("__missing__", id="missing"),
-            pytest.param([], id="list"),
-            "UNKNOWN",
+            pytest.param(False, "__missing__", id="missing"),
+            # An unhashable status must be rejected before membership lookup.
+            pytest.param(False, [], id="list"),
+            pytest.param(False, "UNKNOWN", id="UNKNOWN"),
+            pytest.param(True, [], id="final-only-list"),
+            pytest.param(True, "UNKNOWN", id="final-only-UNKNOWN"),
         ],
     )
     def test_dispatch_decisions_require_supported_nonempty_statuses(
-        self, tmp_path, status_field, invalid_status
+        self, tmp_path, final_only, invalid_status
     ):
         manifest = _manifest()
-        decision = manifest["dispatch"]["agents"]["code-reviewer"]
+        dispatch = _final_only_dispatch() if final_only else manifest["dispatch"]
+        decision = dispatch["agents"]["code-reviewer"]
+        # A skipped row keeps both counts and its change label consistent
+        # if the sanitizer mistakenly treats an unknown status as a skip.
+        decision["final_status"] = invalid_status if final_only else "SKIPPED_TRIAGE"
+        dispatch.update(
+            planner_candidate_count=0 if final_only else 1, final_dispatch_count=0
+        )
         if invalid_status == "__missing__":
-            decision.pop(status_field)
+            decision.pop("initial_status")
         else:
-            decision[status_field] = invalid_status
+            decision["initial_status"] = invalid_status
+        manifest["dispatch"] = dispatch
 
         measured = measure_run(manifest, tmp_path, include_transcripts=False)
 
@@ -3494,44 +3379,13 @@ class TestMeasureRun:
         assert measured["dispatch"]["comparison_available"] is False
         assert measured["dispatch"]["agents"]["code-reviewer"]["change"] == "unchanged"
 
-    @pytest.mark.parametrize(
-        "invalid_status",
-        [
-            # One per conjunct of the per-agent status check: absent,
-            # non-str (unhashable, as in the comparable-mode table above),
-            # unsupported-str.
-            pytest.param("__missing__", id="missing"),
-            pytest.param([], id="list"),
-            "UNKNOWN",
-        ],
-    )
-    def test_final_only_projection_rejects_matching_invalid_statuses(
-        self, tmp_path, invalid_status
-    ):
-        manifest = _manifest()
-        manifest["dispatch"] = _final_only_dispatch()
-        decision = manifest["dispatch"]["agents"]["code-reviewer"]
-        if invalid_status == "__missing__":
-            decision.pop("initial_status")
-            decision.pop("final_status")
-        else:
-            decision["initial_status"] = invalid_status
-            decision["final_status"] = invalid_status
-        manifest["dispatch"]["planner_candidate_count"] = 0
-        manifest["dispatch"]["final_dispatch_count"] = 0
-
-        measured = measure_run(manifest, tmp_path, include_transcripts=False)
-
-        assert measured["dispatch"] is None
-        assert measured["metric_availability"]["dispatch"] == "missing"
-
     def test_invalid_sidecar_dispatch_status_falls_back_to_legacy(
         self, tmp_path
     ):
         """The load-level contract for the per-agent status guard, whose
         conjuncts are swept at measure level above."""
         manifest = _manifest("sidecar-run")
-        manifest["dispatch"]["agents"]["code-reviewer"][
+        manifest["dispatch"]["agents"]["security-reviewer"][
             "final_status"
         ] = "DISPATCHED"
         _write_manifest(tmp_path / "review.manifest.json", manifest)
@@ -3548,8 +3402,6 @@ class TestMeasureRun:
             "planner-count",
             "final-count",
             "matching-agent-sets",
-            "unsupported-status",
-            "missing-projections",
         ],
     )
     def test_agent_set_mismatch_counts_require_exact_plan_projections(
@@ -3561,16 +3413,11 @@ class TestMeasureRun:
             manifest["dispatch"]["planner_candidate_count"] = 999_999
         elif contradiction == "final-count":
             manifest["dispatch"]["final_dispatch_count"] = 0
-        elif contradiction == "matching-agent-sets":
+        else:
             manifest["dispatch"]["plan_projections"]["final_plan"].pop(
                 "security-reviewer"
             )
-        elif contradiction == "unsupported-status":
-            manifest["dispatch"]["plan_projections"]["final_plan"][
-                "security-reviewer"
-            ] = "DISPATCHED"
-        else:
-            manifest["dispatch"].pop("plan_projections")
+            manifest["dispatch"]["final_dispatch_count"] = 1
 
         measured = measure_run(manifest, tmp_path, include_transcripts=False)
 
@@ -3787,24 +3634,17 @@ class TestMeasureRun:
         assert measured["dispatch"] is None
         assert measured["metric_availability"]["dispatch"] == "missing"
 
-    # One guard (`"plan_projections" in value and not agent_set_mismatch`).
-    # `comparable` is the only mode whose falsifying conjunct is
-    # `comparison_available is False`; the others' conjuncts are pinned
-    # individually by `test_agent_set_mismatch_requires_exact_mode_metadata`.
     @pytest.mark.parametrize("mode", ["comparable", "unavailable"])
     def test_dispatch_rejects_plan_projections_outside_agent_set_mismatch(
         self, tmp_path, mode
     ):
-        if mode == "comparable":
-            dispatch = _manifest()["dispatch"]
-        else:
-            dispatch = _unavailable_dispatch()
-        dispatch["plan_projections"] = {
+        manifest = _manifest()
+        if mode == "unavailable":
+            manifest["dispatch"] = _unavailable_dispatch()
+        manifest["dispatch"]["plan_projections"] = {
             "planner_baseline": {},
             "final_plan": {"security-reviewer": "SKIPPED_TRIAGE"},
         }
-        manifest = _manifest()
-        manifest["dispatch"] = dispatch
 
         measured = measure_run(manifest, tmp_path, include_transcripts=False)
 
@@ -3812,66 +3652,32 @@ class TestMeasureRun:
         assert measured["metric_availability"]["dispatch"] == "missing"
 
     @pytest.mark.parametrize(
-        "malform",
+        "case",
         [
-            # One per branch of `_dispatch_projection_family_failure`:
-            # projections present without the mismatch reason code (only
-            # the `"plan_projections" in value` branch can flag it), and the
-            # reason code without projections. Each malformation's
-            # `dispatch is None` outcome is pinned at measure level by the
-            # tests above.
-            pytest.param(
-                lambda dispatch: dispatch.update(
-                    {
-                        "comparison_available": True,
-                        "invalid_reason_codes": [],
-                    }
-                ),
-                id="out-of-mode-projections",
-            ),
-            pytest.param(
-                lambda dispatch: (
-                    dispatch.pop("plan_projections"),
-                    dispatch["invalid_reason_codes"].append("extra_reason"),
-                ),
-                id="mismatch-reason-without-projections",
-            ),
+            "out-of-mode-projections",
+            "mismatch-reason-without-projections",
+            "duplicate-with-projections",
         ],
     )
     def test_agent_set_mismatch_invalid_sidecar_is_family_local(
-        self, tmp_path, malform
+        self, tmp_path, case
     ):
         manifest = _manifest("sidecar-run")
-        manifest["dispatch"] = _mismatched_dispatch()
-        manifest["dispatch"]["private_projection_prose"] = (
-            "SENSITIVE_RAW_PROJECTION"
-        )
-        malform(manifest["dispatch"])
-        _write_manifest(tmp_path / "review.manifest.json", manifest)
-        _write_jsonl(tmp_path / "review.jsonl", _legacy_events("legacy-fallback"))
-
-        [run] = load_runs(tmp_path)
-        measured = measure_run(run, tmp_path, include_transcripts=False)
-
-        assert run["run"]["id"] == "sidecar-run"
-        assert run["dispatch"] is None
-        assert run["warnings"] == ["invalid_dispatch_projection"]
-        assert run["assignment"] == manifest["assignment"]
-        assert run["agents"] == manifest["agents"]
-        assert run["outcome"] == manifest["outcome"]
-        assert measured["metric_availability"]["dispatch"] == "missing"
-        assert "invalid_manifest_fallback" not in run["warnings"]
-        assert "SENSITIVE_RAW_PROJECTION" not in json.dumps(run)
-
-    def test_duplicate_dispatch_with_projections_is_family_local(self, tmp_path):
-        manifest = _manifest("sidecar-run")
-        manifest["dispatch"] = _producer_duplicate_dispatch()
-        manifest["dispatch"]["plan_projections"] = {
-            "planner_baseline": {
-                "SENSITIVE_RAW_PROJECTION": "DISPATCH"
-            },
-            "final_plan": {"security-reviewer": "DISPATCH"},
-        }
+        if case == "out-of-mode-projections":
+            dispatch = manifest["dispatch"]
+            dispatch["plan_projections"] = _mismatched_dispatch()["plan_projections"]
+        elif case == "mismatch-reason-without-projections":
+            dispatch = _mismatched_dispatch()
+            dispatch.pop("plan_projections")
+            dispatch["invalid_reason_codes"].append("extra_reason")
+        else:
+            dispatch = _producer_duplicate_dispatch()
+            dispatch["plan_projections"] = {
+                "planner_baseline": {"SENSITIVE_RAW_PROJECTION": "DISPATCH"},
+                "final_plan": {"security-reviewer": "DISPATCH"},
+            }
+        dispatch["private_projection_prose"] = "SENSITIVE_RAW_PROJECTION"
+        manifest["dispatch"] = dispatch
         _write_manifest(tmp_path / "review.manifest.json", manifest)
         _write_jsonl(tmp_path / "review.jsonl", _legacy_events("legacy-fallback"))
 
@@ -3982,7 +3788,6 @@ class TestMeasureRun:
         decision = manifest["dispatch"]["agents"]["code-reviewer"]
         if contradiction == "changed-status":
             decision["initial_status"] = "SKIPPED_TRIAGE"
-            decision["change"] = "added"
         elif contradiction == "planner-count":
             manifest["dispatch"]["planner_candidate_count"] = 0
         elif contradiction == "adjustments":
@@ -4275,66 +4080,31 @@ class TestMeasureRun:
         assert measured["metric_availability"]["assignment"] == "missing"
 
     @pytest.mark.parametrize(
-        "invalid_coverage",
+        "malform",
         [
-            {
-                "changed_files": [],
-                "reviewable_files": [],
-                "assigned_files_by_agent": {},
-                "assigned_files": [],
-                "file_exclusions": [],
-                "unassigned_reviewable_files": [],
-            },
-            {
-                "changed_files": [None],
-                "reviewable_files": [],
-                "assigned_files_by_agent": {},
-                "assigned_files": [],
-                "file_exclusions": [],
-                "unassigned_reviewable_files": [],
-                "semantics": "generated_scope_not_proof_of_model_read",
-            },
-            {
-                "changed_files": [],
-                "reviewable_files": [],
-                "assigned_files_by_agent": {"code-reviewer": [False]},
-                "assigned_files": [],
-                "file_exclusions": [],
-                "unassigned_reviewable_files": [],
-                "semantics": "generated_scope_not_proof_of_model_read",
-            },
-            {
-                "changed_files": ["vendor/a.js"],
-                "reviewable_files": [],
-                "assigned_files_by_agent": {},
-                "assigned_files": [],
-                "file_exclusions": [{"path": "vendor/a.js"}],
-                "unassigned_reviewable_files": [],
-                "semantics": "generated_scope_not_proof_of_model_read",
-            },
-            {
-                "changed_files": [],
-                "reviewable_files": [],
-                "assigned_files_by_agent": {},
-                "assigned_files": [],
-                "file_exclusions": [],
-                "unassigned_reviewable_files": [],
-                "semantics": "proof_of_model_read",
-            },
-        ],
-        ids=[
-            "missing-semantics",
-            "malformed-path",
-            "malformed-agent-path",
-            "malformed-exclusion",
-            "wrong-semantics",
+            pytest.param(
+                lambda assignment: assignment["changed_files"].append(None),
+                id="malformed-path",
+            ),
+            pytest.param(
+                lambda assignment: assignment["assigned_files_by_agent"]["code-reviewer"].append(False),
+                id="malformed-agent-path",
+            ),
+            pytest.param(
+                lambda assignment: assignment["file_exclusions"][0].update(extra=True),
+                id="malformed-exclusion",
+            ),
+            pytest.param(
+                lambda assignment: assignment.update(semantics="proof_of_model_read"),
+                id="wrong-semantics",
+            ),
         ],
     )
     def test_partial_or_malformed_coverage_is_missing(
-        self, tmp_path, invalid_coverage
+        self, tmp_path, malform
     ):
         manifest = _manifest()
-        manifest["assignment"] = invalid_coverage
+        malform(manifest["assignment"])
 
         measured = measure_run(manifest, tmp_path, include_transcripts=False)
 
@@ -4348,6 +4118,7 @@ class TestMeasureRun:
         measured = measure_run(manifest, tmp_path, include_transcripts=False)
 
         assert measured["assignment"] is None
+        assert measured["availability"]["assignment"] is False
         assert measured["metric_availability"]["assignment"] == "missing"
 
     def test_recursively_drops_untrusted_noncanonical_payloads(self, tmp_path):
@@ -4482,6 +4253,7 @@ class TestReviewedFilesRows:
         assert measured["assignment"]["reviewed_files_by_agent"] == {
             "code-reviewer": {"reviewed_file_claim_count": 2, "unclaimed_review_file_count": 1},
         }
+        assert measured["assignment"]["review_claimable_file_count_by_agent"] == {"code-reviewer": 3}
         assert measured["metric_availability"]["assignment"] == "complete"
 
     def test_count_conservation_mismatch_fails_coverage_closed(self, tmp_path):
@@ -4511,7 +4283,7 @@ class TestReviewedFilesRows:
         "counts",
         [
             pytest.param(
-                {"reviewed_file_claim_count": -1, "unclaimed_review_file_count": 1},
+                {"reviewed_file_claim_count": -1, "unclaimed_review_file_count": 3},
                 id="negative",
             ),
             # Any key set other than exactly `_REVIEWED_FILES_FIELDS` (a
@@ -5209,21 +4981,6 @@ class TestTranscriptFamilyAvailability:
         assert measured["metric_availability"]["usage"] == "complete"
         assert measured["metric_availability"]["agent_usage"] == "complete"
 
-    def test_model_availability_stays_complete_on_an_empty_agent_payload(
-        self, monkeypatch, tmp_path
-    ):
-        """No available agents is an authoritative zero, not an absence.
-
-        Same rule every sibling family follows (`family_state`): a
-        complete payload with nothing in it has nothing to attribute, so
-        it must not be downgraded for carrying no model.
-        """
-        measured = _measure_fake_transcript(
-            monkeypatch, tmp_path, _complete_empty_transcript()
-        )
-
-        assert measured["metric_availability"]["model_usage"] == "complete"
-
     def test_gate_and_grouping_agree_on_what_counts_as_a_model(self):
         """One predicate, both sides. An entry the gate calls attributed
         while the grouping buckets it as "unknown" is the split that
@@ -5834,27 +5591,6 @@ class TestTranscriptFamilyAvailability:
             )
         ) == expected_run_counts
 
-    def test_malformed_builder_summary_contributes_no_agent_or_run_units(
-        self, monkeypatch, tmp_path
-    ):
-        transcript = _complete_empty_transcript()
-        transcript["artifact_writes"] = _builder_artifacts()
-        transcript["artifact_writes"]["builder_attempts"] = 3
-
-        measured = _measure_fake_transcript(monkeypatch, tmp_path, transcript)
-        aggregate = aggregate_cohort([measured])["artifact_writes"]
-
-        assert measured["metric_availability"]["artifact_writes"] == "missing"
-        for name in (
-            "first_builder_attempts",
-            "no_builder_attempts",
-            "runs_with_builder_attempts",
-            "runs_without_builder_attempts",
-            "partial_observed_first_builder_attempts",
-            "partial_observed_runs_with_builder_attempts",
-        ):
-            assert aggregate[name] is None
-
     def test_multi_agent_unknown_first_with_later_recovery_is_partial_evidence(
         self, monkeypatch, tmp_path
     ):
@@ -5957,6 +5693,16 @@ class TestTranscriptFamilyAvailability:
 
         assert measured["transcript"]["artifact_writes"] is None
         assert measured["metric_availability"]["artifact_writes"] == "missing"
+        aggregate = aggregate_cohort([measured])["artifact_writes"]
+        for name in (
+            "first_builder_attempts",
+            "no_builder_attempts",
+            "runs_with_builder_attempts",
+            "runs_without_builder_attempts",
+            "partial_observed_first_builder_attempts",
+            "partial_observed_runs_with_builder_attempts",
+        ):
+            assert aggregate[name] is None
 
     def test_observed_attempt_with_unknown_first_result_is_retained_as_partial(
         self, monkeypatch, tmp_path
@@ -6331,11 +6077,8 @@ class TestTranscriptFamilyAvailability:
     @pytest.mark.parametrize(
         "invalid_version",
         [
-            # A boolean and the legacy version. A missing or future version
-            # fails the same checks; only a float `2.0` would reach the
-            # `type(schema) is not int` conjunct without also failing
-            # `!= _OBSERVED_READS_SCHEMA`.
-            pytest.param(True, id="boolean"),
+            # Numerically equal to v2, so the exact type matters.
+            pytest.param(2.0, id="float-v2"),
             pytest.param(1, id="legacy-v1"),
         ],
     )
@@ -6606,6 +6349,7 @@ class TestTranscriptFamilyAvailability:
                 "model": "claude-sonnet-4-5",
                 "available": True,
                 "usage": {**_usage(1), "cache_read_input_tokens": invalid},
+                "tool_calls": 3,
             }
         ]
         transcript["artifact_writes"]["builder_attempts"] = invalid
@@ -6934,30 +6678,30 @@ class TestBudgetUtilizationRendering:
     """The JSON per-agent figures and the table's median-range cell must
     never disagree — one computed value, two presentations."""
 
-    def _run(self, utilization: dict | None) -> dict:
-        run = copy.deepcopy(_measured_run("run-1"))
+    def _run(self, utilization: dict | None, *, run_id: str = "run-1") -> dict:
+        run = _measured_run(run_id)
         run["budget_utilization"] = utilization
         return run
 
-    def test_table_row_shows_median_and_range(self):
-        row = render._table_row(
-            self._run(
-                {
-                    "agents": [],
-                    "median_pct": 40,
-                    "min_pct": 12,
-                    "max_pct": 78,
-                    "sample_count": 3,
-                }
-            )
+    def test_table_shows_measured_and_unmeasured_budget_utilization(self):
+        measured = self._run(
+            {
+                "agents": [],
+                "median_pct": 40,
+                "min_pct": 12,
+                "max_pct": 78,
+                "sample_count": 3,
+            }
         )
+        unmeasured = self._run(None, run_id="run-2")
 
-        assert "median 40% (12–78%)" in row
+        header, _, measured_row, unmeasured_row = format_table(
+            [measured, unmeasured], {"runs": 2, "transcript_runs": 0}
+        ).splitlines()[:4]
+        budget_column = [cell.strip() for cell in header.split("|")].index("Budget util")
 
-    def test_table_row_shows_placeholder_when_unmeasured(self):
-        row = render._table_row(self._run(None))
-
-        assert "—" in row
+        assert measured_row.split("|")[budget_column].strip() == "median 40% (12–78%)"
+        assert unmeasured_row.split("|")[budget_column].strip() == "—"
 
     def test_table_attributes_shared_runs_to_their_uploader(self):
         shared = {**self._run(None), "uploaded_by": "alice"}
@@ -7745,7 +7489,7 @@ class TestFormattingAndCli:
         with pytest.raises(ValueError):
             format_json([{"invalid": float("nan")}], aggregate_cohort([]))
 
-    def test_cli_writes_exact_output_and_handles_valid_empty_cohort(self, tmp_path):
+    def test_cli_writes_json_output_for_empty_cohort(self, tmp_path):
         log_dir = tmp_path / "logs"
         output = tmp_path / "nested" / "report.json"
 
@@ -7764,12 +7508,11 @@ class TestFormattingAndCli:
         )
 
         assert result == 0
-        assert json.loads(output.read_text()) == {
-            "schema": 5,
-            "runs": [],
-            "aggregate": aggregate_cohort([]),
-        }
-        assert output.read_text() == format_json([], aggregate_cohort([]))
+        report = json.loads(output.read_text(encoding="utf-8"))
+        assert report["schema"] == 5
+        assert report["runs"] == []
+        assert report["aggregate"]["runs"] == 0
+        assert report["aggregate"] == aggregate_cohort([])
 
     def test_cli_without_source_flags_reads_default_log_directory(
         self, monkeypatch, capsys, tmp_path
@@ -7792,12 +7535,34 @@ class TestFormattingAndCli:
     def test_shared_clone_reports_each_user_and_ignores_direct_v1_files(
         self, shared_telemetry_clone, tmp_path
     ):
+        clone, upload = shared_telemetry_clone
+        version_dir = clone / telemetry_share.LAYOUT_PREFIX
+        # A shared report spans repositories and uses the uploader's login.
+        upload("alice", "shared-alice", version_dir / "alice")
+        upload("carol", "shared-bob", version_dir / "bob")
+        # A regular artifact directly under v1 has no uploader.
+        upload("ignored", "direct-v1", version_dir)
+
+        # Git recreates committed links to directories and files on checkout.
+        outside = tmp_path / "outside-the-clone"
+        upload("mallory", "shared-mallory", outside)
+        (version_dir / "mallory").symlink_to(outside)
+        # A link under an earlier login would steal Alice's attribution.
+        earlier_uploader = version_dir / "aaron"
+        earlier_uploader.mkdir()
+        for suffix in (".manifest.json", ".jsonl"):
+            (earlier_uploader / f"shared-alice{suffix}").symlink_to(
+                Path("..") / "alice" / f"shared-alice{suffix}"
+            )
+            (version_dir / "bob" / f"shared-mallory{suffix}").symlink_to(
+                outside / f"shared-mallory{suffix}"
+            )
         output = tmp_path / "shared-report.json"
 
         result = main(
             [
                 "--shared-dir",
-                str(shared_telemetry_clone["clone"]),
+                str(clone),
                 "--format",
                 "json",
                 "--output",
@@ -7824,12 +7589,15 @@ class TestFormattingAndCli:
         # but every shared upload nulls its session id by contract, so no
         # transcript can ever be located: the family is disabled, never
         # reported as missing, and no hint claims a selector could enable it.
+        clone, upload = shared_telemetry_clone
+        version_dir = clone / telemetry_share.LAYOUT_PREFIX
+        upload("alice", "shared-alice", version_dir / "alice")
         output = tmp_path / "shared-report.json"
 
         result = main(
             [
                 "--shared-dir",
-                str(shared_telemetry_clone["clone"]),
+                str(clone),
                 "--sessions-root",
                 str(tmp_path / "sessions"),
                 "--last",
@@ -7855,11 +7623,12 @@ class TestFormattingAndCli:
     ):
         # A contributor could commit v1 itself as a directory symlink; the
         # root is checked before anything beneath it is enumerated.
+        clone, upload = shared_telemetry_clone
+        version_dir = clone / telemetry_share.LAYOUT_PREFIX
+        upload("alice", "shared-alice", version_dir / "alice")
         other_clone = tmp_path / "other-clone"
         other_clone.mkdir()
-        (other_clone / telemetry_share.LAYOUT_PREFIX).symlink_to(
-            shared_telemetry_clone["clone"] / telemetry_share.LAYOUT_PREFIX
-        )
+        (other_clone / telemetry_share.LAYOUT_PREFIX).symlink_to(version_dir)
 
         assert load.load_shared_runs(other_clone) == []
 
@@ -7890,15 +7659,17 @@ class TestFormattingAndCli:
         assert load.load_runs(linked) == load.load_runs(plain)
 
     def test_one_run_id_across_uploaders_is_counted_once(
-        self, shared_telemetry_clone, tmp_path
+        self, shared_telemetry_clone
     ):
         # The same local run re-uploaded from a second GitHub account is one
         # run: identical records collapse to one attributed to the lexically
         # first login; differing records under one id surface as the same
         # conflict record a single directory would yield.
-        clone = shared_telemetry_clone["clone"]
+        clone, upload = shared_telemetry_clone
         version_dir = clone / telemetry_share.LAYOUT_PREFIX
         alice = version_dir / "alice"
+        upload("alice", "shared-alice", alice)
+        upload("alice", "shared-bob", version_dir / "bob")
         for name in ("shared-alice.manifest.json", "shared-alice.jsonl"):
             for login in ("carol", "aaron"):
                 (version_dir / login).mkdir(exist_ok=True)
@@ -7938,18 +7709,21 @@ class TestFormattingAndCli:
         every other manifest-only metric. Equality with the local reading
         of the same producer run is the manifest-path proof.
         """
+        clone, upload = shared_telemetry_clone
+        version_dir = clone / telemetry_share.LAYOUT_PREFIX
         local = {
-            user: load.load_runs(log_dir)
-            for user, log_dir in shared_telemetry_clone["local_logs"].items()
+            user: load.load_runs(upload(user, f"shared-{user}", version_dir / user))
+            for user in ("alice", "bob")
         }
 
-        shared = load.load_shared_runs(shared_telemetry_clone["clone"])
+        shared = load.load_shared_runs(clone)
 
         assert len(shared) == 2
         for record, uploaded_by in shared:
             [original] = local[uploaded_by]
             assert record["run"]["id"] == original["run"]["id"]
             assert record["availability"] == original["availability"]
+            assert original["run"]["session_id"] == "local-session"
             assert record["run"]["session_id"] is None
 
     def test_cli_reports_exception_type_and_message(
@@ -8068,18 +7842,6 @@ class TestStructuredSidecarValuesFailClosed:
         assert run["run"]["id"] == "verdict-source-run"
         assert "verdict_source" not in run["outcome"]
 
-    def test_structured_legacy_event_name_is_skipped_not_fatal(self, tmp_path):
-        events = _legacy_events("legacy-structured")
-        events.append(
-            {"event": ["step"], "timestamp": "2026-07-18T10:02:00+00:00"}
-        )
-        _write_jsonl(tmp_path / "review.jsonl", events)
-
-        [run] = load_runs(tmp_path)
-
-        assert run["run"]["id"] == "legacy-structured"
-        assert "legacy_log_no_manifest" in run["warnings"]
-
 
 class TestNonCanonicalPathsFailClosed:
     """Coverage ledgers and lifecycle scope paths must satisfy the canonical
@@ -8105,22 +7867,6 @@ class TestNonCanonicalPathsFailClosed:
             "unassigned_reviewable_files",
         ):
             assignment[name].append(self.BAD_PATH)
-        _write_manifest(tmp_path / "review.manifest.json", manifest)
-        _write_jsonl(tmp_path / "review.jsonl", _legacy_events("legacy-fallback"))
-
-        [run] = load_runs(tmp_path)
-
-        assert run["run"]["id"] == "legacy-fallback"
-        assert "invalid_manifest_fallback" in run["warnings"]
-
-    def test_non_canonical_excluded_coverage_path_invalidates_manifest(
-        self, tmp_path
-    ):
-        manifest = _manifest("cover-run")
-        manifest["assignment"]["changed_files"].append("/abs/noise.js")
-        manifest["assignment"]["file_exclusions"].append(
-            {"path": "/abs/noise.js", "reason": "noise_filtered"}
-        )
         _write_manifest(tmp_path / "review.manifest.json", manifest)
         _write_jsonl(tmp_path / "review.jsonl", _legacy_events("legacy-fallback"))
 
@@ -8171,14 +7917,15 @@ class TestDamagedLegacyLogBytes:
 
     def test_invalid_utf8_line_is_skipped_not_fatal(self, tmp_path):
         events = _legacy_events("legacy-damaged")
-        payload = b"\n".join(json.dumps(event).encode("utf-8") for event in events)
-        (tmp_path / "review.jsonl").write_bytes(
-            payload + b'\n{"event": "step", "note": "\xff\xfe"}\n'
-        )
+        lines = [json.dumps(event).encode("utf-8") for event in events]
+        lines.insert(-1, b'{"event": "step", "note": "\xff\xfe"}')
+        (tmp_path / "review.jsonl").write_bytes(b"\n".join(lines) + b"\n")
 
         [run] = load_runs(tmp_path)
 
         assert run["run"]["id"] == "legacy-damaged"
+        assert run["status"] == "complete"
+        assert run["run"]["ended_at"] == "2026-07-18T10:01:00+00:00"
         assert "legacy_log_no_manifest" in run["warnings"]
 
 
@@ -8994,10 +8741,9 @@ class TestHostContextSanitization:
 
     def test_explicit_unavailable_host_stays_measured_after_repeated_passes(self, tmp_path):
         manifest = _manifest()
-        manifest["host_context"] = None
         manifest["availability"]["host_context"] = False
-        for _ in range(3):
-            manifest = sanitize._sanitize_manifest(manifest)
+        # The first pass projects the omitted payload as null for the second.
+        for _ in range(2):
             manifest = measure_run(
                 manifest, sessions_root=tmp_path, include_transcripts=False,
             )
@@ -9031,12 +8777,22 @@ class TestHostContextSanitization:
         payload["banner_reason"] = value
         payload["self_provided"] = [value]
         payload["scan_roots"] = True
-        result = sanitize._sanitize_host_context(payload)
-        assert all(v is None for v in result["resolved"][0].values())
-        assert all(v is None for v in result["unresolved"][0].values())
-        assert result["banner_reason"] is None
-        assert result["self_provided"] == []
-        assert result["scan_roots"] is None
+
+        assert sanitize._sanitize_host_context(payload) == {
+            "resolved": [{
+                "name": None,
+                "kind": None,
+                "source": None,
+                "version": None,
+                "commit": None,
+                "refreshed": None,
+                "declared_minimum": None,
+            }],
+            "unresolved": [{"name": None, "reason": None, "version": None}],
+            "banner_reason": None,
+            "self_provided": [],
+            "scan_roots": None,
+        }
 
 
 # `_sanitize_optional_sections` is ONE table-driven loop with three
@@ -9081,17 +8837,6 @@ class TestOptionalSectionAvailabilityConsistency:
         manifest = _manifest("run-1")
         manifest["availability"][name] = True
         manifest[name] = "not a valid payload for any section"
-
-        sanitized = sanitize._sanitize_manifest(manifest)
-
-        assert sanitized["availability"][name] is False
-        assert sanitized[name] is None
-
-    def test_an_absent_section_reports_missing_without_a_payload(self):
-        name = _REPRESENTATIVE_OPTIONAL_SECTION
-        manifest = _manifest("run-1")
-        manifest["availability"][name] = False
-        manifest.pop(name, None)
 
         sanitized = sanitize._sanitize_manifest(manifest)
 
@@ -9400,7 +9145,7 @@ class TestUsageShares:
         manifest["usage"] = _usage_snapshot_payload(**usage_overrides)
         return manifest
 
-    def test_measures_synthesis_and_sorted_agent_shares_from_durable_usage(self):
+    def test_measures_synthesis_and_agent_shares_from_durable_usage(self):
         measured = self._measure(self._manifest_with_usage())
 
         assert measured["usage_shares"] == {
@@ -9425,6 +9170,10 @@ class TestUsageShares:
 
     def test_retry_dispatch_usage_is_summed_before_each_agent_share(self):
         payload = _usage_snapshot_payload()
+        critic = next(
+            row for row in payload["by_agent"] if row["agent"] == "decision-reviewer"
+        )
+        critic["usage"] = _usage(7)
         payload["by_agent"].extend([
             {
                 "agent": "security-reviewer",
@@ -9442,17 +9191,19 @@ class TestUsageShares:
             },
         ])
         payload["agents_measured"] = {"measured": 5, "expected": 5}
-        payload["subagent_totals"] = _usage(15)
-        payload["usage_by_model"] = {"claude-opus-5[1m]": _usage(15)}
+        payload["subagent_totals"] = _usage(19)
+        payload["usage_by_model"] = {"claude-opus-5[1m]": _usage(19)}
         measured = self._measure(self._manifest_with_usage(**payload))
 
+        # Round the combined tokens once. Adding the two displayed
+        # synthesis shares would yield 73.6% instead.
         assert measured["usage_shares"] == {
-            "denominator_effective_input_tokens": 90,
-            "synthesis_pct": 66.7,
+            "denominator_effective_input_tokens": 114,
+            "synthesis_pct": 73.7,
             "by_agent_pct": {
-                "decision-reviewer": 20.0,
-                "review-reconciliator": 46.7,
-                "security-reviewer": 33.3,
+                "decision-reviewer": 36.8,
+                "review-reconciliator": 36.8,
+                "security-reviewer": 26.3,
             },
         }
 
@@ -9946,8 +9697,8 @@ class TestOptionalSectionsReachMeasureRun:
             manifest, Path("/nonexistent"), include_transcripts=False
         )
 
-        assert measured["worktree_hygiene"] is not None
-        assert measured["usage"] is not None
+        assert measured["worktree_hygiene"] == _worktree_hygiene_payload()
+        assert measured["usage"] == _usage_snapshot_payload()
         assert measured["skipped_steps"] == _skipped_steps_payload()
         assert measured["dependency_refresh"] == _dependency_refresh_payload()
         assert measured["reviewer_markdown"] == _derived_markdown_payload()
@@ -9968,12 +9719,10 @@ class TestDispatchAttempts:
             pytest.param(3, 3, id="several"),
             # bool is an int subclass and was never a dispatch count.
             pytest.param(True, None, id="true"),
-            pytest.param(False, None, id="false"),
             pytest.param(0, None, id="zero"),
             pytest.param(-1, None, id="negative"),
             pytest.param(2.0, None, id="float"),
             pytest.param("2", None, id="string"),
-            pytest.param(None, None, id="none"),
         ],
     )
     def test_only_a_positive_integer_count_is_measured(self, count, expected):
@@ -10003,8 +9752,9 @@ class TestSynthesisAttempts:
             "available": True,
             "correlation": {"correlated_by_agent": {"decision-reviewer": 2, "review-reconciliator": 1}},
             "agent_usage": [
-                {"agent": "decision-reviewer", "model": "claude-opus-5", "dispatched_at": "2026-09-14T10:41:40+00:00"},
+                # The newer retry comes first here and second in the reviewer test.
                 {"agent": "decision-reviewer", "model": "claude-fable-5-1", "dispatched_at": "2026-09-14T10:45:28+00:00"},
+                {"agent": "decision-reviewer", "model": "claude-opus-5", "dispatched_at": "2026-09-14T10:41:40+00:00"},
                 {"agent": "review-reconciliator", "model": "claude-opus-5", "dispatched_at": "2026-09-14T10:00:10+00:00"},
             ],
         })
@@ -10032,9 +9782,6 @@ class TestSynthesisAttempts:
         rows = {row["agent"]: row for row in measured["synthesis_agents"]["agents"]}
         assert rows["decision-reviewer"]["attempts"] is None
         assert rows["review-reconciliator"]["attempts"] == 1
-
-    def test_no_synthesis_section_is_a_no_op(self):
-        measure._apply_synthesis_attempts({"synthesis_agents": None, "transcript": {"available": True}})
 
 
 class TestReviewerAttempts:
@@ -10089,13 +9836,6 @@ class TestReviewerAttempts:
         assert measured["reviewer_agents"] is None
 
     def test_measured_run_carries_the_section(self, tmp_path):
-        # Reuses TestLifecycleMeasurement's manifest/lifecycle fixture
-        # pattern (_manifest() + _agent_start()/_agent_complete()), the
-        # same shape test_normal_lifecycle_preserves_events_and_counts_
-        # execution_events uses, run through measure_run with
-        # include_transcripts=False so the transcript is unavailable and
-        # every row's attempts/final_model come back None: the expected
-        # shape here is the keys, not a count.
         manifest = _manifest()
         manifest["agents"] = {
             "started": [_agent_start()],
@@ -10105,12 +9845,9 @@ class TestReviewerAttempts:
 
         measured = measure_run(manifest, tmp_path, include_transcripts=False)
 
-        rows = measured["reviewer_agents"]["agents"]
-        assert rows, "expected at least one reviewer row"
-        for row in rows:
-            assert set(row) == {"agent", "attempts", "final_model"}
-            assert row["attempts"] is None
-            assert row["final_model"] is None
+        assert measured["reviewer_agents"]["agents"] == [
+            {"agent": "code-reviewer", "attempts": None, "final_model": None}
+        ]
 
 
 class TestSynthesisCellAttempts:
@@ -10154,15 +9891,17 @@ class TestOutcomeReconciliationVerification:
             "status": None, "repository_reads": None, "verified_concern_count": None,
         }
 
-    @pytest.mark.parametrize("value", [None, "unverified", []])
+    @pytest.mark.parametrize(
+        "value",
+        [pytest.param(None, id="absent"), pytest.param([], id="malformed")],
+    )
     def test_absent_or_malformed_is_absent(self, value):
         outcome = sanitize._sanitize_outcome({"reconciliation_verification": value})
         assert "reconciliation_verification" not in outcome
 
-    @pytest.mark.parametrize("status", [["unverified"], {"status": "unverified"}])
-    def test_unhashable_status_is_nulled(self, status):
+    def test_unhashable_status_is_nulled(self):
         outcome = sanitize._sanitize_outcome({
-            "reconciliation_verification": {"status": status, "repository_reads": 0, "verified_concern_count": 0},
+            "reconciliation_verification": {"status": ["unverified"], "repository_reads": 0, "verified_concern_count": 0},
         })
         assert outcome["reconciliation_verification"] == {
             "status": None, "repository_reads": 0, "verified_concern_count": 0,

@@ -1,13 +1,9 @@
 """Evidence facts survive projection; ledger prose and source paths do not."""
 
 import json
-import sys
 from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 
 from helpers.review_fixtures import canonical_findings_ledger, canonical_review_document
 from review import critic_adjustments
@@ -73,6 +69,8 @@ def test_lineage_settlement_and_reasons_without_prose(tmp_path):
         {"agent": "performance-reviewer", "id": "f1", "reason": "false_positive"},
         {"agent": "performance-reviewer", "id": "f2", "reason": "prefiltered"},
     ]
+    # The absent removal key is a measured zero in every ledger version.
+    assert evidence["findings_removed_by_critic"] == []
     assert evidence["checks"] == {"count": 1, "dropped": {"void": 1}}
     assert evidence["verify_items"] == [
         {"id": "V1", "carried_over": False, "settled_by": 1},
@@ -118,14 +116,6 @@ def test_critic_removed_findings_keep_their_sources(tmp_path):
         {"id": "f2", "severity": "medium", "sources": [{"agent": "code-reviewer", "id": "f4", "severity": None}], "critic_action": "remove"},
     ]
     assert "secret" not in json.dumps(evidence)
-
-
-def test_no_critic_removal_is_a_measured_empty_collection(tmp_path):
-    """The key is written only when a removal applied, so its absence
-    means none, in every ledger version."""
-    _write(tmp_path, "review_findings_json", _ledger())
-    evidence = build_evidence_manifest(str(tmp_path))
-    assert evidence["findings_removed_by_critic"] == []
 
 
 def test_pre_lineage_ledger_has_no_sources_or_critic(tmp_path):

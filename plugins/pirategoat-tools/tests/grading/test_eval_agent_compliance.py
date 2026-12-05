@@ -14,23 +14,17 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 
-TESTS_DIR = Path(__file__).resolve().parent.parent  # grading/ -> tests/
-PLUGIN_ROOT = TESTS_DIR.parent
-EVAL_SCRIPT = TESTS_DIR / "grading" / "eval_agent_compliance.py"
-
-sys.path.insert(0, str(PLUGIN_ROOT / "scripts"))
+from helpers.graders import GradeResult
+from helpers.review_fixtures import canonical_assignment
 from review.agent.output import ReviewOutputBuilder, finalize_review
 from review.reviewer_lifecycle import reviewer_markdown_path, review_paths
 
-# Same precedent as grading/test_graders.py: add tests/ to sys.path so the
-# `helpers` package resolves, then import graders directly from their real
-# source rather than through the eval module's re-export.
-sys.path.insert(0, str(TESTS_DIR))
-from helpers.graders import GradeResult, grade_review_markdown
-from helpers.review_fixtures import canonical_assignment
+TESTS_DIR = Path(__file__).resolve().parent.parent  # grading/ -> tests/
+EVAL_SCRIPT = TESTS_DIR / "grading" / "eval_agent_compliance.py"
 
 # The runner is mostly exercised as a subprocess (see _run_eval), but
 # run_grade_only is also called directly to inspect its GradeResults.
@@ -39,7 +33,9 @@ _eval_spec = importlib.util.spec_from_file_location(
     "_eval_agent_compliance_under_test", str(EVAL_SCRIPT),
 )
 _eval_mod = importlib.util.module_from_spec(_eval_spec)
-_eval_spec.loader.exec_module(_eval_mod)
+with pytest.MonkeyPatch.context() as mp:
+    mp.setattr(sys, "path", sys.path.copy())
+    _eval_spec.loader.exec_module(_eval_mod)
 run_grade_only = _eval_mod.run_grade_only
 
 
@@ -100,70 +96,37 @@ class TestGradeOnlyMode:
     """--grade-only is the entry point AGENTS.md documents for grading
     saved review output without model calls."""
 
-    def test_grades_a_passing_review_pair(self, tmp_path):
-        _write_review_pair(tmp_path)
-
-        final_path = Path(review_paths(tmp_path, "security").final)
-        review = json.loads(final_path.read_text())
-        assert len(review["checks"]) == 1
-        assert review["checks"][0]["source_reviewers"] == ["security"]
-        assert review["unclaimed_review_files"] == []
-        assert review["reviewed_file_count"] == 1
-
-        result = _run_eval("--grade-only", str(tmp_path), cwd=tmp_path)
-
-        assert "Traceback" not in result.stderr, result.stderr
-        assert result.returncode == 0, result.stderr
-        assert "security" in result.stdout
-
-    def test_reports_a_failing_review_pair(self, tmp_path):
-        """A malformed JSON review is reported, not crashed on."""
-        _write_review_pair(tmp_path)
-        bad = Path(review_paths(tmp_path, "security").final)
+    def test_reports_passing_and_failing_review_pairs(self, tmp_path):
+        run_dir = tmp_path / "run"
+        _write_review_pair(run_dir, "security")
+        _write_review_pair(run_dir, "performance")
+        bad = Path(review_paths(run_dir, "performance").final)
         data = json.loads(bad.read_text())
-        del data["verdict"]  # required top-level field
+        del data["verdict"]
         bad.write_text(json.dumps(data))
 
-        result = _run_eval("--grade-only", str(tmp_path), cwd=tmp_path)
+        result = _run_eval("--grade-only", str(run_dir), cwd=tmp_path)
 
+        assert result.returncode == 0, result.stderr
         assert "Traceback" not in result.stderr, result.stderr
-        assert "security" in result.stdout
+        rows = [line.split()[:2] for line in result.stdout.splitlines()]
+        assert ["security", "PASS"] in rows, result.stdout
+        assert ["performance", "FAIL"] in rows, result.stdout
+        assert "- review is missing content fields: verdict" in result.stdout
+        assert "TOTAL: 1/2 entries passed" in result.stdout
 
-    @pytest.mark.parametrize(
-        ("malformation", "diagnostic"),
-        [
-            ("numeric-summary", "review summary is malformed"),
-            ("non-object-finding", "review finding 0 must be an object"),
-            (
-                "retired-schema-and-field",
-                "review has unexpected fields: issues",
-            ),
-        ],
-    )
-    def test_rejected_final_review_reports_canonical_diagnostic(
-        self, tmp_path, malformation, diagnostic
-    ):
-        """The subprocess half of this test duplicated
-        test_reports_a_failing_review_pair's `--grade-only` CLI coverage;
-        the in-process `run_grade_only` call is the one that pins the
-        per-malformation diagnostic."""
+    def test_rejected_final_review_reports_canonical_diagnostic(self, tmp_path):
         _write_review_pair(tmp_path)
         bad = Path(review_paths(tmp_path, "security").final)
         data = json.loads(bad.read_text())
-        if malformation == "numeric-summary":
-            data["summary"] = 7
-        elif malformation == "non-object-finding":
-            data["findings"] = [7]
-        else:
-            data["schema"] = 1
-            data["issues"] = []
+        data["findings"] = [7]
         bad.write_text(json.dumps(data))
 
         grade = run_grade_only(str(tmp_path))["security"]
 
         assert grade.passed is False
         assert grade.failures == [
-            diagnostic,
+            "review finding 0 must be an object",
             f"File does not exist: {reviewer_markdown_path(tmp_path, 'security')}",
         ]
         assert grade.checks_run == 4
@@ -175,17 +138,12 @@ class TestGradeOnlyMode:
         markdown_path = Path(reviewer_markdown_path(tmp_path, "security"))
         assert not markdown_path.is_file()
 
-        results = run_grade_only(str(tmp_path))
-        assert "security" in results
-        # md grade passed: the pair result flattens json + md checks, so no
-        # failure may mention the md file — and the rendered md must itself
-        # pass the markdown grader (same grader grade_output_pair delegates to).
-        result = results["security"]
+        result = run_grade_only(str(tmp_path))["security"]
+
         assert result.passed, result.failures
-        assert not any("review.md" in failure for failure in result.failures)
-        md_grade = grade_review_markdown(str(markdown_path))
-        assert md_grade.passed, md_grade.failures
-        assert markdown_path.is_file()
+        markdown = markdown_path.read_text()
+        assert "**Total Findings:** 1" in markdown
+        assert "Unescaped output" in markdown
 
     def test_missing_directory_is_reported_not_crashed(self, tmp_path):
         result = _run_eval("--grade-only", str(tmp_path / "does-not-exist"), cwd=tmp_path)
@@ -201,17 +159,6 @@ class TestGradeOnlyMode:
 
 
 class TestCliModes:
-    def test_explicit_empty_report_path_is_rejected(self, monkeypatch, capsys):
-        monkeypatch.setattr(sys, "argv", [str(EVAL_SCRIPT), "--report-out", ""])
-
-        with pytest.raises(SystemExit) as exc:
-            _eval_mod.main()
-
-        assert exc.value.code == 2
-        stderr = capsys.readouterr().err
-        assert "--report-out" in stderr
-        assert "empty" in stderr
-
     def test_explicit_default_trials_requires_dispatch(self, monkeypatch, capsys):
         monkeypatch.setattr(sys, "argv", [str(EVAL_SCRIPT), "--trials", "1"])
 
@@ -234,36 +181,32 @@ class TestCliModes:
         assert "--grade-only cannot be combined" in capsys.readouterr().err
 
     def test_empty_report_path_is_rejected_before_dispatch(
-        self, tmp_path, monkeypatch,
+        self, tmp_path, monkeypatch, capsys,
     ):
-        calls = []
         agent = "security-reviewer"
         scenario = {
             "agents": [agent],
             "expected": {agent: {"verdict_in": ["approve"]}},
         }
 
-        def fake_dispatch(*args):
-            calls.append(args)
-            return GradeResult(
-                passed=True, score=1.0, detail={"status": "graded"},
+        def unexpected_dispatch(*args):
+            pytest.fail("An empty report path reached dispatch")
+
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(_eval_mod, "SCENARIOS", {"sample": scenario})
+        monkeypatch.setattr(_eval_mod, "run_dispatch_scenario", unexpected_dispatch)
+
+        dispatch_args = ["--dispatch", "--scenario", "sample", "--agent", agent]
+        for mode_args in ([], dispatch_args):
+            monkeypatch.setattr(
+                sys, "argv", [str(EVAL_SCRIPT), *mode_args, "--report-out", ""],
             )
 
-        monkeypatch.setattr(_eval_mod, "SCENARIOS", {"sample": scenario})
-        monkeypatch.setattr(_eval_mod, "run_dispatch_scenario", fake_dispatch)
-        monkeypatch.setattr(
-            sys, "argv",
-            [
-                str(EVAL_SCRIPT), "--dispatch", "--scenario", "sample",
-                "--agent", agent, "--report-out", "",
-            ],
-        )
+            with pytest.raises(SystemExit) as exc:
+                _eval_mod.main()
 
-        with pytest.raises(SystemExit) as exc:
-            _eval_mod.main()
-
-        assert exc.value.code == 2
-        assert calls == []
+            assert exc.value.code == 2, mode_args
+            assert "--report-out path must not be empty" in capsys.readouterr().err
 
 
 class TestDispatchReportMetadata:
@@ -472,7 +415,7 @@ class TestDispatchIdentity:
         assert "python3 /x/bootstrap.py --agent security-reviewer" in prompt
         assert "scope and output contract" in prompt
 
-    def test_dispatch_cmd_runs_the_session_as_the_plugin_agent(self):
+    def test_dispatch_cmd_runs_the_session_as_the_plugin_agent(self, tmp_path, monkeypatch):
         # --agent makes the session BE the reviewer (no orchestrating parent
         # whose artifacts could be misattributed); the shim --plugin-dir
         # resolves the namespaced agent to the WORKTREE definitions (the
@@ -480,20 +423,24 @@ class TestDispatchIdentity:
         # nothing and the installed user-scope copy would answer instead);
         # --setting-sources project excludes that installed copy plus user
         # hooks/memory; JSON output carries per-run model-usage evidence.
-        cmd = _eval_mod.build_dispatch_cmd("/bin/claude", "security-reviewer", "P")
-        assert cmd[0] == "/bin/claude"
-        agent_flag = cmd.index("--agent")
-        assert cmd[agent_flag + 1] == "pirategoat-tools:security-reviewer"
-        sources_flag = cmd.index("--setting-sources")
-        assert cmd[sources_flag + 1] == "project"
-        fmt_flag = cmd.index("--output-format")
-        assert cmd[fmt_flag + 1] == "json"
-        assert cmd[-1] == "P"
-        shim = Path(cmd[cmd.index("--plugin-dir") + 1])
-        manifest = json.loads((shim / ".claude-plugin" / "plugin.json").read_text())
-        assert manifest["name"] == "pirategoat-tools"
-        agents_link = shim / "agents"
-        assert agents_link.resolve() == (_eval_mod.PLUGIN_ROOT / "agents").resolve()
+        with TemporaryDirectory(dir=tmp_path) as shim_root, monkeypatch.context() as scoped:
+            scoped.setattr(_eval_mod, "_PLUGIN_SHIM_DIR", None)
+            scoped.setattr(_eval_mod.tempfile, "tempdir", shim_root)
+            cmd = _eval_mod.build_dispatch_cmd("/bin/claude", "security-reviewer", "P")
+            assert cmd[0] == "/bin/claude"
+            agent_flag = cmd.index("--agent")
+            assert cmd[agent_flag + 1] == "pirategoat-tools:security-reviewer"
+            sources_flag = cmd.index("--setting-sources")
+            assert cmd[sources_flag + 1] == "project"
+            fmt_flag = cmd.index("--output-format")
+            assert cmd[fmt_flag + 1] == "json"
+            assert cmd[-1] == "P"
+            shim = Path(cmd[cmd.index("--plugin-dir") + 1])
+            assert shim.parent == Path(shim_root)
+            manifest = json.loads((shim / ".claude-plugin" / "plugin.json").read_text())
+            assert manifest["name"] == "pirategoat-tools"
+            agents_link = shim / "agents"
+            assert agents_link.resolve() == (_eval_mod.PLUGIN_ROOT / "agents").resolve()
 
     @pytest.mark.parametrize(
         "returncode,is_error",

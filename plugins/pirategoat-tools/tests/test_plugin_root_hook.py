@@ -18,15 +18,15 @@ import pytest
 from helpers.session_ids import UNSAFE_SESSION_IDS
 
 HOOK = Path(__file__).resolve().parent.parent / "hooks" / "init-plugin-root.sh"
-STRIPPED = ("CLAUDE_PLUGIN_ROOT", "CLAUDE_CODE_SESSION_ID", "PIRATEGOAT_TOOLS_HOME", "HOME")
+STRIPPED = ("CLAUDE_PLUGIN_ROOT", "CLAUDE_CODE_SESSION_ID", "PIRATEGOAT_TOOLS_HOME", "HOME", "BASH_ENV")
 
 
-def _run_hook(env_overrides, stdin_json):
+def _run_hook(env_overrides, stdin_json, *, cwd=None):
     env = {k: v for k, v in os.environ.items() if k not in STRIPPED}
     env.update(env_overrides)
     return subprocess.run(
         ["bash", str(HOOK)], input=json.dumps(stdin_json),
-        capture_output=True, text=True, env=env, timeout=10,
+        capture_output=True, text=True, env=env, cwd=cwd, timeout=10,
     )
 
 
@@ -84,10 +84,11 @@ def test_ignores_a_relative_override_like_state_root_does(tmp_path, plugin_root)
         {"CLAUDE_PLUGIN_ROOT": str(plugin_root), "CLAUDE_CODE_SESSION_ID": "s1",
          "HOME": str(home), "PIRATEGOAT_TOOLS_HOME": "relative/path"},
         {},
+        cwd=tmp_path,
     )
     assert result.returncode == 0, result.stderr
-    assert (home / ".pirategoat-tools" / "sessions" / "s1" / "plugin-root").exists()
-    assert not (Path.cwd() / "relative").exists()
+    assert _pointer(home / ".pirategoat-tools", "s1").read_bytes() == f"{plugin_root}\n".encode()
+    assert not (tmp_path / "relative").exists()
 
 
 def test_writes_nothing_without_a_plugin_root(state_root):
@@ -106,7 +107,7 @@ def test_writes_nothing_without_a_session_id(state_root, plugin_root):
     assert not state_root.exists()
 
 
-@pytest.mark.parametrize("bad", UNSAFE_SESSION_IDS)
+@pytest.mark.parametrize("bad", [session_id for session_id in UNSAFE_SESSION_IDS if session_id])
 def test_refuses_a_session_id_that_is_not_a_safe_segment(state_root, plugin_root, bad):
     # A UTF-8 locale in the subprocess environment (regardless of the host
     # machine's own locale) pins that the hook's own `export LC_ALL=C`
@@ -154,20 +155,19 @@ def test_replaces_the_pointer_by_rename_not_truncation(state_root, plugin_root, 
     assert list(pointer.parent.glob("plugin-root.*")) == []
 
 
-def test_stderr_stays_silent_when_the_write_fails(state_root, plugin_root):
-    session_dir = state_root / "sessions" / "s1"
-    session_dir.mkdir(parents=True)
-    session_dir.chmod(0o500)  # read+execute only: the write into it fails
-    try:
-        result = _run_hook(
-            {"CLAUDE_PLUGIN_ROOT": str(plugin_root), "CLAUDE_CODE_SESSION_ID": "s1",
-             "PIRATEGOAT_TOOLS_HOME": str(state_root)},
-            {},
-        )
-        assert result.returncode == 0
-        assert result.stderr == ""
-    finally:
-        session_dir.chmod(0o700)
+def test_stderr_stays_silent_when_the_write_fails(tmp_path, state_root, plugin_root):
+    # Limit file writes in the hook process. Ignore SIGXFSZ so Bash sees a
+    # write error and can clean up the temporary file before exiting.
+    prelude = tmp_path / "limit-file-size.sh"
+    prelude.write_text("trap '' XFSZ\nulimit -f 0\n")
+    result = _run_hook(
+        {"CLAUDE_PLUGIN_ROOT": str(plugin_root), "CLAUDE_CODE_SESSION_ID": "s1",
+         "PIRATEGOAT_TOOLS_HOME": str(state_root), "BASH_ENV": str(prelude)},
+        {},
+    )
+    assert result.returncode == 0
+    assert result.stderr == ""
+    assert list(_pointer(state_root, "s1").parent.iterdir()) == []
 
 
 def test_sweeps_session_dirs_whose_pointer_is_older_than_a_day(state_root, plugin_root):

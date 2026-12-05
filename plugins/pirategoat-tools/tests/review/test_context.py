@@ -9,12 +9,10 @@ from pathlib import Path
 
 import pytest
 
+from helpers.context_fixtures import COMPLETE_CONTEXT
+
 TESTS_DIR = Path(__file__).resolve().parent.parent  # review/ -> tests/
 PLUGIN_ROOT = TESTS_DIR.parent
-
-# Import shared fixtures — tests run from various CWDs, so use path-based import
-sys.path.insert(0, str(TESTS_DIR))
-from helpers.context_fixtures import COMPLETE_CONTEXT
 
 SCRIPT_PATH = PLUGIN_ROOT / "scripts" / "review" / "context.py"
 
@@ -30,6 +28,12 @@ def _load_module():
 def mod():
     return _load_module()
 
+
+@pytest.fixture
+def isolated_discovery_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg-cache"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
 
 
 def fake_run_cmd(responses):
@@ -50,6 +54,10 @@ def fake_run_cmd(responses):
 
 class TestGapFilling:
     """The script fills missing fields without re-computing existing ones."""
+
+    @pytest.fixture(autouse=True)
+    def isolated_checkout(self, tmp_path, monkeypatch, isolated_discovery_home):
+        monkeypatch.chdir(tmp_path)
 
     def test_complete_file_passes_through(self, mod, tmp_path):
         """All fields present → no changes needed."""
@@ -306,17 +314,6 @@ class TestCLI:
 
 # ---------- Host-context integration ----------
 
-def _insert_scripts_onto_path():
-    """Ensure scripts/ is on sys.path so review.context imports cleanly in unit tests.
-
-    The root conftest already does this for pytest collection, but subprocess
-    tests rely on an explicit PYTHONPATH env; unit tests here re-assert it defensively.
-    """
-    scripts_dir = Path(__file__).parent.parent.parent / "scripts"
-    if str(scripts_dir) not in sys.path:
-        sys.path.insert(0, str(scripts_dir))
-
-
 def test_host_context_filled_when_missing(tmp_path, monkeypatch):
     """review/context.py should populate host_context when absent."""
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
@@ -332,7 +329,6 @@ def test_host_context_filled_when_missing(tmp_path, monkeypatch):
         "git": {"merge_base": "abc", "head_ref": "HEAD", "git_range": "abc..HEAD"},
     }))
 
-    _insert_scripts_onto_path()
     from review.context import load_and_fill
 
     ctx = load_and_fill(
@@ -373,7 +369,6 @@ def test_host_context_recomputed_when_present(tmp_path, monkeypatch):
     }
     (outdir / "review-context.json").write_text(json.dumps(existing))
 
-    _insert_scripts_onto_path()
     from review.context import load_and_fill
 
     ctx = load_and_fill(
@@ -415,7 +410,6 @@ def test_host_context_uses_git_root_when_repo_path_omitted_from_subdir(tmp_path,
         "git": {"merge_base": "abc", "head_ref": "HEAD", "git_range": "abc..HEAD"},
     }))
 
-    _insert_scripts_onto_path()
     from review.context import load_and_fill
 
     monkeypatch.chdir(subdir)
@@ -435,6 +429,11 @@ def test_context_cli_passes_repo_path_to_host_discovery(tmp_path):
 
     repo = tmp_path / "some-repo"
     repo.mkdir()
+    upstream = tmp_path / "woocommerce"
+    upstream.mkdir()
+    (repo / ".wp-env.json").write_text(json.dumps({
+        "mappings": {"wp-content/plugins/woocommerce": "../woocommerce"},
+    }))
     outdir = tmp_path / "out"
     outdir.mkdir()
     (outdir / "review-context.json").write_text(json.dumps({
@@ -448,11 +447,14 @@ def test_context_cli_passes_repo_path_to_host_discovery(tmp_path):
         [sys.executable, "-m", "review.context",
          "--branch", "--output-dir", str(outdir),
          "--repo-path", str(repo)],
-        capture_output=True, text=True, env=env, timeout=30,
+        cwd=outdir, capture_output=True, text=True, env=env, timeout=30,
     )
     assert result.returncode == 0, result.stderr
     ctx = json.loads((outdir / "review-context.json").read_text())
-    assert "host_context" in ctx
+    [resolved] = ctx["host_context"]["resolved"]
+    assert resolved["name"] == "woocommerce"
+    assert resolved["path"] == str(upstream.resolve())
+    assert resolved["source"] == "wp-env"
     assert ctx["host_context"]["banner"] is None
 
 
@@ -470,7 +472,6 @@ def test_fill_host_context_does_not_mutate_sys_path(tmp_path, monkeypatch):
         "git": {"merge_base": "abc", "head_ref": "HEAD", "git_range": "abc..HEAD"},
     }))
 
-    _insert_scripts_onto_path()
     from review.context import load_and_fill
 
     before = list(sys.path)
@@ -511,7 +512,6 @@ def test_fill_review_config_populates_context(tmp_path, monkeypatch):
         },
     }))
 
-    _insert_scripts_onto_path()
     from review.context import load_and_fill
 
     ctx = load_and_fill(
@@ -528,21 +528,19 @@ def test_fill_review_config_populates_context(tmp_path, monkeypatch):
 class TestRefreshHostContextMode:
     """--refresh-host-context re-resolves host_context in place."""
 
-    def _init_repo(self, path):
-        subprocess.run(["git", "init"], cwd=path, capture_output=True, check=True)
-        subprocess.run(["git", "config", "user.email", "t@e.com"],
-                       cwd=path, capture_output=True, check=True)
-        subprocess.run(["git", "config", "user.name", "T"],
-                       cwd=path, capture_output=True, check=True)
-
     def _run(self, *args, cwd):
         cmd = [sys.executable, str(SCRIPT_PATH)] + list(args)
         return subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
 
-    def test_refresh_updates_host_context_and_preserves_fields(self, tmp_path):
+    def test_refresh_updates_host_context_and_preserves_fields(self, tmp_path, isolated_discovery_home):
         repo = tmp_path / "repo"
         repo.mkdir()
-        self._init_repo(repo)
+        subprocess.run(["git", "init"], cwd=repo, capture_output=True, check=True)
+        upstream = tmp_path / "woocommerce"
+        upstream.mkdir()
+        (repo / ".wp-env.json").write_text(json.dumps({
+            "mappings": {"wp-content/plugins/woocommerce": "../woocommerce"},
+        }))
         out_dir = tmp_path / "out"
         out_dir.mkdir()
         ctx = {
@@ -557,18 +555,23 @@ class TestRefreshHostContextMode:
         r = self._run("--refresh-host-context",
                       "--output-dir", str(out_dir),
                       "--repo-path", str(repo),
-                      cwd=repo)
+                      cwd=out_dir)
 
-        assert r.returncode == 0
+        assert r.returncode == 0, r.stderr
         updated = json.loads((out_dir / "review-context.json").read_text())
-        assert updated["host_context"] != {"stale": True}
+        host_context = updated["host_context"]
+        assert isinstance(host_context, dict)
+        discovered = [
+            (entry["name"], entry["path"], entry["source"])
+            for entry in host_context["resolved"]
+        ]
+        assert discovered == [("woocommerce", str(upstream.resolve()), "wp-env")]
         expected = {**ctx, "host_context": json.loads(r.stdout)}
         assert updated == expected
 
     def test_refresh_with_corrupt_context_fails_without_overwriting(self, tmp_path):
         repo = tmp_path / "repo"
         repo.mkdir()
-        self._init_repo(repo)
         out_dir = tmp_path / "out"
         out_dir.mkdir()
         ctx_path = out_dir / "review-context.json"
@@ -588,8 +591,7 @@ class TestRefreshHostContextMode:
     def test_refresh_with_non_object_context_fails_without_overwriting(
         self, tmp_path
     ):
-        # No `_init_repo`: this refusal fires before host discovery, on a
-        # plain directory, same as `test_host_context_filled_when_missing`.
+        # This refusal fires before host discovery.
         repo = tmp_path / "repo"
         repo.mkdir()
         out_dir = tmp_path / "out"

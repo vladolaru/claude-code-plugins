@@ -16,7 +16,6 @@ TESTS_DIR = Path(__file__).resolve().parent.parent  # review/ -> tests/
 PLUGIN_ROOT = TESTS_DIR.parent
 _SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
 
-sys.path.insert(0, str(_SCRIPTS_DIR))
 from review import (
     agents_status,
     critic_adjustments,
@@ -29,7 +28,6 @@ from review.critic_adjustments import QUICK_MODE_SKIP_VERDICTS, write_findings
 from review.telemetry import ReviewTelemetry
 from review.verdict_rules import LEDGER_VERDICTS, summary_for, verdict_for_counts
 
-sys.path.insert(0, str(TESTS_DIR))
 from helpers.pipeline_process import (
     add_commit as _add_commit,
     add_origin,
@@ -885,7 +883,7 @@ class TestTelemetrySharingIntegration:
         call_log = tmp_path / "gh-calls.jsonl"
         bin_dir = install_gh_shim(tmp_path / "bin", call_log, **shim_options)
         env = hermetic_env(
-            XDG_CONFIG_HOME=str(config_home),
+            config_home,
             PIRATEGOAT_TELEMETRY_LOG_DIR=str(tmp_path / "telemetry"),
             PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         )
@@ -3092,6 +3090,8 @@ class TestFullSequenceIntegration:
         # Step 1: seed
         r = run_pipeline("--step", "1", "--mode", "full", "--output-dir", od, cwd=repo)
         assert r.returncode == 0
+        config = json.loads((Path(od) / "run-config.json").read_text())
+        assert config["refresh_dependencies"] is False
 
         # Pre-write context as if review/context.py succeeded
         ctx = {

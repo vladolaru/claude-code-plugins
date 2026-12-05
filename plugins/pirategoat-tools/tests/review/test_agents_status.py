@@ -12,7 +12,6 @@ import pytest
 TESTS_DIR = Path(__file__).resolve().parent.parent  # review/ -> tests/
 PLUGIN_ROOT = TESTS_DIR.parent
 SCRIPT_PATH = PLUGIN_ROOT / "scripts" / "review" / "agents_status.py"
-sys.path.insert(0, str(TESTS_DIR))
 
 from review import dispatch_status
 from review import run_paths
@@ -116,28 +115,6 @@ class _FakeClock:
 
 
 class TestCheckStatus:
-    def test_draft_evidence_does_not_replace_execution_status(
-        self, mod, tmp_path
-    ):
-        _write_plan(tmp_path, [
-            {"name": "security-reviewer", "status": "DISPATCH"},
-        ])
-        _write_assignment(
-            tmp_path, "security", "security-reviewer", []
-        )
-        _start_agent(tmp_path, "security-reviewer", minutes_ago=60)
-        ReviewOutputBuilder.open(
-            tmp_path, "42", "security"
-        ).save_draft()
-
-        status = mod.attach_draft_evidence(
-            str(tmp_path), mod.check_status(str(tmp_path), timeout_seconds=0)
-        )
-        agent = status["agents"][0]
-
-        assert agent["status"] == "TIMED_OUT"
-        assert agent["draft_available"] is True
-
     def test_all_finished(self, mod, tmp_path):
         _write_plan(tmp_path, [
             {"name": "code-reviewer", "status": "DISPATCH"},
@@ -861,10 +838,9 @@ class TestSynthesisMarkersAreInvisible:
        and neither synthesis agent is ever in one.
 
     Namespacing makes the first test near-trivial, which is the point —
-    the invariant should be cheap to hold. The second test deliberately
-    plants the OLD, reviewer-suffixed names to prove guard 2 still stands
-    alone, so a future revert of the suffix cannot silently take both
-    guards down at once.
+    the invariant should be cheap to hold. The second test checks plan
+    membership with real synthesis markers and then with additional
+    markers under reviewer paths.
     """
 
     SYNTHESIS_MARKERS = (
@@ -877,9 +853,7 @@ class TestSynthesisMarkersAreInvisible:
         for name in self.SYNTHESIS_MARKERS:
             synthesis_lifecycle.mark_dispatched(str(tmp_path), name)
 
-    def _plant_with_reviewer_suffix(self, tmp_path):
-        """Synthesis names under the REVIEWER suffix — the pre-namespacing
-        collision, simulated so guard 2 is pinned on its own."""
+    def _plant_reviewer_markers_for_synthesis(self, tmp_path):
         for name in self.SYNTHESIS_MARKERS:
             _start_agent(tmp_path, name)
 
@@ -896,33 +870,17 @@ class TestSynthesisMarkersAreInvisible:
     def test_dispatch_plan_iteration_holds_without_namespacing(
         self, mod, tmp_path
     ):
-        """Guard 2, alone: even under the colliding old names, these
-        agents cannot appear, because they are not in the plan."""
+        """Only planned reviewers count, regardless of the marker paths."""
         _write_plan(tmp_path, [{"name": "code-reviewer", "status": "DISPATCH"}])
         _start_agent(tmp_path, "code-reviewer")
         _finish_agent(tmp_path, "code-reviewer")
 
         before = mod.check_status(str(tmp_path))
-        self._plant_with_reviewer_suffix(tmp_path)
+        assert before["dispatched_names"] == ["code-reviewer"]
+        assert before["finished"] == 1
 
+        self._plant(tmp_path)
         assert mod.check_status(str(tmp_path)) == before
 
-    def test_counts_unchanged_with_synthesis_markers_present(
-        self, mod, tmp_path
-    ):
-        _write_plan(tmp_path, [
-            {"name": "code-reviewer", "status": "DISPATCH"},
-            {"name": "security-reviewer", "status": "DISPATCH"},
-        ])
-        _start_agent(tmp_path, "code-reviewer")
-        _finish_agent(tmp_path, "code-reviewer")
-        _start_agent(tmp_path, "security-reviewer")
-
-        before = mod.check_status(str(tmp_path))
-        self._plant(tmp_path)
-        after = mod.check_status(str(tmp_path))
-
-        assert after == before
-        assert [agent["name"] for agent in after["agents"]] == [
-            "code-reviewer", "security-reviewer",
-        ]
+        self._plant_reviewer_markers_for_synthesis(tmp_path)
+        assert mod.check_status(str(tmp_path)) == before

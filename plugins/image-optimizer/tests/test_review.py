@@ -1,6 +1,8 @@
 import json
 import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -187,14 +189,24 @@ def test_the_same_source_in_two_working_folders_is_refused(tmp_path):
 
 def test_manifest_lists_paths_and_filters_accepted(tmp_path):
     folder, record = fake_record(tmp_path)
-    rows = RV.rows_of([folder.parent])
-    [row] = RV.manifest_rows(rows)
+    script = Path(__file__).resolve().parents[1] / "scripts" / "imgopt.py"
+
+    def manifest(*flags):
+        result = subprocess.run([sys.executable, str(script), "manifest", str(folder.parent), "--json", *flags],
+                                capture_output=True, text=True, check=True)
+        return json.loads(result.stdout)
+
+    [row] = manifest()
     assert row["variant"] == str(folder / "v12000.png") and row["exists"] and row["verdict"] is None
-    assert RV.manifest_rows(rows, accepted=True) == []
-    RV.record_verdicts([folder.parent], RV.BLOCK_HEADER + "\n" + json.dumps(
-        {"fingerprint": RV.fingerprint(rows),
-         "files": {record["source"]["path"]: {"verdict": "keep", "variant": "v12000"}}}))
-    assert [r["label"] for r in RV.manifest_rows(RV.rows_of([folder.parent]), accepted=True)] == ["v12000"]
+    assert manifest("--accepted") == []
+    path = record["source"]["path"]
+    verdicts = block(RV.fingerprint(RV.rows_of([folder.parent])), {path: {"verdict": "keep", "variant": "v15000"}})
+    RV.record_verdicts([folder.parent], verdicts)
+
+    [accepted] = manifest("--accepted")
+    assert accepted["source"] == path and accepted["target"] == record["target"]
+    assert accepted["variant"] == str(folder / "v15000.png") and accepted["label"] == "v15000"
+    assert accepted["exists"] and accepted["verdict"] == "keep"
 
 
 def test_manifest_command_prints_the_rows_as_json_and_as_text(tmp_path, capsys):

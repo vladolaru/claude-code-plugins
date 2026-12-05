@@ -11,17 +11,10 @@ nothing at all.
 import json
 import os
 import subprocess
-import sys
 import types
 from pathlib import Path
 
 import pytest
-
-TESTS_DIR = Path(__file__).resolve().parent.parent
-PLUGIN_ROOT = TESTS_DIR.parent
-SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
-sys.path.insert(0, str(SCRIPTS_DIR))
-sys.path.insert(0, str(TESTS_DIR))
 
 from helpers.review_fixtures import canonical_findings_ledger
 
@@ -234,13 +227,15 @@ class TestHygieneCheck:
     def test_probe_with_git_quoted_path_swept(self, git_repo):
         """A probe whose porcelain line git C-quotes is still swept.
 
-        Under core.quotePath (default true) any non-ASCII byte makes git
+        With core.quotePath enabled, any non-ASCII byte makes Git
         print the path as a C-quoted string — '"zz-\\303\\244-..."' — so
         the printed text is not the filename. The sweep must decode it
         or the probe silently survives: the quoted string is not a path
         that exists on disk.
         """
         repo, out = git_repo
+        subprocess.run(["git", "config", "--local", "core.quotePath", "true"],
+                       cwd=repo, check=True)
         _capture_worktree_baseline(str(out))
         probe = repo / f"zz-ä-{PROBE_MARKER}.txt"
         probe.write_text("probe")
@@ -250,10 +245,7 @@ class TestHygieneCheck:
         assert any(line.startswith('?? "') for line in lines)
         result = _check_worktree_hygiene(str(out))
         assert not probe.exists()
-        assert len(result["probe_residue_removed"]) == 1
-        recorded = result["probe_residue_removed"][0]
-        assert PROBE_MARKER in recorded
-        assert not recorded.startswith('"')
+        assert result["probe_residue_removed"] == [probe.name]
         assert result["status"] == "clean"
 
     def test_malformed_quoted_line_fails_closed(self, git_repo, monkeypatch):

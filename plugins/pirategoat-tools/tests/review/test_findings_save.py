@@ -23,8 +23,6 @@ TESTS_DIR = Path(__file__).resolve().parent.parent  # review/ -> tests/
 PLUGIN_ROOT = TESTS_DIR.parent
 SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
 SCRIPT = SCRIPTS_DIR / "review" / "findings_save.py"
-sys.path.insert(0, str(TESTS_DIR))
-sys.path.insert(0, str(SCRIPTS_DIR))
 
 from helpers.review_fixtures import (
     apply_schema,

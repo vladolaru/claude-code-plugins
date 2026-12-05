@@ -1,14 +1,9 @@
 """Shared fixtures for host-context tests."""
 
-import json
-from pathlib import Path
+import os
+from types import SimpleNamespace
 
 import pytest
-
-
-@pytest.fixture
-def fixtures_root():
-    return Path(__file__).parent / "fixtures"
 
 
 @pytest.fixture
@@ -26,8 +21,23 @@ def make_repo(tmp_path):
 
 
 @pytest.fixture
-def make_json_file():
-    def _make(path: Path, data: dict):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(data, indent=2))
-    return _make
+def isolated_host_env(tmp_path, monkeypatch):
+    """Keep the CLI's in-process and child lookups inside the test directory."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    child_env = dict(os.environ)
+    child_env.pop("PYTHONPATH", None)
+    return child_env
+
+
+@pytest.fixture
+def cache_clock(monkeypatch):
+    from hosts.cache import manager
+
+    now = 1_800_000_000
+    monkeypatch.setattr(manager, "time", SimpleNamespace(time=lambda: now))
+    return now

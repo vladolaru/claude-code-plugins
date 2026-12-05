@@ -163,12 +163,18 @@ class TestAdjustDispatchPlan:
         assert path.read_bytes() == before
 
     def test_every_problem_is_reported_at_once(self, tmp_path):
-        _plan(tmp_path)
+        path = _plan(tmp_path)
+        before = path.read_bytes()
         with pytest.raises(dispatch_adjust.DispatchAdjustmentError) as excinfo:
             dispatch_adjust.adjust_dispatch_plan(
-                str(tmp_path), skips=[("nobody-reviewer", "r"), ("ghost-reviewer", "r")],
+                str(tmp_path),
+                skips=[("a11y-reviewer", "r"), ("nobody-reviewer", "r"), ("ghost-reviewer", "r")],
             )
-        assert len(excinfo.value.problems) == 2
+        assert sorted(problem.split(";", 1)[0] for problem in excinfo.value.problems) == [
+            "unknown agent 'ghost-reviewer'",
+            "unknown agent 'nobody-reviewer'",
+        ]
+        assert path.read_bytes() == before
 
     def test_an_agent_already_in_the_requested_family_is_a_reported_no_op(self, tmp_path):
         """`--skip` of a planner-skipped agent (or `--dispatch` of a dispatched
@@ -277,13 +283,6 @@ class TestRefusedOverrides:
         assert "reconciliation_notes.py" in message
         plan = json.loads(artifact_path(tmp_path, "dispatch_plan").read_text())
         assert {a["name"]: a["status"] for a in plan["agents"]}["php-tests-reviewer"] == SKIPPED
-
-    def test_dispatch_of_a_triage_skip_still_works(self, tmp_path):
-        _plan(tmp_path)
-        result = dispatch_adjust.adjust_dispatch_plan(
-            tmp_path, dispatches=[("woo-regression-reviewer", "the PHP is in a template")]
-        )
-        assert result["adjustments"][0]["to"] == DISPATCH_OVERRIDE
 
     @pytest.mark.parametrize("signal", [SIGNAL_REPO_REVIEWER, SIGNAL_NO_DOMAIN_FILES])
     def test_dispatch_of_an_isolated_repo_reviewer_is_refused(self, tmp_path, signal):

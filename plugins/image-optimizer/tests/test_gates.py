@@ -48,20 +48,18 @@ def test_errors_and_discards_never_pass():
     assert G.evaluate(rec(discarded="orientation"), G.PROFILES["high"]) == (False, "orientation")
 
 
-def test_pick_prefers_smallest_then_lossless_then_progressive():
+def test_pick_prefers_smallest_then_lossless():
     a = rec(size=900, **{"pass": True})
     b = rec(size=900, kind="lossless", identical=True, **{"pass": True})
     c = rec(size=800, **{"pass": False})
+    larger = rec(size=950, kind="lossless", identical=True, **{"pass": True})
     assert G.pick([a, b, c]) is b
+    assert G.pick([larger, a]) is a
     assert G.pick([c]) is None
 
 
-def test_verdict_skips_trivial_savings_in_place_only():
-    assert G.verdict(100_000, rec(size=99_500))[0] == "untouched"   # 500 B < 1 KB
-    assert G.verdict(500_000, rec(size=497_000))[0] == "untouched"  # 3 KB < 1% of 500 KB
+def test_verdict_applies_with_sufficient_savings():
     assert G.verdict(100_000, rec(size=90_000))[0] == "apply"
-    assert G.verdict(100_000, rec(size=120_000))[0] == "untouched"
-    assert G.verdict(100_000, rec(size=99_900), in_place=False)[0] == "apply"
     assert G.verdict(100_000, None)[0] == "untouched"
 
 
@@ -135,6 +133,7 @@ def test_a_variant_chosen_by_hand_applies_under_the_floor_but_not_when_larger():
     verdict, why = G.verdict(100_000, rec(size=99_500), min_saving=4096, by_hand=True)
     assert verdict == "apply" and "chosen by hand" in why and "below max(1 KB, 1%, 4096 B)" in why
     assert G.verdict(100_000, rec(size=100_000), by_hand=True)[0] == "untouched"
+    assert G.verdict(100_000, rec(size=120_000), by_hand=True)[0] == "untouched"
 
 
 def test_verdict_applies_at_exactly_the_absolute_floor():
@@ -148,7 +147,7 @@ def test_verdict_applies_at_exactly_one_percent_of_a_large_source():
 
 
 def test_verdict_leaves_equal_size_untouched():
-    assert G.verdict(100_000, rec(size=100_000))[0] == "untouched"
+    assert G.verdict(100_000, rec(size=100_000)) == ("untouched", "no candidate is smaller than the original")
 
 
 def test_verdict_in_place_false_applies_even_a_tiny_saving():

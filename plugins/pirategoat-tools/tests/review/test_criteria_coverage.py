@@ -33,7 +33,7 @@ from pathlib import Path
 
 import pytest
 
-from review.dispatch_status import LOW_SIGNAL_DISPATCH_SIGNALS
+from review.dispatch_status import DISPATCH, LOW_SIGNAL_DISPATCH_SIGNALS, SIGNAL_CHECK
 
 # ---------------------------------------------------------------------------
 # Path setup
@@ -922,7 +922,7 @@ _SIGNATURE_CHANGES = {
     "go": [
         ("internal/store/orders.go",
          "-func (s *Store) Name(ctx context.Context) error {\n+func (s *Store) Name(ctx context.Context, k string) error {"),
-        ("internal/store/contract.go",
+        ("internal/store/store.go",
          " type OrderStore interface {\n"
          "-\tGetName(ctx context.Context, key string) (string, error)\n"
          "+\tGetName(ctx context.Context, key string, loc Locale) (string, error)\n"
@@ -1044,11 +1044,10 @@ def _forms(entry):
 
 
 class TestLanguageMatrix:
-    """Language-generic criteria must dispatch in EVERY language their
+    """Language-generic detectors must support every language their
     domain scopes — a detector that only recognizes PHP/JS syntax fails
-    here for Go/Rust/Java/Kotlin/C# instead of failing in review. One test
-    per table; every family and form is still asserted, and the failure
-    names each one that did not dispatch."""
+    here for Go/Rust/Java/Kotlin/C#. Each form must dispatch with structural
+    evidence because the planner also dispatches when no detector matches."""
 
     @pytest.mark.parametrize(
         "agent_name,criterion,tbl",
@@ -1066,7 +1065,7 @@ class TestLanguageMatrix:
         for lang, entry in sorted(tbl.items()):
             for filepath, diff in _forms(entry):
                 p = probe(criterion, [filepath], diff=diff)
-                status, reason, _signal = decide_agent_dispatch(
+                status, reason, signal = decide_agent_dispatch(
                     agent_name,
                     config,
                     build_domain_counts(p["files"]),
@@ -1077,8 +1076,8 @@ class TestLanguageMatrix:
                     diff_text=p["diff"],
                     repository_text="",
                 )
-                if status != "DISPATCH":
-                    failures.append(f"{lang} ({filepath}): {status} ({reason})")
+                if (status, signal) != (DISPATCH, SIGNAL_CHECK):
+                    failures.append(f"{lang} ({filepath}): {status}/{signal} ({reason})")
         assert not failures, (
             f"{agent_name} criterion {criterion!r} has no backing signal for: "
             + "; ".join(failures)

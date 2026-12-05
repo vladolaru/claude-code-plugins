@@ -1,12 +1,13 @@
 """
 Tests for analysis/session_metrics.py — identify_agent_type() and related functions.
 
-Deterministic, no model calls.  Uses importlib because the module name has hyphens.
+Deterministic, no model calls.
 """
 
 import importlib.util
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -23,7 +24,9 @@ _spec = importlib.util.spec_from_file_location(
     "extract_session_metrics", str(SCRIPT_PATH)
 )
 _mod = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_mod)
+with pytest.MonkeyPatch.context() as mp:
+    mp.setattr(sys, "path", sys.path.copy())
+    _spec.loader.exec_module(_mod)
 
 identify_agent_type = _mod.identify_agent_type
 AGENT_INFERENCE_PATTERNS = _mod.AGENT_INFERENCE_PATTERNS
@@ -252,8 +255,6 @@ class TestEdgeCases:
 def test_meta_file_identity_is_exact_against_the_registry(tmp_path):
     """`code-clarity-reviewer` must never collapse onto `code-reviewer`, and a
     reviewer the old hand-spelled list lacked is still recognised."""
-    import json
-    from session_metrics import identify_agent_type
     for name in ("code-clarity-reviewer", "concurrency-reviewer", "ecosystem-integration-reviewer", "review-reconciliator"):
         path = tmp_path / f"agent-{name}.jsonl"
         path.write_text(json.dumps({"type": "user", "message": {"content": "review the code"}}) + "\n")

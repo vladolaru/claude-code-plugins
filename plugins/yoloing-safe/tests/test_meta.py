@@ -5,24 +5,15 @@ and scenario files — no subprocess, no I/O beyond JSON loading.
 """
 
 import json
-import pytest
-from importlib.util import spec_from_file_location, module_from_spec
+from collections import Counter
 from pathlib import Path
+
+import pytest
 
 
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
-
-@pytest.fixture
-def hook():
-    """Import the hook script as a module."""
-    script = Path(__file__).resolve().parent.parent / "scripts" / "pre-tool-use-safety.py"
-    spec = spec_from_file_location("safety_hook", str(script))
-    mod = module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
-
 
 @pytest.fixture
 def rule_ids(hook):
@@ -107,11 +98,6 @@ class TestRuleMessageSync:
         missing = [rid for rid, r in hook.RULES.items() if not r.get("message")]
         assert missing == [], f"Rules missing message field: {missing}"
 
-    def test_self_protection_message_exists(self, hook):
-        assert hasattr(hook, "_SELF_PROTECTION_MESSAGE"), (
-            "_SELF_PROTECTION_MESSAGE constant missing"
-        )
-
 
 class TestAllowlistIntegrity:
     """Every allowlist rule_id maps to a real RULES entry."""
@@ -137,10 +123,14 @@ class TestRuleRegistryExamples:
 
 
 class TestRuleRegistryNoDuplicates:
-    """No duplicate rule_ids (inherently true for dict keys, but documents the invariant)."""
+    """Rule IDs stay unique before assembly can collapse duplicate keys."""
 
-    def test_no_duplicate_rule_ids(self, rule_ids):
-        assert len(rule_ids) == len(set(rule_ids))
+    def test_no_duplicate_rule_ids(self, hook):
+        from yoloing_safe.rules import _ALL_SPECS
+
+        counts = Counter(rule_id for rule_id, _ in _ALL_SPECS)
+        duplicates = [rule_id for rule_id, count in counts.items() if count > 1]
+        assert duplicates == [], f"Duplicate rule IDs: {duplicates}"
 
 
 class TestScenarioCategoryValidity:

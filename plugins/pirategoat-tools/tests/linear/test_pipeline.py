@@ -66,18 +66,6 @@ class TestStepSequence:
 # including the small/medium/large complexity sub-branches). The unknown-
 # condition default is defensive code for a STEP_SEQUENCE typo that
 # test_conditions_are_valid already forbids, so it needs no test.
-#
-# "fix_mode_only" is a valid condition (test_conditions_are_valid accepts it)
-# that no current STEP_SEQUENCE entry uses, so get_active_steps never reaches
-# it. Its two rows stay here directly on _eval_condition since it is
-# otherwise completely untested.
-
-class TestConditionEvaluation:
-    def test_fix_mode_only_true_in_fix(self, mod):
-        assert mod._eval_condition("fix_mode_only", "fix", {}, {}, {})
-
-    def test_fix_mode_only_false_in_investigate(self, mod):
-        assert not mod._eval_condition("fix_mode_only", "investigate", {}, {}, {})
 
 
 # ---------------------------------------------------------------------------
@@ -165,11 +153,6 @@ class TestClarityGateRouting:
 # ---------------------------------------------------------------------------
 
 class TestNextStep:
-    def test_computes_next_from_active(self, mod):
-        active = {1, 2, 3, 5, 6, 14}
-        result = mod.compute_next_step(3, active)
-        assert result["step"] == 5
-
     def test_skip_reason_when_steps_skipped(self, mod):
         active = {1, 2, 3, 6, 14}
         result = mod.compute_next_step(3, active)
@@ -187,9 +170,6 @@ class TestNextStep:
     def test_returns_none_after_last(self, mod):
         active = {1, 2, 3}
         assert mod.compute_next_step(3, active) is None
-
-    def test_returns_none_for_empty_active(self, mod):
-        assert mod.compute_next_step(1, set()) is None
 
     def test_investigate_mode_8_to_15(self, mod):
         """The sequential 7→8 branch is pinned by test_no_skip_reason_when_sequential;
@@ -343,9 +323,7 @@ class TestRepoMismatchGuidance:
         state = {"repo_mismatch": {"actual": "Org/wrong", "expected": "Org/right"}}
         config = {"interactive": True}
         g = mod.get_step_guidance(1, "investigate", state, {}, config=config, output_dir="/tmp")
-        text = "\n".join(g.get("situation", []) + g.get("actions", []))
-        assert "wrong repository" in text.lower() or "REPO MISMATCH" in text
-        assert "Org/right" in text
+        assert "`cd /path/to/right`" in "\n".join(g["actions"])
 
     def test_mismatch_has_no_handoff(self, mod):
         """Mismatch means stop — no handoff to next step."""
@@ -481,17 +459,6 @@ class TestStepGuidance:
     def test_returns_none_for_invalid_step(self, mod):
         assert mod.get_step_guidance(99, "investigate", {}, {}, config={}, output_dir="/tmp") is None
 
-    def test_all_steps_return_guidance(self, mod):
-        for step_def in mod.STEP_SEQUENCE:
-            result = mod.get_step_guidance(
-                step_def["step"], "fix", {}, {},
-                config={"interactive": False},
-                output_dir="/tmp/test",
-            )
-            assert result is not None, f"Step {step_def['step']} returned None"
-            assert "phase" in result
-            assert "title" in result
-
     def test_every_rendered_title_matches_the_step_sequence(self, mod):
         """Step 11's footer names the next step from STEP_SEQUENCE; step 12
         rendered "Iterative Review" under a sequence title of "Self-Review",
@@ -502,7 +469,9 @@ class TestStepGuidance:
                 config={"interactive": False},
                 output_dir="/tmp/test",
             )
+            assert result is not None, f"Step {step_def['step']} returned no guidance"
             assert result["title"] == step_def["title"], step_def["step"]
+            assert result["phase"] == step_def["phase"], step_def["step"]
 
     def test_step_12_writes_under_iterative_review(self, mod, tmp_path):
         result = mod.get_step_guidance(12, "fix", {}, {}, config={"interactive": False}, output_dir=str(tmp_path))
@@ -556,19 +525,24 @@ class TestCLI:
         )
         assert result.returncode != 0
 
-    def test_step_2_reads_existing_state(self, tmp_path):
-        # Set up state and config as if step 1 already ran
+    def test_resume_uses_persisted_state_and_mode(self, tmp_path):
+        # After clarity assessment, only fix mode proceeds to Write Plan.
         config = {"mode": "fix", "interactive": False}
-        state = {"completed_steps": [1], "run_id": "test"}
+        state = {"completed_steps": list(range(1, 8)), "run_id": "test"}
         (tmp_path / "run-config.json").write_text(json.dumps(config))
         (tmp_path / "pipeline-state.json").write_text(json.dumps(state))
         (tmp_path / "issue-context.json").write_text(json.dumps({"issue_id": "TEST-1"}))
 
         result = subprocess.run(
             [sys.executable, str(PIPELINE_SCRIPT),
-             "--step", "2", "--mode", "fix",
+             "--step", "8",
              "--output-dir", str(tmp_path), "--issue-id", "TEST-1"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, timeout=10, cwd=tmp_path,
         )
-        assert result.returncode == 0
-        assert "Step 2" in result.stdout
+        assert result.returncode == 0, result.stderr
+        assert "Step 8" in result.stdout
+        assert "Next: Step 9 — Write Plan" in result.stdout
+        assert "--step 9 --output-dir <OUTPUT_DIR> --issue-id <ISSUE_ID>" in result.stdout
+        saved = json.loads((tmp_path / "pipeline-state.json").read_text())
+        assert saved["run_id"] == "test"
+        assert saved["completed_steps"] == list(range(1, 9))

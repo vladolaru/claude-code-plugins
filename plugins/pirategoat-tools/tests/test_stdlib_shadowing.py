@@ -22,16 +22,16 @@ import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-SCANNED_ROOTS = (REPO_ROOT / "plugins", REPO_ROOT / "scripts")
 SKIPPED_DIRS = frozenset({"__pycache__", "node_modules", ".venv", ".git"})
 
 
-def _shadowing_modules():
+def _shadowing_modules(repo_root):
     """Every module or package whose import name is a standard library one."""
     found = []
-    for root in SCANNED_ROOTS:
-        for path in sorted(root.rglob("*")):
-            if SKIPPED_DIRS.intersection(path.relative_to(REPO_ROOT).parts):
+    for root in ("plugins", "scripts"):
+        for path in sorted((repo_root / root).rglob("*")):
+            relative = path.relative_to(repo_root)
+            if SKIPPED_DIRS.intersection(relative.parts):
                 continue
             if path.is_file() and path.suffix == ".py":
                 name = path.stem
@@ -40,12 +40,12 @@ def _shadowing_modules():
             else:
                 continue
             if name in sys.stdlib_module_names:
-                found.append(str(path.relative_to(REPO_ROOT)))
+                found.append(str(relative))
     return found
 
 
 def test_no_module_shadows_the_standard_library():
-    shadowing = _shadowing_modules()
+    shadowing = _shadowing_modules(REPO_ROOT)
     assert not shadowing, (
         "These modules share a standard library module's name, so a script "
         "run by path from their directory makes the standard library import "
@@ -53,13 +53,21 @@ def test_no_module_shadows_the_standard_library():
     )
 
 
-def test_the_scan_sees_this_repositorys_python_files():
-    """A guard that scanned nothing would pass forever."""
-    scanned = [
-        path
-        for root in SCANNED_ROOTS
-        for path in root.rglob("*.py")
-        if not SKIPPED_DIRS.intersection(path.relative_to(REPO_ROOT).parts)
+def test_the_scan_reports_shadowing_outside_local_dependencies(tmp_path):
+    for relative in (
+        "plugins/example/scripts/types.py",
+        "plugins/example/scripts/unique_project_module.py",
+        "scripts/email/__init__.py",
+        "plugins/example/__pycache__/enum.py",
+        "plugins/example/node_modules/enum.py",
+        "plugins/example/.venv/enum.py",
+        "plugins/example/.git/enum.py",
+    ):
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+    assert sorted(_shadowing_modules(tmp_path)) == [
+        "plugins/example/scripts/types.py",
+        "scripts/email",
     ]
-    assert Path(__file__).resolve() in scanned
-    assert REPO_ROOT / "scripts" / "generate_codex_compat.py" in scanned

@@ -6,23 +6,17 @@ import json
 import os
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
-
-TESTS_DIR = Path(__file__).resolve().parent.parent
-PLUGIN_ROOT = TESTS_DIR.parent
-SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
-
-sys.path.insert(0, str(SCRIPTS_DIR))
-
 from review import critic_adjustments, telemetry_share
 from review.evidence_manifest import build_evidence_manifest
 from review.findings_ledger import DROP_REASONS_FINDING, NOTE_OUTCOMES
+from review.telemetry import ReviewTelemetry
 from review.verdict_rules import VALID_SEVERITIES
 
-sys.path.insert(0, str(TESTS_DIR))
 from helpers.gh_shim import (
     gh_call_argv,
     gh_requests,
@@ -35,28 +29,20 @@ from helpers.review_fixtures import canonical_findings_ledger
 from helpers.telemetry_run import RECORDED_UNDISCLOSED, write_complete_run, write_evidence_artifacts
 
 
-def test_evidence_fixture_exercises_every_critic_verdict(tmp_path):
-    # REVISE is the one verdict `write_evidence_artifacts` gives adjustments
-    # for; the other VALID_CRITIC_VERDICTS values exercise no extra code
-    # path here (they're read back verbatim by `evidence["critic"]["verdict"]`).
-    verdict = "REVISE"
-    write_evidence_artifacts(tmp_path, canonical_findings_ledger(VALID_SEVERITIES), verdict=verdict)
+def test_revise_evidence_carries_ledger_verdict_and_evidence_vocabulary(tmp_path):
+    write_evidence_artifacts(
+        tmp_path, canonical_findings_ledger(VALID_SEVERITIES),
+        verdict="REVISE", verdict_before="approve",
+    )
     evidence = build_evidence_manifest(str(tmp_path))
-    assert evidence["critic"]["verdict"] == verdict
+    assert evidence["critic"]["verdict"] == "REVISE"
+    assert evidence["critic"]["verdict_before_adjustments"] == "approve"
     assert {row["severity"] for row in evidence["findings"]} == set(VALID_SEVERITIES)
     assert {row["reason"] for row in evidence["dropped_findings"]} == set(DROP_REASONS_FINDING)
     assert evidence["orchestrator_notes"] == {outcome: 1 for outcome in NOTE_OUTCOMES}
     assert set(evidence["critic"]["adjustments"]) == set(critic_adjustments.ACTIONS)
     assert {outcome for counts in evidence["critic"]["adjustments"].values()
             for outcome in critic_adjustments.OUTCOMES if counts[outcome]} == set(critic_adjustments.OUTCOMES)
-
-
-def test_evidence_fixture_exercises_every_prior_ledger_verdict(tmp_path):
-    # One representative prior verdict; the fixture's non-hollowness for the
-    # ratchet is proven by RECORDED_UNDISCLOSED in TestRedaction.
-    verdict = "approve"
-    write_evidence_artifacts(tmp_path, canonical_findings_ledger(VALID_SEVERITIES), verdict_before=verdict)
-    assert build_evidence_manifest(str(tmp_path))["critic"]["verdict_before_adjustments"] == verdict
 
 
 @pytest.fixture(autouse=True)
@@ -179,19 +165,14 @@ class TestConsentStore:
 
     def test_concurrent_records_preserve_every_choice(self, tmp_path, monkeypatch):
         monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-threads"))
-        import threading
-
         repos = [f"github.com/acme/widget-{index}" for index in range(16)]
-        threads = [
-            threading.Thread(
-                target=telemetry_share.record_repo, args=(repo, "include")
-            )
-            for repo in repos
-        ]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
+        with ThreadPoolExecutor(max_workers=len(repos)) as workers:
+            records = [
+                workers.submit(telemetry_share.record_repo, repo, "include")
+                for repo in repos
+            ]
+            for record in records:
+                record.result(timeout=5)
 
         settings = json.loads(
             user_config_file(tmp_path / "xdg-threads").read_text(encoding="utf-8")
@@ -225,6 +206,23 @@ def telemetry_run(tmp_path):
     return write_complete_run(
         repo, output_dir, tmp_path / "logs", run_id="20260901T102400Z-telemetry"
     )
+
+
+@pytest.fixture
+def started_run(tmp_path):
+    repo = init_bare_repo(tmp_path / "widget", "https://github.com/acme/widget.git")
+    output_dir = tmp_path / "review-output"
+    output_dir.mkdir()
+    run = ReviewTelemetry(str(output_dir), log_dir=str(tmp_path / "logs"))
+    run.start(mode="pr", repo_path=str(repo), identifier="42", run_id="run-id")
+    return run
+
+
+@pytest.fixture
+def completed_run(started_run):
+    """A complete persisted run for tests that assert transport outcomes."""
+    started_run.finalize(step=11, phase="OUTPUT", title="Present Results")
+    return started_run
 
 
 def _install_gh_shim(tmp_path, monkeypatch, **shim_options):
@@ -817,23 +815,6 @@ class TestRedaction:
         for absolute_prefix in ("/Users/", "/home/", "/private/", str(tmp_path)):
             assert absolute_prefix not in serialized
 
-    def test_local_files_stay_byte_identical(self, telemetry_run):
-        manifest_path = telemetry_run["manifest_path"]
-        log_path = telemetry_run["log_path"]
-        manifest_bytes = manifest_path.read_bytes()
-        log_bytes = log_path.read_bytes()
-        manifest = json.loads(manifest_bytes)
-        jsonl_lines = log_bytes.decode("utf-8").splitlines(keepends=True)
-        manifest_before = copy.deepcopy(manifest)
-        lines_before = list(jsonl_lines)
-
-        telemetry_share.redact_payloads(manifest, jsonl_lines)
-
-        assert manifest == manifest_before
-        assert jsonl_lines == lines_before
-        assert manifest_path.read_bytes() == manifest_bytes
-        assert log_path.read_bytes() == log_bytes
-
     @pytest.mark.parametrize(
         "leaked",
         (
@@ -932,19 +913,20 @@ class TestUploadRun:
         ),
     )
     def test_unsafe_run_id_is_rejected_before_any_github_call(
-        self, telemetry_run, monkeypatch, run_id
+        self, completed_run, monkeypatch, run_id
     ):
+        manifest_path = Path(completed_run.manifest_path)
         manifest = json.loads(
-            telemetry_run["manifest_path"].read_text(encoding="utf-8")
+            manifest_path.read_text(encoding="utf-8")
         )
         manifest["run"]["id"] = run_id
-        telemetry_run["manifest_path"].write_text(
+        manifest_path.write_text(
             json.dumps(manifest), encoding="utf-8"
         )
         monkeypatch.setattr(telemetry_share, "_run_gh", _unreachable_gh)
 
         outcome = telemetry_share._upload_run(
-            str(telemetry_run["output_dir"]), FIXTURE_REPO
+            completed_run.output_dir, FIXTURE_REPO
         )
 
         assert outcome == "skipped: run id invalid"
@@ -985,6 +967,10 @@ class TestUploadRun:
         # for any artifact above ~96 KiB — real manifests reach hundreds of
         # KiB — and subprocess would raise E2BIG before gh even started.
         call_log = _install_gh_shim(tmp_path, monkeypatch)
+        manifest_path = telemetry_run["manifest_path"]
+        log_path = telemetry_run["log_path"]
+        manifest_bytes = manifest_path.read_bytes()
+        log_bytes = log_path.read_bytes()
         manifest, jsonl_lines = _payloads(telemetry_run)
         redacted_manifest, redacted_jsonl = telemetry_share.redact_payloads(
             manifest, jsonl_lines
@@ -1013,6 +999,8 @@ class TestUploadRun:
             request = json.loads(body)
             assert set(request) == {"message", "content"}  # no sha: new file
             assert base64.b64decode(request["content"]) == payload
+        assert manifest_path.read_bytes() == manifest_bytes
+        assert log_path.read_bytes() == log_bytes
 
     @pytest.mark.parametrize("login", ("null", "a-b-c"))
     def test_json_looking_logins_are_raw_text(
@@ -1032,13 +1020,13 @@ class TestUploadRun:
 
     @pytest.mark.parametrize("login", ("", "{\"login\": \"x\"}"))
     def test_malformed_login_output_fails_closed(
-        self, telemetry_run, monkeypatch, login
+        self, completed_run, monkeypatch, login
     ):
         fake, calls = _fake_run_gh(login=login)
         monkeypatch.setattr(telemetry_share, "_run_gh", fake)
 
         assert telemetry_share._upload_run(
-            str(telemetry_run["output_dir"]), FIXTURE_REPO
+            completed_run.output_dir, FIXTURE_REPO
         ) == "skipped: upload failed (invalid login response)"
         assert _fake_put_paths(calls) == []
 
@@ -1081,7 +1069,7 @@ class TestUploadRun:
         assert all(call[:len(_API)] == _API for call in calls)
 
     def test_permission_failure_cli_prints_safe_collaborator_hint(
-        self, telemetry_run, tmp_path, monkeypatch, capsys
+        self, completed_run, tmp_path, monkeypatch, capsys
     ):
         private_stderr = "permission denied for secret-account@example.test token=private"
         fake, _calls = _fake_run_gh(fail_code=7, fail_stderr=private_stderr)
@@ -1089,7 +1077,7 @@ class TestUploadRun:
         _seed_consent(tmp_path)
 
         code, out, err = _run_cli(
-            capsys, "upload-run", "--output-dir", str(telemetry_run["output_dir"]),
+            capsys, "upload-run", "--output-dir", completed_run.output_dir,
         )
 
         assert code == 0
@@ -1101,7 +1089,7 @@ class TestUploadRun:
         assert private_stderr not in err
 
     def test_missing_gh_yields_one_skipped_line_and_exit_zero(
-        self, telemetry_run, tmp_path, monkeypatch, capsys
+        self, completed_run, tmp_path, monkeypatch, capsys
     ):
         # Preserves the real `_run_gh`'s own except-OSError mapping, unlike
         # the fake-`_run_gh` tests above: patching `subprocess.run` (what
@@ -1114,7 +1102,7 @@ class TestUploadRun:
         _seed_consent(tmp_path)
 
         code, out, err = _run_cli(
-            capsys, "upload-run", "--output-dir", str(telemetry_run["output_dir"]),
+            capsys, "upload-run", "--output-dir", completed_run.output_dir,
         )
 
         assert code == 0
@@ -1122,7 +1110,7 @@ class TestUploadRun:
         assert err == "skipped: upload failed (gh unavailable)\n"
 
     def test_timeout_yields_safe_skipped_outcome(
-        self, telemetry_run, monkeypatch
+        self, completed_run, monkeypatch
     ):
         private_stderr = "secret-account@example.test token=private"
 
@@ -1135,19 +1123,15 @@ class TestUploadRun:
 
         monkeypatch.setattr(telemetry_share.subprocess, "run", time_out)
 
-        outcome = telemetry_share._upload_run(str(telemetry_run["output_dir"]), FIXTURE_REPO)
+        outcome = telemetry_share._upload_run(completed_run.output_dir, FIXTURE_REPO)
 
         assert outcome == "skipped: upload failed (gh timed out)"
         assert private_stderr not in outcome
 
-    def test_running_manifest_is_skipped(self, telemetry_run, monkeypatch):
-        manifest_path = telemetry_run["manifest_path"]
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        manifest["status"] = "running"
-        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    def test_running_manifest_is_skipped(self, started_run, monkeypatch):
         monkeypatch.setattr(telemetry_share, "_run_gh", _unreachable_gh)
 
-        assert telemetry_share._upload_run(str(telemetry_run["output_dir"]), FIXTURE_REPO) == (
+        assert telemetry_share._upload_run(started_run.output_dir, FIXTURE_REPO) == (
             "skipped: run incomplete"
         )
 
@@ -1164,31 +1148,37 @@ class TestMaybeUpload:
         ),
     )
     def test_each_consent_state_gates_correctly(
-        self, monkeypatch, sharing, consent, expected
+        self, started_run, tmp_path, monkeypatch, sharing, consent, expected
     ):
-        monkeypatch.setattr(
-            telemetry_share, "load_user_settings",
-            lambda: {"telemetry": {"sharing": sharing, "repos": {FIXTURE_REPO: consent}}},
-        )
-        monkeypatch.setattr(
-            telemetry_share, "recorded_repo", lambda _output_dir: FIXTURE_REPO,
-        )
-        monkeypatch.setattr(
-            telemetry_share, "_upload_run", lambda _output_dir, _repo: "shared run-id"
-        )
+        started_run.finalize(step=11, phase="OUTPUT", title="Present Results")
+        write_user_config(tmp_path / "xdg", {
+            "telemetry": {"sharing": sharing, "repos": {FIXTURE_REPO: consent}},
+        })
 
-        assert telemetry_share.maybe_upload("/run") == expected
+        if expected == "shared run-id":
+            fake, calls = _fake_run_gh()
+            monkeypatch.setattr(telemetry_share, "_run_gh", fake)
+        else:
+            monkeypatch.setattr(telemetry_share, "_run_gh", _unreachable_gh)
+
+        assert telemetry_share.maybe_upload(started_run.output_dir) == expected
+        if expected == "shared run-id":
+            root = f"repos/{telemetry_share.REMOTE_REPO}/contents/v1/vlad/run-id"
+            assert _fake_put_paths(calls) == [f"{root}.manifest.json", f"{root}.jsonl"]
 
     def test_consent_binds_to_the_recorded_run_identity_not_the_cwd(
-        self, telemetry_run, tmp_path, monkeypatch
+        self, started_run, tmp_path, monkeypatch
     ):
-        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-binding"))
+        started_run.finalize(step=11, phase="OUTPUT", title="Present Results")
+        cwd_repo = init_bare_repo(
+            tmp_path / "other", "https://github.com/other/project.git"
+        )
+        monkeypatch.chdir(cwd_repo)
+        monkeypatch.setattr(telemetry_share, "_run_gh", _unreachable_gh)
         telemetry_share.record_sharing("enabled")
         telemetry_share.record_repo("github.com/other/project", "include")
 
-        outcome = telemetry_share.maybe_upload(str(telemetry_run["output_dir"]))
-
-        assert outcome == "skipped: repo consent unset"
+        assert telemetry_share.maybe_upload(started_run.output_dir) == "skipped: repo consent unset"
 
     def test_identity_less_run_fails_closed(self, tmp_path, monkeypatch):
         monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-identity"))
@@ -1200,10 +1190,8 @@ class TestMaybeUpload:
 
 
 class TestRecordedRepo:
-    def test_reads_the_runs_recorded_identity(self, telemetry_run):
-        assert telemetry_share.recorded_repo(
-            str(telemetry_run["output_dir"])
-        ) == "github.com/acme/widget"
+    def test_reads_the_runs_recorded_identity(self, started_run):
+        assert telemetry_share.recorded_repo(started_run.output_dir) == "github.com/acme/widget"
 
     def test_missing_marker_reads_as_empty(self, tmp_path):
         assert telemetry_share.recorded_repo(str(tmp_path)) == ""
@@ -1258,11 +1246,11 @@ class TestCli:
         assert not user_config_file(tmp_path / "xdg").exists()
 
     def test_set_repo_output_dir_binds_to_the_recorded_run_identity(
-        self, telemetry_run, tmp_path, capsys
+        self, started_run, tmp_path, capsys
     ):
         code, _out, err = _run_cli(
             capsys, "set-repo",
-            "--output-dir", str(telemetry_run["output_dir"]), "include",
+            "--output-dir", started_run.output_dir, "include",
         )
         config_path = user_config_file(tmp_path / "xdg")
 

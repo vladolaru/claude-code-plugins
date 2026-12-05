@@ -12,20 +12,14 @@ import json
 import hashlib
 import os
 import re
-import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
-# ---------------------------------------------------------------------------
-# Import ReviewOutputBuilder from scripts/
-# ---------------------------------------------------------------------------
 TESTS_DIR = Path(__file__).resolve().parent.parent.parent  # agent/ -> review/ -> tests/
 PLUGIN_ROOT = TESTS_DIR.parent
-SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
-sys.path.insert(0, str(SCRIPTS_DIR))
 
 from review import review_document
 from review.agent import output as review_output
@@ -45,7 +39,6 @@ from review.review_document import (
 from review import critic_adjustments, run_paths
 from review.reviewer_lifecycle import ReviewPaths, review_paths, started_marker_path
 
-sys.path.insert(0, str(TESTS_DIR))
 from helpers import ts_schema
 from helpers.review_fixtures import (
     apply_schema,
@@ -384,15 +377,10 @@ class TestFindingAndCheckDomainModel:
 class TestAddFinding:
     """add_finding validates inputs, stores all fields, and returns an ID."""
 
-    def test_returns_canonical_id(self):
-        b = ReviewOutputBuilder(pr_id="1", reviewer="sec")
-        finding_id = b.add_finding("high", "Title", "f.py", "desc", "rec", line=1)
-        assert finding_id == "f1"
-
     def test_stores_all_fields(self):
         b = ReviewOutputBuilder(pr_id="1", reviewer="sec")
         b.add_finding(
-            severity="high",
+            severity="HIGH",
             title="SQL Injection",
             file="src/db.php",
             description="Direct input in query",
@@ -410,11 +398,6 @@ class TestAddFinding:
         assert finding["category"] == "sql-injection"
         assert finding["line"] == 42
         assert finding["confidence"] == 0.9
-
-    def test_severity_case_insensitive(self):
-        b = ReviewOutputBuilder(pr_id="1", reviewer="sec")
-        b.add_finding("HIGH", "Title", "f.py", "desc", "rec", line=1)
-        assert b.findings[0]["severity"] == "high"
 
     def test_invalid_severity_raises(self):
         b = ReviewOutputBuilder(pr_id="1", reviewer="sec")
@@ -502,14 +485,6 @@ class TestAddFinding:
         finding = b.findings[0]
         assert finding["vulnerability_type"] == "xss"
         assert finding["cwe_id"] == "CWE-79"
-
-    def test_line_default_none_records_file_scoped_finding(self):
-        """Default line=None records a first-class file-scoped finding."""
-        b = ReviewOutputBuilder(pr_id="1", reviewer="sec")
-        finding_id = b.add_finding("medium", "Title", "f.py", "desc", "rec")
-        assert len(b.findings) == 1
-        assert len(b.observations) == 0
-        assert finding_id == "f1"
 
     def test_behavior_evidence_and_source_cited_are_stored(self):
         b = ReviewOutputBuilder(pr_id="0", reviewer="ecosystem-integration-reviewer")
@@ -698,10 +673,6 @@ class TestRecordCheck:
         b = ReviewOutputBuilder(pr_id="1", reviewer="a11y")
         with pytest.raises(ValueError, match="source_reviewers"):
             b.record_check("q", "m", "r", source_reviewers=[])
-
-    def test_no_checks_serializes_empty_array(self):
-        b = ReviewOutputBuilder(pr_id="1", reviewer="a11y")
-        assert b.to_dict()["checks"] == []
 
     def test_verifies_names_the_change_purpose_items_a_check_settles(self):
         b = ReviewOutputBuilder(pr_id="1", reviewer="a11y")
@@ -1125,6 +1096,19 @@ class TestReviewSummaryProjection:
 # =============================================================================
 
 
+@pytest.fixture
+def review_clock(monkeypatch):
+    now = datetime(2025, 1, 1, tzinfo=timezone.utc)
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    monkeypatch.setattr(review_output, "datetime", FixedClock)
+    return now
+
+
 class TestSaveDraft:
     """save_draft publishes replaceable state and compact feedback."""
 
@@ -1140,7 +1124,7 @@ class TestSaveDraft:
             assert not (reviewer_dir / "review.md").exists()
             assert not list(Path(d).glob("*-review*"))
 
-    def test_json_content_matches_to_dict(self, monkeypatch):
+    def test_json_content_matches_to_dict(self, monkeypatch, review_clock):
         with tempfile.TemporaryDirectory() as d:
             # The dispatch marker bootstrap writes — without it there is no
             # honest clock and the duration is null, which would make this
@@ -1148,8 +1132,7 @@ class TestSaveDraft:
             monkeypatch.setenv("PIRATEGOAT_OUTPUT_DIR", d)
             marker = Path(started_marker_path(d, "security"))
             marker.parent.mkdir(parents=True, exist_ok=True)
-            with open(marker, "w") as f:
-                f.write(datetime.now(timezone.utc).isoformat())
+            marker.write_text((review_clock - timedelta(seconds=2)).isoformat())
             b = ReviewOutputBuilder(pr_id="1", reviewer="security")
             b.add_finding("high", "Title", "f.py", "desc", "rec", line=1)
             _write_required_assignment(d, "security")
@@ -1158,17 +1141,8 @@ class TestSaveDraft:
                 saved = json.load(f)
             live = b.to_dict()
 
-            # review_duration_ms is recomputed from the clock on every
-            # to_dict() call, so it differs whenever save() and this
-            # assertion straddle a millisecond. Assert it independently
-            # and compare the rest exactly. The saved draft additionally
-            # carries the six reviewed-file fields save_draft() stitches on
-            # via reviewed_files_fields() — to_dict() carries content plus
-            # reviewer only.
-            assert isinstance(saved["meta"]["review_duration_ms"], int)
+            assert saved["meta"]["review_duration_ms"] == 2_000
             assert saved["reviewed_file_count"] == 0
-            saved["meta"].pop("review_duration_ms")
-            live["meta"].pop("review_duration_ms")
             saved_content = {
                 key: saved[key] for key in REVIEW_CONTENT_FIELDS | {"reviewer"}
             }
@@ -1418,7 +1392,7 @@ class TestFileScopedFindings:
     def test_reproduction_lineless_high_counts_toward_severity_and_verdict(self):
         """The RCA reproduction: a line-less HIGH must not silently drop."""
         b = ReviewOutputBuilder(pr_id="0", reviewer="js-tests")
-        b.add_finding(
+        finding_id = b.add_finding(
             severity="high",
             title="whole-file has no test",
             file="src/foo.ts",
@@ -1430,6 +1404,11 @@ class TestFileScopedFindings:
         assert d["summary"]["by_severity"]["high"] == 1
         assert d["summary"]["total_findings"] == 1
         assert len(d["findings"]) == 1
+        finding = d["findings"][0]
+        assert finding["id"] == finding_id == "f1"
+        assert finding["scope"] == "file"
+        assert finding["line"] is None
+        assert d["observations"] == []
         assert d["verdict"] == "request_changes"
 
     def test_line_none_prints_stderr_note(self, capsys):
@@ -1480,27 +1459,16 @@ class TestLineRequired:
 class TestAddObservation:
     """add_observation stores file-level notes outside the finding pipeline."""
 
-    def test_stores_observation(self):
-        b = ReviewOutputBuilder(pr_id="1", reviewer="sec")
-        b.add_observation("f.py", "File lacks CSRF protection", category="security")
-        assert len(b.observations) == 1
-        obs = b.observations[0]
-        assert obs["file"] == "f.py"
-        assert obs["note"] == "File lacks CSRF protection"
-        assert obs["category"] == "security"
-
-    def test_observations_in_dict_output(self):
-        b = ReviewOutputBuilder(pr_id="1", reviewer="sec")
-        b.add_observation("f.py", "Note")
-        d = b.to_dict()
-        assert "observations" in d
-        assert len(d["observations"]) == 1
-
     def test_observations_do_not_affect_verdict(self):
-        """Observations don't count as findings — verdict unaffected."""
         b = ReviewOutputBuilder(pr_id="1", reviewer="sec")
         b.add_observation("f.py", "Looks risky", category="security")
-        assert b.to_dict()["verdict"] == "approve"
+        review = b.to_dict()
+        assert review["observations"] == b.observations == [
+            {"file": "f.py", "note": "Looks risky", "category": "security"},
+        ]
+        assert review["findings"] == []
+        assert review["summary"]["total_findings"] == 0
+        assert review["verdict"] == "approve"
 
 
 # =============================================================================
@@ -2134,31 +2102,32 @@ class TestBudgetTargetEcho:
 
     @pytest.mark.parametrize("publish", ["draft", "final"])
     def test_a_sidecar_at_another_schema_refuses_publication(
-        self, tmp_path, monkeypatch, capsys, publish
+        self, tmp_path, monkeypatch, publish
     ):
-        """Neither publication path reads a sidecar it cannot vouch for.
-
-        The value space is pinned once at the derivation boundary
-        (`test_review_assignment.py`); what this pins is that BOTH the
-        progress save and the finalizing save consult it, so a draft
-        cannot slip past on a sidecar the final would have refused.
-        """
+        """Draft and final publication each validate the current assignment."""
         self._clean_env(monkeypatch)
-        assignment_path = Path(review_paths(tmp_path, "code").assignment)
+        paths = review_paths(tmp_path, "code")
+        assignment_path = Path(paths.assignment)
         assignment_path.parent.mkdir(parents=True, exist_ok=True)
-        assignment_path.write_text(
-            json.dumps(apply_schema(
-                canonical_assignment(
-                    "code", review_claimable_files=["some/file.go"]
-                ),
-                1,
-            ))
-        )
+        assignment = canonical_assignment("code", review_claimable_files=["some/file.go"])
+        if publish == "final":
+            assignment_path.write_text(json.dumps(assignment))
+            builder = ReviewOutputBuilder.open(tmp_path, "123", "code")
+            builder.claim_files_reviewed("some/file.go")
+            receipt = builder.save_draft()
+            draft_bytes = Path(paths.draft).read_bytes()
+
+        assignment_path.write_text(json.dumps(apply_schema(assignment, 1)))
         with pytest.raises(ValueError, match="schema must be 5"):
             if publish == "final":
-                self._save_with_unreviewed(tmp_path, monkeypatch, capsys)
+                finalize_review(str(tmp_path), "code", receipt["review_digest"])
             else:
                 _save_draft(ReviewOutputBuilder("123", "code"), tmp_path)
+        assert not Path(paths.final).exists()
+        if publish == "final":
+            assert Path(paths.draft).read_bytes() == draft_bytes
+        else:
+            assert not Path(paths.draft).exists()
 
     def test_malformed_budget_rejects_publication(
         self, tmp_path, monkeypatch, capsys
@@ -2314,9 +2283,9 @@ class TestMetaIsNeverFakeZero:
     """
 
     @staticmethod
-    def _stamp(path, moment=None):
+    def _stamp(path, moment):
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text((moment or datetime.now(timezone.utc)).isoformat())
+        path.write_text(moment.isoformat())
 
     def test_duration_is_null_without_a_marker(self, tmp_path, monkeypatch):
         """No marker, no clock. The builder is constructed inside the final
@@ -2328,7 +2297,7 @@ class TestMetaIsNeverFakeZero:
         ] is None
 
     def test_duration_comes_from_the_assignments_agent_marker(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, review_clock
     ):
         """One name, one file: the assignment says which agent this builder
         is, and that agent's marker is opened by name — not guessed at
@@ -2337,13 +2306,13 @@ class TestMetaIsNeverFakeZero:
         _write_required_assignment(tmp_path, "security")
         self._stamp(
             Path(started_marker_path(tmp_path, "security")),
-            datetime.now(timezone.utc) - timedelta(seconds=30),
+            review_clock - timedelta(seconds=30, milliseconds=125),
         )
         b = ReviewOutputBuilder.open(tmp_path, "1", "security")
-        assert 29_000 <= b.to_dict()["meta"]["review_duration_ms"] <= 40_000
+        assert b.to_dict()["meta"]["review_duration_ms"] == 30_125
 
     def test_dispatch_identity_ending_in_reviewer_is_derived_once(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, review_clock
     ):
         monkeypatch.delenv("PIRATEGOAT_OUTPUT_DIR", raising=False)
         reviewer = "repo-foo-reviewer"
@@ -2354,43 +2323,20 @@ class TestMetaIsNeverFakeZero:
         )
         self._stamp(
             Path(started_marker_path(tmp_path, reviewer)),
-            datetime.now(timezone.utc) - timedelta(seconds=30),
+            review_clock - timedelta(seconds=30),
         )
 
         builder = ReviewOutputBuilder.open(tmp_path, "1", reviewer)
 
-        assert 29_000 <= (
-            builder.to_dict()["meta"]["review_duration_ms"]
-        ) <= 40_000
+        assert builder.to_dict()["meta"]["review_duration_ms"] == 30_000
 
-    def test_duration_is_null_without_an_assignment(self, tmp_path, monkeypatch):
+    def test_duration_is_null_without_an_assignment(self, tmp_path, monkeypatch, review_clock):
         """An unbound or unassigned builder has no agent name, so it has no
         marker to name. Absence stays absence."""
         monkeypatch.setenv("PIRATEGOAT_OUTPUT_DIR", str(tmp_path))
-        self._stamp(Path(started_marker_path(tmp_path, "security")))
+        self._stamp(Path(started_marker_path(tmp_path, "security")), review_clock)
         b = ReviewOutputBuilder(pr_id="1", reviewer="security")
         assert b.to_dict()["meta"]["review_duration_ms"] is None
-
-    def test_ledger_duration_comes_from_the_synthesis_marker(
-        self, tmp_path, monkeypatch
-    ):
-        """The ledger has no assignment; it names its own synthesis marker."""
-        import review.findings_ledger as _ledger
-
-        monkeypatch.delenv("PIRATEGOAT_OUTPUT_DIR", raising=False)
-        self._stamp(
-            run_paths.synthesis_started_marker(
-                tmp_path, _ledger.LEDGER_AGENT_NAME
-            ),
-            datetime.now(timezone.utc) - timedelta(seconds=211),
-        )
-        builder = _ledger.FindingsLedgerBuilder("1", str(tmp_path))
-        builder.set_reconciliation(
-            grouped_concern_count=0, verified_concern_count=0,
-            false_positive_concern_count=0, out_of_scope_concern_count=0,
-        )
-        duration = builder.to_dict()["meta"]["review_duration_ms"]
-        assert 211_000 <= duration <= 225_000
 
     @pytest.mark.parametrize("stamp", ["", "not-a-timestamp", "   "])
     def test_unparsable_marker_yields_null_not_zero(
@@ -2405,7 +2351,7 @@ class TestMetaIsNeverFakeZero:
         ] is None
 
     def test_marker_stamped_in_the_future_yields_null(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, review_clock
     ):
         """A negative interval is impossible under any real ordering; a
         wrong number is worse than a missing one."""
@@ -2413,7 +2359,7 @@ class TestMetaIsNeverFakeZero:
         _write_required_assignment(tmp_path, "security")
         self._stamp(
             Path(started_marker_path(tmp_path, "security")),
-            datetime.now(timezone.utc) + timedelta(minutes=5),
+            review_clock + timedelta(minutes=5),
         )
         b = ReviewOutputBuilder.open(tmp_path, "1", "security")
         assert b.to_dict()["meta"][

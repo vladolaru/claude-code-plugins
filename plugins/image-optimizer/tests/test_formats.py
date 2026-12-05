@@ -93,7 +93,7 @@ def test_an_image_in_a_submodule_does_not_turn_the_ignore_filter_off(tmp_path):
     (lib / ".gitignore").write_text("gen/\n")
     _git("init", "-q", cwd=lib)
     _git("add", "a.png", ".gitignore", cwd=lib)
-    _git("commit", "-q", "-m", "lib", cwd=lib)
+    _git("commit", "--no-gpg-sign", "-q", "-m", "lib", cwd=lib)
     site = tmp_path / "site"
     (site / "build").mkdir(parents=True)
     (site / "img.png").write_bytes(b"x")

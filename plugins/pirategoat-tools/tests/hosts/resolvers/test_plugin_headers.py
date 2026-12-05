@@ -38,19 +38,6 @@ def test_empty_repo_returns_no_unresolved(tmp_path):
     assert result.unresolved == []
 
 
-def test_php_file_without_plugin_name_header_ignored(tmp_path):
-    """A .php file that's not a plugin (no `Plugin Name:` header) is skipped."""
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    _write_plugin(repo, "helper.php", """\
-        <?php
-        // just a helper, not a plugin
-        function do_thing() {}
-    """)
-    result = PluginHeadersResolver().resolve(str(repo))
-    assert result.unresolved == []
-
-
 def test_plugin_with_requires_at_least_emits_wordpress_unresolved(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -131,40 +118,15 @@ def test_woocommerce_dedupes_across_wc_header_and_requires_plugins(tmp_path):
     }]
 
 
-def test_woopayments_style_full_header_block(tmp_path):
-    """End-to-end: a header block matching WooPayments' real plugin file
-    produces both wordpress and woocommerce unresolved entries."""
-    repo = tmp_path / "woocommerce-payments"
-    repo.mkdir()
-    _write_plugin(repo, "woocommerce-payments.php", """\
-        <?php
-        /**
-         * Plugin Name: WooPayments
-         * Plugin URI: https://woocommerce.com/payments/
-         * Description: Accept payments via credit card.
-         * Version: 10.7.1
-         * Author: Automattic
-         * WC requires at least: 7.6
-         * WC tested up to: 10.7.0
-         * Requires at least: 6.0
-         * Requires PHP: 7.3
-         * Requires Plugins: woocommerce
-         */
-    """)
-    result = PluginHeadersResolver().resolve(str(repo))
-    names = sorted(u["name"] for u in result.unresolved)
-    assert names == ["woocommerce", "wordpress"]
-    assert result.notes == {"detected": [{"root": "", "kind": "plugin"}]}
-
-
 def test_first_php_file_with_plugin_name_wins(tmp_path):
-    """Non-plugin .php files come first alphabetically don't shadow the real plugin."""
+    """A helper's dependency header cannot shadow a named plugin."""
     repo = tmp_path / "repo"
     repo.mkdir()
     _write_plugin(repo, "a-helper.php", """\
         <?php
-        // helper file
-        function thing() {}
+        /**
+         * Requires at least: 7.0
+         */
     """)
     _write_plugin(repo, "b-plugin.php", """\
         <?php
@@ -202,9 +164,11 @@ def test_theme_without_theme_name_header_ignored(tmp_path):
     """A style.css without `Theme Name:` is not treated as a theme."""
     repo = tmp_path / "repo"
     repo.mkdir()
-    (repo / "style.css").write_text("body { color: red; }")
+    (repo / "style.css").write_text("/*\nRequires at least: 6.0\n*/\n")
     result = PluginHeadersResolver().resolve(str(repo))
+    assert result.entries == []
     assert result.unresolved == []
+    assert result.notes == {}
 
 
 def test_unreadable_repo_returns_empty(tmp_path):

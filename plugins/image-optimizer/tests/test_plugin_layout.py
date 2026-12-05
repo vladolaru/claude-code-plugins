@@ -10,9 +10,8 @@ def entry():
     return next(p for p in data["plugins"] if p["name"] == "image-optimizer")
 
 
-def test_marketplace_registers_the_skill_and_version():
+def test_marketplace_registers_the_skill_and_command():
     e = entry()
-    assert e["version"] == "2.0.0"
     assert e["skills"] == ["./skills/image-optimization"]
     assert e["commands"] == ["./commands/optimize-images.md"]
     assert "imageoptim-cli" not in e["description"]
@@ -32,9 +31,8 @@ def test_command_loads_the_skill_and_old_script_is_gone():
     assert not (PLUGIN / "scripts" / "optimize-images.sh").exists()
 
 
-def test_codex_gets_the_skill_beside_the_command_adapter():
+def test_codex_surfaces_the_shared_skill():
     assert (PLUGIN / "codex-skills" / "image-optimization" / "SKILL.md").is_file()
-    assert (PLUGIN / "codex-skills" / "optimize-images" / "SKILL.md").is_file()
 
 
 def test_svgo_config_has_no_svgo3_override():

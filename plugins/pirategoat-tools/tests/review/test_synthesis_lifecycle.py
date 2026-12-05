@@ -12,20 +12,13 @@ reports stalled.
 
 import json
 import os
-import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
-TESTS_DIR = Path(__file__).resolve().parent.parent
-PLUGIN_ROOT = TESTS_DIR.parent
-SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
-sys.path.insert(0, str(SCRIPTS_DIR))
-sys.path.insert(0, str(TESTS_DIR))
-
 from helpers.review_fixtures import canonical_findings_ledger
-from review import critic_adjustments
+from review import agents_status, critic_adjustments
 from review import synthesis_lifecycle as lifecycle
 from review.atomic_io import atomic_write_json
 from review import run_paths
@@ -120,12 +113,6 @@ class TestDispatchMarker:
 
 
 class TestAvailability:
-    def test_no_markers_records_no_rows(self, out):
-        """A pre-feature run has no markers. The section must not invent
-        a zero-duration row for a phase nobody measured."""
-        payload = lifecycle.observe(str(out), finalize=True)
-        assert payload["agents"] == []
-
     def test_undispatched_agent_absent_not_zero(self, out):
         """The critic is skipped in quick mode, so no marker is written.
         Its row is absent — not present with duration 0."""
@@ -213,25 +200,6 @@ class TestStallDetection:
 
 
 class TestIdempotence:
-    def test_completed_entry_is_preserved_verbatim(self, out):
-        """Step 9's observation of the reconciliator is the tightest bound
-        the run will ever have. Finalize must not push it minutes later."""
-        lifecycle.mark_dispatched(str(out), lifecycle.RECONCILIATOR, now=T0)
-        findings = run_paths.artifact_path(out, "review_findings_json")
-        findings.write_text("{}")
-        _set_mtime(findings, T0 + timedelta(seconds=41))
-        first = lifecycle.observe(str(out))
-
-        lifecycle.mark_dispatched(str(out), lifecycle.DECISION_CRITIC, now=T0 + timedelta(seconds=60))
-        verdict = _critic_snapshot(out, "STAND")
-        _set_mtime(verdict, T0 + timedelta(seconds=700))
-        second = lifecycle.observe(str(out), finalize=True)
-
-        assert _entry(second, lifecycle.RECONCILIATOR) == _entry(
-            first, lifecycle.RECONCILIATOR
-        )
-        assert _entry(second, lifecycle.DECISION_CRITIC)["duration_ms"] == 640_000
-
     def test_incomplete_entry_is_re_observed(self, out):
         lifecycle.mark_dispatched(str(out), lifecycle.RECONCILIATOR, now=T0)
         lifecycle.observe(str(out))
@@ -313,13 +281,6 @@ class TestVerdictCapture:
         assert _entry(payload, lifecycle.DECISION_CRITIC)["verdict"] == (
             "SKIPPED"
         )
-
-    def test_an_unreadable_verdict_is_none(self, out):
-        """One of the five shapes `TestReadCriticVerdict` in
-        test_critic_adjustments.py enumerates against the same reader;
-        this only proves the row rides that reader's outcome."""
-        result = self._complete_critic(out, "not json")
-        assert _entry(result, lifecycle.DECISION_CRITIC)["verdict"] is None
 
     def test_malformed_versioned_marker_completes_but_is_not_usable(self, out):
         lifecycle.mark_dispatched(str(out), lifecycle.DECISION_CRITIC, now=T0)
@@ -406,13 +367,15 @@ class TestStepEightDispatchMarker:
         """A step that raises never dispatched anything — a marker here
         would make a failed setup read as a stalled agent."""
         mod = orchestration_mod
-        _step_8_harness(mod, out, monkeypatch)
+        run_paths.artifact_path(out, "dispatch_plan").write_text(
+            json.dumps({"agents": []})
+        )
         monkeypatch.setitem(
             mod._orchestrate_step_8.__globals__,
             "_run_subprocess",
             lambda *_a, **_k: ("", False),
         )
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError, match=r"reconciliation_context\.py failed"):
             mod._orchestrate_step_8(
                 "full", {}, {"resolved_params": {}}, {}, str(out)
             )
@@ -431,38 +394,60 @@ class TestStepEightDispatchMarker:
             str(out), derive_reviewer_name("code-reviewer")
         ))
         reviewer_marker.parent.mkdir(exist_ok=True)
-        reviewer_marker.write_text(
-            datetime.now(timezone.utc).isoformat()
-        )
-        mod._orchestrate_step_8(
-            "full", {}, {"resolved_params": {}}, {}, str(out)
-        )
+        reviewer_marker.write_text(T0.isoformat())
+
+        class FrozenDatetime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return T0 + timedelta(seconds=1)
+
+        monkeypatch.setattr(agents_status, "datetime", FrozenDatetime)
+        monkeypatch.setattr(mod, "datetime", FrozenDatetime)
+        state = {"resolved_params": {}}
+        mod._orchestrate_step_8("full", {}, state, {}, str(out))
+
+        assert state["waiting_on_agents"]["running"] == ["code-reviewer"]
+        assert state["waiting_on_agents"]["not_dispatched"] == []
+        assert not run_paths.artifact_path(out, "review_intake").exists()
         assert not _marker(out, lifecycle.RECONCILIATOR).exists()
 
-
-class TestStepTenDispatchMarker:
-    def test_marker_written_when_the_critic_is_dispatched(self, out):
-        orchestration_mod._orchestrate_step_10(
-            "full", {}, {}, {}, str(out)
-        )
-        assert _marker(out, lifecycle.DECISION_CRITIC).is_file()
 
 class TestStepTenRedispatchStartsFreshAttempt:
     """A re-entered step 10 measures the old attempt, then replaces it."""
 
-    def test_failed_replacement_cannot_reuse_completed_critic(self, out):
+    def test_failed_replacement_cannot_reuse_completed_critic(self, out, monkeypatch):
         mod = orchestration_mod
-        # Step 10 dispatches the critic; it finishes 665s later.
+        completed = T0 + timedelta(seconds=665)
+        replacement = T0 + timedelta(seconds=700)
+        dispatch_times = iter((T0, replacement))
+
+        class DispatchClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return next(dispatch_times)
+
+        monkeypatch.setattr(lifecycle, "datetime", DispatchClock)
+        marker = _marker(out, lifecycle.DECISION_CRITIC)
+
         mod._orchestrate_step_10("full", {}, {}, {}, str(out))
-        _marker(out, lifecycle.DECISION_CRITIC).write_text(T0.isoformat())
-        dispatched = T0
+        assert marker.read_text() == T0.isoformat()
         verdict = _critic_snapshot(out, "REVISE")
-        _set_mtime(verdict, dispatched + timedelta(seconds=665))
+        _set_mtime(verdict, completed)
         critic_findings = run_paths.artifact_path(out, "critic_findings")
         critic_findings.write_text("prior critic")
 
         # Step 10 is RE-ENTERED, but the replacement critic never saves.
         mod._orchestrate_step_10("full", {}, {}, {}, str(out))
+        prior = _entry(_read(out), lifecycle.DECISION_CRITIC)
+        assert prior == {
+            "agent": lifecycle.DECISION_CRITIC,
+            "started_at": T0.isoformat(),
+            "completed_at": completed.isoformat(),
+            "duration_ms": 665_000,
+            "verdict": "REVISE",
+            "stalled": False,
+        }
+        assert marker.read_text() == replacement.isoformat()
         assert not verdict.exists()
         assert not run_paths.artifact_path(out, "critic_adjustments").exists()
         assert not critic_findings.exists()
@@ -478,22 +463,6 @@ class TestStepTenRedispatchStartsFreshAttempt:
         assert state["critic_verdict"] == "unavailable"
         assert "critic was dispatched but produced no verdict" in (
             state["degradation_notes"]
-        )
-
-    def test_step_10_observes_before_it_re_stamps(self, out):
-        """The ordering that makes the re-stamp safe, pinned directly."""
-        mod = orchestration_mod
-        lifecycle.mark_dispatched(str(out), lifecycle.RECONCILIATOR, now=T0)
-        findings = run_paths.artifact_path(out, "review_findings_json")
-        findings.write_text('{"verdict": "request_changes"}')
-        _set_mtime(findings, T0 + timedelta(seconds=41))
-
-        mod._orchestrate_step_10("full", {}, {}, {}, str(out))
-
-        # The observation ran during step 10, not at finalize.
-        assert run_paths.artifact_path(out, "synthesis_agents").is_file()
-        assert _entry(_read(out), lifecycle.RECONCILIATOR)["duration_ms"] == (
-            41_000
         )
 
     def test_the_skip_branch_observes_too(self, out):
@@ -527,15 +496,21 @@ class TestStepTenRedispatchStartsFreshAttempt:
         from review.critic_adjustments import write_findings
 
         lifecycle.mark_dispatched(str(out), lifecycle.RECONCILIATOR, now=T0)
-        write_findings(
-            str(out), {"verdict": "request_changes", "findings": []}
-        )
-        _set_mtime(
-            run_paths.artifact_path(out, "review_findings_json"),
-            T0 + timedelta(seconds=41),
-        )
+        findings = run_paths.artifact_path(out, "review_findings_json")
+        write_findings(str(out), canonical_findings_ledger(["high"]))
+        _set_mtime(findings, T0 + timedelta(seconds=41))
 
         orchestration_mod._orchestrate_step_10("full", {}, {}, {}, str(out))
+
+        observed = _entry(_read(out), lifecycle.RECONCILIATOR)
+        assert observed == {
+            "agent": lifecycle.RECONCILIATOR,
+            "started_at": T0.isoformat(),
+            "completed_at": (T0 + timedelta(seconds=41)).isoformat(),
+            "duration_ms": 41_000,
+            "verdict": "request_changes",
+            "stalled": False,
+        }
 
         # Critic returns REVISE; the orchestrator applies adjustments,
         # rewriting the ledger far later than the reconciliator finished.
@@ -544,14 +519,13 @@ class TestStepTenRedispatchStartsFreshAttempt:
         )
         verdict = _critic_snapshot(out, "REVISE")
         _set_mtime(verdict, dispatched + timedelta(seconds=665))
-        write_findings(
-            str(out), {"verdict": "request_changes", "findings": []}
-        )
+        write_findings(str(out), canonical_findings_ledger(["medium"]))
+        _set_mtime(findings, T0 + timedelta(seconds=750))
 
         orchestration_mod._orchestrate_step_11("pr", {}, {}, {}, str(out))
 
         rows = _read(out)
-        assert _entry(rows, lifecycle.RECONCILIATOR)["duration_ms"] == 41_000
+        assert _entry(rows, lifecycle.RECONCILIATOR) == observed
         assert _entry(rows, lifecycle.DECISION_CRITIC)["duration_ms"] == (
             665_000
         )
@@ -587,4 +561,6 @@ class TestStepElevenObservation:
         """A run with no markers at all — every run predating this
         feature. Finalize records a measured emptiness, never zeros."""
         orchestration_mod._orchestrate_step_11("pr", {}, {}, {}, str(out))
-        assert _read(out)["agents"] == []
+        payload = _read(out)
+        assert payload["agents"] == []
+        assert payload["finalized"] is True

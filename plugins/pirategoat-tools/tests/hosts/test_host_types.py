@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import get_args
 
 from hosts.host_types import (
+    Banner,
     BannerReason,
     HostEntry,
     HostContextManifest,
@@ -12,18 +13,35 @@ from hosts.host_types import (
 
 
 def test_manifest_serialization_roundtrip():
+    unresolved = [{"name": "jetpack", "reason": "not_found"}]
+    diagnostics = {"resolvers_consulted": ["wp-env"]}
     manifest = HostContextManifest(
-        version=1,
-        resolved=[HostEntry(name="wp", kind="runtime-host", path="/x", source="wp-env")],
-        unresolved=[{"name": "jetpack", "reason": "not_found"}],
-        banner=None,
-        diagnostics={"resolvers_consulted": ["wp-env"]},
+        version=2,
+        resolved=[HostEntry(
+            name="wp", kind="runtime-host", path="/x", source="wp-env", version="6.9",
+            version_freshness="2026-09-04T00:04:08Z", confidence="high", notes={"personal": False},
+        )],
+        unresolved=unresolved,
+        banner=Banner(True, "partial_unresolved", "Jetpack was unavailable.", unresolved),
+        diagnostics=diagnostics,
     )
-    payload = manifest.to_dict()
-    assert payload["version"] == 1
-    assert payload["resolved"][0]["name"] == "wp"
-    rebuilt = HostContextManifest.from_dict(payload)
-    assert rebuilt.resolved[0].name == "wp"
+    payload = {
+        "version": 2,
+        "resolved": [{
+            "name": "wp", "kind": "runtime-host", "path": "/x", "source": "wp-env",
+            "version": "6.9", "version_freshness": "2026-09-04T00:04:08Z",
+            "confidence": "high", "notes": {"personal": False},
+        }],
+        "unresolved": [{"name": "jetpack", "reason": "not_found"}],
+        "banner": {
+            "degraded": True, "reason": "partial_unresolved", "message": "Jetpack was unavailable.",
+            "unresolved": [{"name": "jetpack", "reason": "not_found"}],
+        },
+        "diagnostics": {"resolvers_consulted": ["wp-env"]},
+    }
+
+    assert manifest.to_dict() == payload
+    assert HostContextManifest.from_dict(payload) == manifest
 
 
 def test_typescript_banner_reasons_match_runtime_contract():

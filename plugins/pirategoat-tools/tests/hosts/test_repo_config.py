@@ -1,6 +1,7 @@
 """Tests for the one reader of `.pirategoat/config.json`'s hosts section."""
 
 import json
+import sys
 
 from hosts.repo_config import config_path, load_hosts_section
 
@@ -55,9 +56,15 @@ def test_a_non_object_hosts_value_reads_as_empty(make_repo):
 
 
 def test_json_integer_conversion_failure_names_the_config(make_repo):
-    repo = make_repo({".pirategoat/config.json": '{"unrelated": ' + "1" * 4301 + '}'})
+    digit_limit = sys.int_info.str_digits_check_threshold
+    repo = make_repo({".pirategoat/config.json": '{"unrelated": ' + "1" * (digit_limit + 1) + '}'})
 
-    section, error = load_hosts_section(str(repo))
+    previous_limit = sys.get_int_max_str_digits()
+    try:
+        sys.set_int_max_str_digits(digit_limit)
+        section, error = load_hosts_section(str(repo))
+    finally:
+        sys.set_int_max_str_digits(previous_limit)
 
     assert section is None
     assert error.startswith(config_path(str(repo)))

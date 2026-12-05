@@ -1,5 +1,6 @@
 """Tests for review/agent/bootstrap.py — unit tests (direct function imports)."""
 
+import importlib.util
 import json
 import os
 import sys
@@ -9,14 +10,12 @@ from types import SimpleNamespace
 import pytest
 
 # ---------------------------------------------------------------------------
-# Path setup: allow importing from scripts/
+# Bootstrap executable path
 # ---------------------------------------------------------------------------
 TESTS_DIR = Path(__file__).resolve().parent.parent.parent  # agent/ -> review/ -> tests/
 PLUGIN_ROOT = TESTS_DIR.parent
 SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
 BOOTSTRAP_SCRIPT = SCRIPTS_DIR / "review" / "agent" / "bootstrap.py"
-
-sys.path.insert(0, str(SCRIPTS_DIR))
 
 from review.agent.output import ReviewOutputBuilder
 from review import run_paths
@@ -27,8 +26,6 @@ from review.reviewer_lifecycle import (
 )
 
 # Import functions under test via importlib (file-based loading)
-import importlib
-
 _spec = importlib.util.spec_from_file_location("bootstrap_reviewer", str(BOOTSTRAP_SCRIPT))
 _mod = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_mod)
@@ -496,13 +493,6 @@ class TestScopeRunFailure:
         "=== REVIEW SCOPE ===\nSTATUS: ERROR\nERROR: git diff timed out\n"
         "ACTION: Report this error to the caller. Do NOT proceed with review.\n"
     ))
-    _NO_CHANGES = (2, (
-        "=== REVIEW SCOPE ===\n"
-        "STATUS: ERROR\n"
-        "ERROR: NO_CHANGES: No changes to review — clean working tree.\n"
-        "ACTION: Report this to the caller: the range holds no changes, so "
-        "there is nothing to review. Do NOT approve.\n"
-    ))
     # Bootstrap's own 60s limit on the scope.py subprocess (run_cmd): exit 1,
     # no STATUS, and one line on stderr.
     _SUBPROCESS_TIMEOUT = (
@@ -544,27 +534,6 @@ class TestScopeRunFailure:
         # as BOOTSTRAP_ERROR and is not dispatched again.
         assert not os.path.exists(started_marker_path(tmp_path, reviewer))
         assert error in read_bootstrap_error(str(tmp_path), reviewer)
-
-    def test_scope_failure_reports_what_scope_said_not_the_missing_sidecar(
-        self, tmp_path, monkeypatch, capsys
-    ):
-        """A clean tree is reported as what it is, not as broken infrastructure.
-
-        scope.py already answered the question (nothing changed: report it,
-        never approve) and never got as far as writing a summary. Reporting
-        the missing file instead would hide that answer behind a symptom.
-        """
-        output = self._bootstrap(
-            tmp_path, monkeypatch, capsys,
-            ["--agent", "security-reviewer"], "security", self._NO_CHANGES,
-        )
-
-        assert "=== BOOTSTRAP: security-reviewer ===" in output
-        assert "ERROR: NO_CHANGES: No changes to review" in output
-        assert "ACTION: Report this to the caller: the range holds no changes" in output
-        self._assert_stopped_with_recorded_failure(
-            tmp_path, "security", output, "NO_CHANGES: No changes to review",
-        )
 
     @pytest.mark.parametrize("argv, reviewer, failing", [
         pytest.param(

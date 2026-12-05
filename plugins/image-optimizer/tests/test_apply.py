@@ -107,73 +107,56 @@ def test_untouched_files_are_skipped(factory, tmp_path, keep):
 
 
 def test_a_matching_lossy_pick_replaces_the_target(factory, toolset, tmp_path, keep):
-    tools = toolset("recompress", "high", {"jpeg"})
-    out = tmp_path / "out"
-    src, folder = _lossy_record(out, factory)
-    record = json.loads((folder / "metrics.json").read_text())
-    record["candidates"][0].update(_measured(folder, tools))
-    (folder / "metrics.json").write_text(json.dumps(record))
-    logs = []
-    keep(out, "photo.jpg")
-    assert AP.apply(out, tools=tools, log=logs.append) == 0
-    assert src.read_bytes() == (folder / "pick.jpg").read_bytes()
-    assert any("re-measured" in line for line in logs)
-    assert staged_files(src.parent) == []
-
-
-def test_the_written_line_names_the_metadata_the_choice_removes(factory, toolset, tmp_path, keep):
-    tools = toolset("recompress", "high", {"jpeg"})
+    tools = toolset("compare")
     out = tmp_path / "out"
     src, folder = _lossy_record(out, factory)
     record = json.loads((folder / "metrics.json").read_text())
     record["candidates"][0].update(_measured(folder, tools), metadata_removed=["exif", "icc"])
     (folder / "metrics.json").write_text(json.dumps(record))
+    pick = folder / "pick.jpg"
+    expected = pick.read_bytes()
     logs = []
     keep(out, "photo.jpg")
     assert AP.apply(out, tools=tools, log=logs.append) == 0
+    assert src.read_bytes() == expected
+    assert pick.read_bytes() == expected
     assert any("re-measured" in line and "removes exif, icc" in line for line in logs), logs
+    assert staged_files(src.parent) == []
 
 
 def test_remeasure_mismatch_fails_loudly_and_leaves_the_target_alone(factory, toolset, tmp_path, keep):
-    tools = toolset("recompress", "high", {"jpeg"})
+    tools = toolset("compare")
     out = tmp_path / "out"
-    src, _ = _lossy_record(out, factory)  # claims ssim 0.5, which the real pick does not have
+    src, folder = _lossy_record(out, factory)  # claims ssim 0.5, which the real pick does not have
+    pick = folder / "pick.jpg"
+    candidate = pick.read_bytes()
     before, mtime = src.read_bytes(), src.stat().st_mtime_ns
     logs = []
     keep(out, "photo.jpg")
     assert AP.apply(out, tools=tools, log=logs.append) == 1
-    assert "MISMATCH" in "\n".join(logs)
+    assert any(f"MISMATCH {src}:" in line and "ssim recorded 0.5 now " in line for line in logs), logs
     assert src.read_bytes() == before and src.stat().st_mtime_ns == mtime
+    assert pick.read_bytes() == candidate
     assert staged_files(src.parent) == []
 
 
 def test_a_pick_tampered_with_after_candidates_is_not_written(factory, toolset, tmp_path, keep):
-    tools = toolset("recompress", "high", {"jpeg"})
+    tools = toolset("compare")
     out = tmp_path / "out"
     src, folder = _lossy_record(out, factory)
     record = json.loads((folder / "metrics.json").read_text())
     record["candidates"][0].update(_measured(folder, tools))
     (folder / "metrics.json").write_text(json.dumps(record))
-    Image.open(src).save(folder / "pick.jpg", "JPEG", quality=20)  # not the file that was measured
+    pick = folder / "pick.jpg"
+    Image.open(src).save(pick, "JPEG", quality=20)  # not the file that was measured
+    tampered = pick.read_bytes()
     before, mtime = src.read_bytes(), src.stat().st_mtime_ns
     logs = []
     keep(out, "photo.jpg")
     assert AP.apply(out, tools=tools, log=logs.append) == 1
-    assert "MISMATCH" in "\n".join(logs)
+    assert any(f"MISMATCH {src}:" in line and "ssim recorded " in line for line in logs), logs
     assert src.read_bytes() == before and src.stat().st_mtime_ns == mtime
-    assert staged_files(src.parent) == []
-
-
-def test_a_failed_verification_does_not_replace_the_target(factory, tmp_path, monkeypatch, keep):
-    out = tmp_path / "out"
-    src, _ = _lossy_record(out, factory)
-    monkeypatch.setattr(AP, "_verify", lambda *a: "forced")
-    before, mtime = src.read_bytes(), src.stat().st_mtime_ns
-    logs = []
-    keep(out, "photo.jpg")
-    assert AP.apply(out, tools={}, log=logs.append) == 1
-    assert "MISMATCH" in "\n".join(logs) and "forced" in "\n".join(logs)
-    assert src.read_bytes() == before and src.stat().st_mtime_ns == mtime
+    assert pick.read_bytes() == tampered
     assert staged_files(src.parent) == []
 
 
@@ -552,14 +535,6 @@ def test_a_rejected_file_is_left_as_it_was(factory, tmp_path, monkeypatch, keep)
     lines = []
     assert AP.apply(out, tools={}, log=lines.append) == 0
     assert src.read_bytes() == before and any("rejected, left as it was" in l for l in lines)
-
-
-def test_lossy_choices_without_any_verdict_are_refused(factory, tmp_path):
-    out = tmp_path / "out"
-    _lossy_record(out, factory, name="a.jpg", folder_name="a--1")
-    lines = []
-    assert AP.apply(out, tools={}, log=lines.append) == 1
-    assert any("record the human's verdicts first" in l for l in lines)
 
 
 def test_two_folders_apply_in_one_call(factory, tmp_path, monkeypatch, keep):

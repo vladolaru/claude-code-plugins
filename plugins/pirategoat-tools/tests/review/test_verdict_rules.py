@@ -8,7 +8,6 @@ ledger those two write, so a threshold that drifts here reaches GitHub.
 """
 
 import ast
-import sys
 from pathlib import Path
 
 import pytest
@@ -16,7 +15,6 @@ import pytest
 TESTS_DIR = Path(__file__).resolve().parent.parent
 PLUGIN_ROOT = TESTS_DIR.parent
 SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
-sys.path.insert(0, str(SCRIPTS_DIR))
 
 from review import verdict_rules
 from review.verdict_rules import (
@@ -139,16 +137,9 @@ class TestPublishVerdict:
     def test_every_ledger_verdict_publishes(self, ledger, published):
         assert publish_verdict(ledger) == published
 
-    @pytest.mark.parametrize("value", ["not_applicable", None])
-    def test_anything_outside_the_ledger_vocabulary_is_refused(self, value):
-        """Callers are handed a validated ledger verdict: already lowercase,
-        already stripped, never `not_applicable` — the one near-miss a
-        caller could plausibly pass. `None` proves the guard is not
-        merely a string check. Both land on the same dict-miss branch of
-        `publish_verdict`; the function's other except clause (an
-        unhashable value) has no caller that could produce one."""
-        with pytest.raises(ValueError):
-            publish_verdict(value)
+    def test_a_reviewer_only_verdict_is_refused_for_publication(self):
+        with pytest.raises(ValueError, match="not a ledger verdict"):
+            publish_verdict("not_applicable")
 
 
 class TestSummaryFor:

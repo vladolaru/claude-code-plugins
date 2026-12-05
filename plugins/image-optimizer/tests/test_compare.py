@@ -1,7 +1,15 @@
+import errno
 import functools
 import http.server
+import os
+import re
+import socket
+import struct
 import subprocess
+import tempfile
 import threading
+import urllib.error
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -73,7 +81,8 @@ def test_git_spec(factory, toolset, tmp_path):
     target = repo / "p.jpg"
     target.write_bytes(img.read_bytes())
     for cmd in (["git", "init", "-q"], ["git", "add", "p.jpg"],
-                ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "x"]):
+                ["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                 "commit", "--no-gpg-sign", "-qm", "x"]):
         subprocess.run(cmd, cwd=repo, check=True)
     r = CP.compare("git:HEAD:p.jpg", str(target), tools, tmp_path / "w", cwd=repo)
     assert r["identical"]
@@ -86,7 +95,8 @@ def test_fetched_files_with_the_same_name_do_not_collide(tmp_path):
     (repo / "x" / "p.jpg").write_bytes(b"one")
     (repo / "y" / "p.jpg").write_bytes(b"two")
     for cmd in (["git", "init", "-q"], ["git", "add", "."],
-                ["git", "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "x"]):
+                ["git", "-c", "user.email=t@t", "-c", "user.name=t",
+                 "commit", "--no-gpg-sign", "-qm", "x"]):
         subprocess.run(cmd, cwd=repo, check=True)
     one = CP.fetch("git:HEAD:x/p.jpg", tmp_path / "w", cwd=repo)
     two = CP.fetch("git:HEAD:y/p.jpg", tmp_path / "w", cwd=repo)
@@ -144,8 +154,40 @@ def test_cli_maps_failures_to_exit_2(tmp_path, capsys, toolset, monkeypatch):
     monkeypatch.chdir(repo)
     assert cli.main(["compare", "git:HEAD:p.jpg", "git:HEAD:p.jpg"]) == 2
     assert "error:" in capsys.readouterr().err
-    assert cli.main(["compare", "http://127.0.0.1:9/a.jpg", "http://127.0.0.1:9/a.jpg"]) == 2
-    assert "error:" in capsys.readouterr().err
+
+    class ResetServer(http.server.HTTPServer):
+        def shutdown_request(self, request):
+            self.close_request(request)  # close without a graceful TCP shutdown
+
+    class ResetDownload(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            # An abortive close sends a TCP reset before the client receives any HTTP response.
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    with ResetServer(("127.0.0.1", 0), ResetDownload) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/a.jpg"
+            assert cli.main(["compare", url, url]) == 2
+        finally:
+            server.shutdown()
+            thread.join()
+    error = capsys.readouterr().err
+    assert error.startswith("error:") and os.strerror(errno.ECONNRESET) in error
+
+    # A bound port that is not listening can time out on macOS. Supply the actual urllib refusal shape.
+    refusal = os.strerror(errno.ECONNREFUSED)
+
+    def refuse_connection(request, timeout):
+        assert request == url
+        raise urllib.error.URLError(ConnectionRefusedError(errno.ECONNREFUSED, refusal))
+
+    monkeypatch.setattr(CP.urllib.request, "urlopen", refuse_connection)
+    assert cli.main(["compare", url, url]) == 2
+    error = capsys.readouterr().err
+    assert error.startswith("error:") and refusal in error
 
 
 def test_git_spec_cannot_inject_options(tmp_path):
@@ -206,20 +248,51 @@ def test_paths_with_spaces_reproduce_and_the_hint_says_to_quote(factory, toolset
 
 
 def test_a_download_that_stalls_times_out_as_exit_2(tmp_path, capsys, toolset, monkeypatch):
-    import socket
     toolset("compare")
-    silent = socket.socket()
-    silent.bind(("127.0.0.1", 0))
-    silent.listen(1)  # accepts the connection, never answers
     monkeypatch.setattr(CP, "FETCH_TIMEOUT", 0.5)
-    url = f"http://127.0.0.1:{silent.getsockname()[1]}/a.jpg"
-    try:
-        with pytest.raises(OSError):
-            CP.fetch(url, tmp_path / "w")
-        assert cli.main(["compare", url, url]) == 2
-    finally:
-        silent.close()
-    assert "error:" in capsys.readouterr().err
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    cli_work = tmp_path / "compare-work"
+    cli_work.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(cli_work))
+
+    def stall_one_request(listener):
+        connection, _ = listener.accept()
+        with connection:
+            connection.settimeout(5)  # Release the client even if it stops setting its own timeout.
+            with connection.makefile("rb") as request:
+                method, target, _ = request.readline().split()
+                for line in request:
+                    if line == b"\r\n":
+                        break
+                else:
+                    pytest.fail("client closed before sending the full HTTP request")
+                # With no response available, the client must time out and close first.
+                assert request.read(1) == b""
+        return method, target
+
+    with socket.socket() as listener, ThreadPoolExecutor(max_workers=1) as server:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(5)
+        base_url = f"http://127.0.0.1:{listener.getsockname()[1]}"
+
+        fetch_request = server.submit(stall_one_request, listener)
+        with pytest.raises(OSError) as error:
+            CP.fetch(f"{base_url}/fetch.jpg", tmp_path / "fetch")
+        timeout = getattr(error.value, "reason", error.value)
+        assert isinstance(timeout, TimeoutError)
+        assert fetch_request.result() == (b"GET", b"/fetch.jpg")
+
+        compare_request = server.submit(stall_one_request, listener)
+        assert cli.main(["compare", f"{base_url}/ref.jpg", f"{base_url}/new.jpg"]) == 2
+        diagnostic = capsys.readouterr().err
+        # Both entry points call fetch, so use the platform's errno text as an independent reference.
+        host_timeout = r"\W+".join(re.findall(r"\w+", os.strerror(errno.ETIMEDOUT)))
+        assert re.search(rf"\b(?:timeout|time(?:d)?\W+out|{host_timeout})\b", diagnostic, re.IGNORECASE), diagnostic
+        assert compare_request.result() == (b"GET", b"/ref.jpg")
+
+    assert not list((tmp_path / "fetch").rglob("*.jpg"))
+    assert not list(cli_work.iterdir())
 
 
 def test_compare_measures_content_whatever_its_name(factory, toolset, tmp_path):

@@ -6,26 +6,13 @@ Codex stores each conversation thread as a JSONL rollout under
 than real rollouts so the schema expectations are explicit and readable.
 """
 
-import importlib.util
 import json
 import os
-import sys
-import time
 from datetime import date, timedelta
-from pathlib import Path
 
 import pytest
 
-TESTS_DIR = Path(__file__).resolve().parent.parent  # analysis/ -> tests/
-PLUGIN_ROOT = TESTS_DIR.parent
-SCRIPT_PATH = PLUGIN_ROOT / "scripts" / "analysis" / "codex_rollout.py"
-
-_spec = importlib.util.spec_from_file_location("codex_rollout", str(SCRIPT_PATH))
-codex_rollout = importlib.util.module_from_spec(_spec)
-# Register before exec: @dataclass resolves its module via sys.modules during
-# class creation, and raises AttributeError on None if the entry is missing.
-sys.modules["codex_rollout"] = codex_rollout
-_spec.loader.exec_module(codex_rollout)
+from analysis import codex_rollout
 
 
 def _meta_line(timestamp="2026-08-18T16:00:00.000Z", **overrides):
@@ -113,6 +100,7 @@ def test_read_thread_meta_none(tmp_path, first_line):
     assert codex_rollout.read_thread_meta(path) is None
 
 
+DISCOVERY_NOW = 1_787_392_800  # 2026-08-22 10:00 UTC
 STALE_OFFSET = 3600  # comfortably outside the active-rollout window
 
 
@@ -130,7 +118,7 @@ def _write_rollout(sessions_dir, day: date, name: str, mtime=None, **meta_overri
     thread_id = meta_overrides.get("id", "thread-1")
     path = day_dir / f"rollout-2026-08-22T10-00-00-{thread_id}.jsonl"
     path.write_text(_meta_line(**meta_overrides) + "\n")
-    stamp = mtime if mtime is not None else time.time() - STALE_OFFSET
+    stamp = mtime if mtime is not None else DISCOVERY_NOW - STALE_OFFSET
     os.utime(path, (stamp, stamp))
     return path
 
@@ -140,7 +128,7 @@ def test_discovers_only_days_inside_the_window(tmp_path):
     _write_rollout(tmp_path, today, "recent", id="recent")
     _write_rollout(tmp_path, date(2026, 8, 1), "old", id="old")
 
-    found = codex_rollout.discover_threads(tmp_path, since_days=7, today=today)
+    found = codex_rollout.discover_threads(tmp_path, since_days=7, today=today, now=DISCOVERY_NOW)
 
     assert [m.thread_id for m in found] == ["recent"]
 
@@ -150,7 +138,7 @@ def test_filters_by_cwd(tmp_path):
     _write_rollout(tmp_path, today, "a", id="a", cwd="/work/alpha")
     _write_rollout(tmp_path, today, "b", id="b", cwd="/work/beta")
 
-    found = codex_rollout.discover_threads(tmp_path, since_days=7, today=today, cwd="/work/beta")
+    found = codex_rollout.discover_threads(tmp_path, since_days=7, today=today, now=DISCOVERY_NOW, cwd="/work/beta")
 
     assert [m.thread_id for m in found] == ["b"]
 
@@ -171,7 +159,7 @@ def test_agent_filter(tmp_path, agent_filter, expected):
     _write_rollout(tmp_path, today, "r", id="r", source=_subagent_source(role="code-reviewer"))
     _write_rollout(tmp_path, today, "e", id="e", source=_subagent_source(role="explorer"))
 
-    found = codex_rollout.discover_threads(tmp_path, since_days=7, today=today, agent=agent_filter)
+    found = codex_rollout.discover_threads(tmp_path, since_days=7, today=today, now=DISCOVERY_NOW, agent=agent_filter)
 
     assert sorted(m.thread_id for m in found) == sorted(expected)
 
@@ -180,18 +168,18 @@ def test_skips_active_subagents_but_keeps_their_finished_siblings(tmp_path):
     """A rollout still being written grows mid-read, so its numbers are junk."""
     today = date(2026, 8, 22)
     _write_rollout(tmp_path, today, "root", id="root")
-    _write_rollout(tmp_path, today, "active", mtime=time.time(), id="active",
+    _write_rollout(tmp_path, today, "active", mtime=DISCOVERY_NOW, id="active",
                    source=_subagent_source(agent_path="/root/a"))
     _write_rollout(tmp_path, today, "finished", id="finished",
                    source=_subagent_source(agent_path="/root/b"))
 
     stats = codex_rollout.DiscoveryStats()
-    found = codex_rollout.discover_threads(tmp_path, since_days=7, today=today, stats=stats)
+    found = codex_rollout.discover_threads(tmp_path, since_days=7, today=today, now=DISCOVERY_NOW, stats=stats)
     assert sorted(m.thread_id for m in found) == ["finished", "root"]
     assert stats.skipped_active == 1
 
     found_all = codex_rollout.discover_threads(
-        tmp_path, since_days=7, today=today, include_active=True
+        tmp_path, since_days=7, today=today, now=DISCOVERY_NOW, include_active=True
     )
     assert sorted(m.thread_id for m in found_all) == ["active", "finished", "root"]
 
@@ -205,11 +193,11 @@ def test_a_live_root_still_carries_its_finished_subagents(tmp_path):
     questions.
     """
     today = date(2026, 8, 22)
-    _write_rollout(tmp_path, today, "live-root", mtime=time.time(), id="live-root")
+    _write_rollout(tmp_path, today, "live-root", mtime=DISCOVERY_NOW, id="live-root")
     _write_rollout(tmp_path, today, "done-child", id="done-child", source=_subagent_source())
 
     stats = codex_rollout.DiscoveryStats()
-    found = codex_rollout.discover_threads(tmp_path, since_days=7, today=today, stats=stats)
+    found = codex_rollout.discover_threads(tmp_path, since_days=7, today=today, now=DISCOVERY_NOW, stats=stats)
 
     assert sorted(m.thread_id for m in found) == ["done-child", "live-root"]
     assert stats.active_roots_included == 1
@@ -219,18 +207,18 @@ def test_a_live_root_still_carries_its_finished_subagents(tmp_path):
 
 def test_respects_limit_newest_first(tmp_path):
     today = date(2026, 8, 22)
-    base = time.time() - STALE_OFFSET - 1000
+    base = DISCOVERY_NOW - STALE_OFFSET - 1000
 
     for index, name in enumerate(["oldest", "middle", "newest"]):
         _write_rollout(tmp_path, today, name, mtime=base + index * 100, id=name)
 
-    found = codex_rollout.discover_threads(tmp_path, since_days=7, today=today, limit=2)
+    found = codex_rollout.discover_threads(tmp_path, since_days=7, today=today, now=DISCOVERY_NOW, limit=2)
 
     assert [m.thread_id for m in found] == ["newest", "middle"]
 
 
 def test_missing_sessions_dir_returns_empty(tmp_path):
-    found = codex_rollout.discover_threads(tmp_path / "nope", since_days=7, today=date(2026, 8, 22))
+    found = codex_rollout.discover_threads(tmp_path / "nope", since_days=7, today=date(2026, 8, 22), now=DISCOVERY_NOW)
     assert found == []
 
 
@@ -363,7 +351,7 @@ def test_build_tree_groups_children_under_parents(tmp_path):
             overrides["source"] = _subagent_source(agent_path=agent_path)
         _write_rollout(tmp_path, today, name, **overrides)
 
-    metas = codex_rollout.discover_threads(tmp_path, since_days=7, today=today)
+    metas = codex_rollout.discover_threads(tmp_path, since_days=7, today=today, now=DISCOVERY_NOW)
     tree = codex_rollout.build_tree(metas)
     by_id = {m.thread_id: m for m in metas}
 
@@ -385,7 +373,7 @@ def test_threads_are_excluded_when_their_session_is_not_rooted_in_the_window(tmp
     _write_rollout(tmp_path, today, "rooted", id="rooted", session_id="here")
 
     stats = codex_rollout.DiscoveryStats()
-    metas = codex_rollout.discover_threads(tmp_path, since_days=7, today=today, stats=stats)
+    metas = codex_rollout.discover_threads(tmp_path, since_days=7, today=today, now=DISCOVERY_NOW, stats=stats)
 
     assert [m.thread_id for m in metas] == ["rooted"]
     assert stats.dropped_unrooted_threads == 1
@@ -399,7 +387,7 @@ def test_a_rooted_session_keeps_subagents_of_any_age(tmp_path):
     _write_rollout(tmp_path, today - timedelta(days=6), "root", id="root")
     _write_rollout(tmp_path, today, "late-child", id="late-child", source=_subagent_source())
 
-    metas = codex_rollout.discover_threads(tmp_path, since_days=7, today=today)
+    metas = codex_rollout.discover_threads(tmp_path, since_days=7, today=today, now=DISCOVERY_NOW)
 
     assert sorted(m.thread_id for m in metas) == ["late-child", "root"]
 
@@ -412,7 +400,7 @@ def test_resumes_do_not_split_a_session(tmp_path):
     session id — with the rest available as resumes.
     """
     today = date(2026, 8, 22)
-    base = time.time() - STALE_OFFSET - 500
+    base = DISCOVERY_NOW - STALE_OFFSET - 500
     _write_rollout(tmp_path, today, "orig", mtime=base, id="sess-1", session_id="sess-1")
     _write_rollout(tmp_path, today, "resume-1", mtime=base + 100, id="r1", session_id="sess-1")
     _write_rollout(tmp_path, today, "resume-2", mtime=base + 200, id="r2", session_id="sess-1")
@@ -421,7 +409,7 @@ def test_resumes_do_not_split_a_session(tmp_path):
         source=_subagent_source(),
     )
 
-    metas = codex_rollout.discover_threads(tmp_path, since_days=7, today=today)
+    metas = codex_rollout.discover_threads(tmp_path, since_days=7, today=today, now=DISCOVERY_NOW)
     tree = codex_rollout.build_tree(metas)
 
     assert [m.thread_id for m in tree.roots] == ["sess-1"]
@@ -432,12 +420,12 @@ def test_resumes_do_not_split_a_session(tmp_path):
 def test_session_representative_falls_back_to_earliest_root(tmp_path):
     """Where the original rollout has aged out, the earliest present one stands in."""
     today = date(2026, 8, 22)
-    base = time.time() - STALE_OFFSET - 500
+    base = DISCOVERY_NOW - STALE_OFFSET - 500
     _write_rollout(tmp_path, today, "r1", mtime=base + 100, id="r1", session_id="sess-1")
     _write_rollout(tmp_path, today, "r2", mtime=base + 200, id="r2", session_id="sess-1")
 
     tree = codex_rollout.build_tree(
-        codex_rollout.discover_threads(tmp_path, since_days=7, today=today)
+        codex_rollout.discover_threads(tmp_path, since_days=7, today=today, now=DISCOVERY_NOW)
     )
 
     assert [m.thread_id for m in tree.roots] == ["r1"]
@@ -477,7 +465,7 @@ def test_build_tree_does_not_merge_separate_sessions(tmp_path):
             source=_subagent_source(agent_path="/root/worker_1"),
         )
 
-    metas = codex_rollout.discover_threads(tmp_path, since_days=7, today=today)
+    metas = codex_rollout.discover_threads(tmp_path, since_days=7, today=today, now=DISCOVERY_NOW)
     tree = codex_rollout.build_tree(metas)
     by_id = {m.thread_id: m for m in metas}
 
@@ -493,7 +481,7 @@ def test_window_boundary_is_inclusive_on_both_ends(tmp_path):
     _write_rollout(tmp_path, today - timedelta(days=7), "edge", id="edge")
     _write_rollout(tmp_path, today - timedelta(days=8), "beyond", id="beyond")
 
-    found = codex_rollout.discover_threads(tmp_path, since_days=7, today=today)
+    found = codex_rollout.discover_threads(tmp_path, since_days=7, today=today, now=DISCOVERY_NOW)
 
     assert [m.thread_id for m in found] == ["edge"]
 
@@ -504,5 +492,5 @@ def test_limit_zero_returns_nothing(tmp_path):
     _write_rollout(tmp_path, today, "a", id="a")
     _write_rollout(tmp_path, today, "b", id="b")
 
-    assert codex_rollout.discover_threads(tmp_path, since_days=7, today=today, limit=0) == []
-    assert len(codex_rollout.discover_threads(tmp_path, since_days=7, today=today, limit=None)) == 2
+    assert codex_rollout.discover_threads(tmp_path, since_days=7, today=today, now=DISCOVERY_NOW, limit=0) == []
+    assert len(codex_rollout.discover_threads(tmp_path, since_days=7, today=today, now=DISCOVERY_NOW, limit=None)) == 2

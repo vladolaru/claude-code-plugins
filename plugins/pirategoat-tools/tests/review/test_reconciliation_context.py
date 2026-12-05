@@ -13,15 +13,13 @@ from pathlib import Path
 import pytest
 
 # ---------------------------------------------------------------------------
-# Path setup
+# Reconciliation context executable path
 # ---------------------------------------------------------------------------
 
 TESTS_DIR = Path(__file__).resolve().parent.parent  # review/ -> tests/
 PLUGIN_ROOT = TESTS_DIR.parent
 SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
 SCRIPT_PATH = SCRIPTS_DIR / "review" / "reconciliation_context.py"
-sys.path.insert(0, str(SCRIPTS_DIR))
-sys.path.insert(0, str(TESTS_DIR))
 
 from review.verdict_rules import derive_review_state  # noqa: E402
 from review.reviewer_lifecycle import review_paths  # noqa: E402
@@ -299,23 +297,15 @@ class TestSeverityFloorNormalization:
             _make_finding(description="Severity-floor: high — verified false-success")
         ) is None
 
-    @pytest.mark.parametrize("text", [
-        "Severity-floor: high — the caller is unguarded",
-        ["Body.", "Severity-floor: critical; see above"],
-        None,
+    @pytest.mark.parametrize(("text", "expected"), [
+        ("Severity-floor: high — the caller is unguarded", "the caller is unguarded"),
+        (["Body.", "Severity-floor: critical; see above"], "Body.\nsee above"),
+        (None, ""),
     ])
     def test_the_marker_is_stripped_before_the_critic_reads_it(
-        self, mod, text
+        self, mod, text, expected
     ):
-        """The strip survives the parser's deletion, coercion included.
-
-        `strip_severity_floor_markers` is the one export
-        `orchestration.assemble_review_record()` uses, and it still has
-        to accept model-authored non-strings without raising.
-        """
-        stripped = mod.strip_severity_floor_markers(text)
-
-        assert "Severity-floor" not in stripped
+        assert mod.strip_severity_floor_markers(text) == expected
 
 
 class TestSeverityFloorConfidenceGate:
@@ -473,36 +463,14 @@ class TestReadSourceSnippets:
         assert "6 | line 6" not in snippet
         assert "14 | line 14" not in snippet
 
-    def test_merges_overlapping_windows(self, mod, tmp_path):
-        """Overlapping context windows are merged."""
-        source_file = tmp_path / "app.py"
-        source_lines = [f"line {i}" for i in range(1, 31)]
-        source_file.write_text("\n".join(source_lines) + "\n")
-
-        # Lines 10 and 12 with context_lines=3: windows [7,13] and [9,15]
-        # Should merge into [7,15]
-        refs = [{"file": str(source_file), "lines": [10, 12]}]
-        snippets = mod.read_source_snippets(refs, context_lines=3)
-
-        snippet = snippets[str(source_file)]
-        lines_in_snippet = snippet.strip().split("\n")
-        # Should be a single contiguous block from 7 to 15 = 9 lines
-        assert len(lines_in_snippet) == 9
-
-    @pytest.mark.parametrize("lines,context_lines,expected_count,absent_lines", [
-        pytest.param([3, 8], 2, 10, [], id="adjacent_windows_merge"),
-        pytest.param([6, 3], 5, 11, [], id="unsorted_and_contained_windows_merge"),
-        pytest.param([3, 27], 1, 6, [15], id="non_overlapping_windows_stay_separate"),
+    @pytest.mark.parametrize(("lines", "context_lines", "included_lines"), [
+        pytest.param([12, 10], 3, range(7, 16), id="unsorted-partial-overlap"),
+        pytest.param([3, 6], 5, range(1, 12), id="contained-and-clipped-at-start"),
+        pytest.param([3, 30], 1, [2, 3, 4, 29, 30], id="separate-and-clipped-at-end"),
     ])
     def test_windows_merge_or_stay_separate(
-        self, mod, tmp_path, lines, context_lines, expected_count, absent_lines
+        self, mod, tmp_path, lines, context_lines, included_lines
     ):
-        """`_merge_windows` merges adjacent windows (end+1 == next start)
-        and windows one contains inside another, sorting unsorted input
-        first, and leaves well-separated windows apart — dropping the
-        lines between them rather than reading the whole span. Exercised
-        here through the public API rather than the private helper
-        directly."""
         source_file = tmp_path / "app.py"
         source_file.write_text(
             "\n".join(f"line {i}" for i in range(1, 31)) + "\n"
@@ -511,13 +479,9 @@ class TestReadSourceSnippets:
         refs = [{"file": str(source_file), "lines": lines}]
         snippets = mod.read_source_snippets(refs, context_lines=context_lines)
 
-        snippet = snippets[str(source_file)]
-        lines_in_snippet = snippet.strip().split("\n")
-        assert len(lines_in_snippet) == expected_count
-        for line in lines:
-            assert f"{line} | line {line}" in snippet
-        for line in absent_lines:
-            assert f"{line} | line {line}" not in snippet
+        assert snippets == {
+            str(source_file): "\n".join(f"{i:>6} | line {i}" for i in included_lines)
+        }
 
     def test_handles_missing_files(self, mod, tmp_path):
         """Missing files are skipped gracefully."""
@@ -674,37 +638,35 @@ class TestReadSourceSnippets:
 class TestCheckScope:
     """Tests for check_scope().
 
-    Without a real git repo, _parse_diff_hunks returns {} and check_scope
-    falls back to file-level IN_SCOPE:in_hunk for files in changed_files.
-    Hunk-level classification is tested in TestCheckScopeHunkLevel below.
+    With no hunk data, changed files fall back to file-level IN_SCOPE:in_hunk.
     """
 
     def test_file_in_changed_is_in_scope(self, mod):
         """A referenced file that appears in changed_files — fallback in_hunk."""
         refs = [{"file": "src/auth.py", "lines": [10]}]
         changed = ["src/auth.py", "src/db.py"]
-        result = mod.check_scope(refs, changed, "abc..HEAD")
+        result = mod.check_scope(refs, changed, "", diff_hunks={})
         assert result["src/auth.py:10"] == "IN_SCOPE:in_hunk"
 
     def test_file_not_in_changed_is_out_of_scope(self, mod):
         """A referenced file NOT in changed_files is OUT_OF_SCOPE."""
         refs = [{"file": "src/utils.py", "lines": [10]}]
         changed = ["src/auth.py"]
-        result = mod.check_scope(refs, changed, "abc..HEAD")
+        result = mod.check_scope(refs, changed, "", diff_hunks={})
         assert result["src/utils.py:10"] == "OUT_OF_SCOPE:file_not_in_diff"
 
     def test_suffix_matching_abs_vs_relative(self, mod):
         """Absolute path in refs matches relative path in changed_files."""
         refs = [{"file": "/home/user/project/src/auth.py", "lines": [10]}]
         changed = ["src/auth.py"]
-        result = mod.check_scope(refs, changed, "abc..HEAD")
+        result = mod.check_scope(refs, changed, "", diff_hunks={})
         assert result["/home/user/project/src/auth.py:10"] == "IN_SCOPE:in_hunk"
 
     def test_suffix_matching_relative_vs_abs(self, mod):
         """Relative path in refs matches absolute path in changed_files."""
         refs = [{"file": "src/auth.py", "lines": [10]}]
         changed = ["/home/user/project/src/auth.py"]
-        result = mod.check_scope(refs, changed, "abc..HEAD")
+        result = mod.check_scope(refs, changed, "", diff_hunks={})
         assert result["src/auth.py:10"] == "IN_SCOPE:in_hunk"
 
 
@@ -756,15 +718,11 @@ class TestFilterInScopeReferences:
 
 
 # ===========================================================================
-# TestCheckScopeHunkLevel — with mocked diff hunks
+# TestCheckScopeHunkLevel
 # ===========================================================================
 
 class TestCheckScopeHunkLevel:
-    """Tests for hunk-level scope classification in check_scope(), driven
-    through the public `diff_hunks=` parameter (as
-    `test_accepts_pre_parsed_diff_hunks` does) rather than by
-    monkeypatching the private `_parse_diff_hunks`.
-    """
+    """Hunk-level scope classification with pre-parsed diff hunks."""
 
     @pytest.mark.parametrize("hunks,lines,expected", [
         pytest.param(
@@ -818,46 +776,27 @@ class TestCheckScopeHunkLevel:
         for line, status in expected.items():
             assert result[f"src/auth.py:{line}"] == status
 
-    def test_file_not_in_diff_with_hunks(self, mod, monkeypatch):
+    def test_file_not_in_diff_with_hunks(self, mod):
         """File not in changed_files stays OUT_OF_SCOPE regardless of hunks."""
-        monkeypatch.setattr(
-            mod, "_parse_diff_hunks",
-            lambda git_range: ({"src/auth.py": [(10, 20)]}, set())
-        )
         refs = [{"file": "src/other.py", "lines": [15]}]
-        result = mod.check_scope(refs, ["src/auth.py"], "abc..HEAD")
+        result = mod.check_scope(
+            refs, ["src/auth.py"], "", diff_hunks={"src/other.py": [(10, 20)]},
+        )
         assert result["src/other.py:15"] == "OUT_OF_SCOPE:file_not_in_diff"
 
-    def test_empty_hunk_list_metadata_only(self, mod, monkeypatch):
-        """File with empty hunk list (rename/chmod) → OUT_OF_SCOPE:metadata_only."""
-        monkeypatch.setattr(
-            mod, "_parse_diff_hunks",
-            lambda git_range: ({"src/auth.py": []}, set())
-        )
+    def test_empty_hunk_list_metadata_only(self, mod):
         refs = [{"file": "src/auth.py", "lines": [5]}]
-        result = mod.check_scope(refs, ["src/auth.py"], "abc..HEAD")
+        result = mod.check_scope(
+            refs, ["src/auth.py"], "", diff_hunks={"src/auth.py": []},
+        )
         assert result["src/auth.py:5"] == "OUT_OF_SCOPE:metadata_only"
 
-    def test_file_not_in_diff_hunks_falls_back(self, mod, monkeypatch):
-        """File in changed_files but not in diff_hunks → fallback IN_SCOPE:in_hunk."""
-        # This happens when git diff fails or the file has a suffix-matching miss.
-        monkeypatch.setattr(
-            mod, "_parse_diff_hunks",
-            lambda git_range: ({"src/other.py": [(1, 5)]}, set())
-        )
+    def test_file_not_in_diff_hunks_falls_back(self, mod):
         refs = [{"file": "src/auth.py", "lines": [10]}]
-        result = mod.check_scope(refs, ["src/auth.py"], "abc..HEAD")
-        assert result["src/auth.py:10"] == "IN_SCOPE:in_hunk"
-
-    def test_accepts_pre_parsed_diff_hunks(self, mod):
-        """check_scope uses diff_hunks parameter instead of calling git."""
-        hunks = {"src/auth.py": [(10, 20)]}
-        refs = [{"file": "src/auth.py", "lines": [15, 100]}]
         result = mod.check_scope(
-            refs, ["src/auth.py"], "abc..HEAD", diff_hunks=hunks,
+            refs, ["src/auth.py"], "", diff_hunks={"src/other.py": [(1, 5)]},
         )
-        assert result["src/auth.py:15"] == "IN_SCOPE:in_hunk"
-        assert result["src/auth.py:100"] == "OUT_OF_SCOPE:not_in_hunk"
+        assert result["src/auth.py:10"] == "IN_SCOPE:in_hunk"
 
 
 # ===========================================================================
@@ -1042,7 +981,7 @@ class TestFullScript:
         """
         review = _make_review_json(
             reviewer="security",
-            findings=[_make_finding(file="src/auth.py", line=10)],
+            findings=[_make_finding(severity="critical", file="src/auth.py", line=10)],
         )
         _write_review_json(tmp_path, "security", review)
 
@@ -1076,7 +1015,10 @@ class TestFullScript:
             "orchestrator_notes",
         }
         assert ctx["schema"] == 4
-        assert "security-review" in ctx["reviews_by_agent"]
+        [finding] = ctx["reviews_by_agent"]["security-review"]["findings"]
+        assert finding["id"] == "f1"
+        assert finding["severity"] == "critical"
+        assert finding.get("channel", "blocking") == "blocking"
         assert ctx["changed_files"] == ["src/auth.py", "src/db.py"]
         assert ctx["change_purpose"] == "Fix auth bug"
         assert ctx["pr_id"] == "42"

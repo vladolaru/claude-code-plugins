@@ -10,30 +10,14 @@ repo is needed since the fixtures are never actually applied.
 Zero model calls.
 """
 
-import importlib
-import importlib.util
-import sys
 from pathlib import Path
 
 import pytest
 
-# ---------------------------------------------------------------------------
-# Path setup
-# ---------------------------------------------------------------------------
-TESTS_DIR = Path(__file__).resolve().parent.parent.parent  # agent/ -> review/ -> tests/
-PLUGIN_ROOT = TESTS_DIR.parent
-SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
-REVIEW_SCOPE_SCRIPT = SCRIPTS_DIR / "review" / "agent" / "scope.py"
-FIXTURES_DIR = TESTS_DIR / "fixtures"
+from review.agent import scope as _review_scope
 
-# Import review/agent/scope.py functions directly for domain routing tests.
-# filter_noise() and filter_domain() are pure functions — no subprocess needed.
-sys.path.insert(0, str(SCRIPTS_DIR))
-_scope_spec = importlib.util.spec_from_file_location(
-    "review_scope", str(REVIEW_SCOPE_SCRIPT)
-)
-_review_scope = importlib.util.module_from_spec(_scope_spec)
-_scope_spec.loader.exec_module(_review_scope)
+TESTS_DIR = Path(__file__).resolve().parent.parent.parent  # agent/ -> review/ -> tests/
+FIXTURES_DIR = TESTS_DIR / "fixtures"
 
 ALL_DOMAINS = [
     "a11y",
@@ -222,6 +206,19 @@ ROUTING_MATRIX = {
 }
 
 
+# A nonempty scope can still omit a config file or admit a test file.
+EXACT_SCOPE_PATHS = {
+    "ci-config-changes.diff": {
+        "config-ops": {".github/workflows/ci.yml", "Dockerfile", "terraform/main.tf"},
+    },
+    "mixed-code-and-tests.diff": {
+        "architecture": {"src/Cart.php"},
+        "dead-code": {"src/Cart.php"},
+        "reliability": {"src/Cart.php"},
+    },
+}
+
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -240,8 +237,11 @@ def test_domain_routing(fixture_name: str):
     files = _fixture_files(fixture_name)
     assert files, f"no +++ b/ headers in {fixture_name}"
     after_noise, _ = _review_scope.filter_noise(files)
-    actual = {
-        domain: ("OK" if _review_scope.filter_domain(after_noise, domain)[0] else "NO_DOMAIN_FILES")
+    matched = {
+        domain: _review_scope.filter_domain(after_noise, domain)[0]
         for domain in ALL_DOMAINS
     }
+    actual = {domain: "OK" if paths else "NO_DOMAIN_FILES" for domain, paths in matched.items()}
     assert actual == ROUTING_MATRIX[fixture_name]
+    for domain, expected_paths in EXACT_SCOPE_PATHS.get(fixture_name, {}).items():
+        assert set(matched[domain]) == expected_paths, domain

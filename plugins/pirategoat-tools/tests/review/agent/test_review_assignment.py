@@ -1,22 +1,12 @@
 """Tests for the reviewer assignment and its reviewed-file derivation."""
 
-import sys
-from pathlib import Path
-
 import pytest
-
-TESTS_DIR = Path(__file__).resolve().parent.parent.parent
-PLUGIN_ROOT = TESTS_DIR.parent
-SCRIPTS_DIR = PLUGIN_ROOT / "scripts"
-sys.path.insert(0, str(SCRIPTS_DIR))
 
 from review.agent.review_assignment import (
     ReviewAssignmentError,
     derive_reviewed_files,
 )
-from review.reviewer_lifecycle import review_paths
 
-sys.path.insert(0, str(TESTS_DIR))
 from helpers.review_fixtures import apply_schema, rejected_schema_values
 
 
@@ -231,11 +221,6 @@ def test_rejects_an_assignment_at_any_other_schema(value):
 def test_schema_five_rejects_retired_or_malformed_input(overrides):
     with pytest.raises(ReviewAssignmentError):
         derive_reviewed_files(_input(**overrides), [], reviewer="security")
-
-
-def test_assignment_sidecar_path():
-    paths = review_paths("/out", "security")
-    assert paths.assignment == "/out/reviewers/security/assignment.json"
 
 
 def test_assignment_bound_to_another_reviewer_is_refused():
