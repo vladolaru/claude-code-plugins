@@ -1381,7 +1381,6 @@ class TestNoteSourcedFindings:
         assert not (tmp_path / "review-findings.json").exists()
 
 
-
 class TestSaveNotApplicable:
     """The pipeline's own ledger for a run with nothing reviewable."""
 
