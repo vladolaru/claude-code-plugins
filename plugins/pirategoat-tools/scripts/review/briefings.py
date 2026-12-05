@@ -2673,8 +2673,9 @@ def _report_authoring_actions(mode, state, context, config, output_dir):
             # convey and leaves the form to them.
             return actions + [
                 f"Write `{_artifact_display(od, 'review_report')}` as a short "
-                "note, not a review. Convey that nothing was reviewed and why "
-                f"(the pipeline's reason is: {reason}), and that this is "
+                "note, not a review. Convey once, in your own words, that "
+                f"nothing was reviewed and why (the pipeline recorded: "
+                f"{reason}), and that this is "
                 f"neither an approval nor a request for changes. {caution} "
                 "Follow the caller's output instructions below for the form.",
                 "",
@@ -2682,8 +2683,8 @@ def _report_authoring_actions(mode, state, context, config, output_dir):
             ]
         return actions + [
             f"Write `{_artifact_display(od, 'review_report')}` as a short "
-            "note, not a review. Say that nothing was reviewed and why; "
-            f"the pipeline's reason is: {reason} "
+            "note, not a review. Say once, in your own words, that nothing "
+            f"was reviewed and why; the pipeline recorded: {reason} "
             f"State that the verdict is {PUBLISHED_NOT_APPLICABLE}, neither "
             f"an approval nor a request for changes. {caution}",
         ]

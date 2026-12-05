@@ -511,8 +511,8 @@ def _render_record_verdict_line(findings: dict, state: dict) -> str:
     if findings["verdict"] == NOT_APPLICABLE_VERDICT:
         return (
             f"**Verdict — not applicable ({publish_verdict(NOT_APPLICABLE_VERDICT)} "
-            f"at the published layer).** {findings['skip_reason']} No reviewer "
-            "ran, so this run neither approves the change nor asks for changes."
+            "at the published layer).** No reviewer ran, so this run neither "
+            "approves the change nor asks for changes."
         )
     ledger = findings["verdict"]
     line = (
@@ -546,6 +546,24 @@ def _render_verify_items(state, findings):
     items = (state.get("change_purpose_items") or {}).get("verify") or []
     if not items:
         return ""
+    if findings["verdict"] == NOT_APPLICABLE_VERDICT:
+        # Nothing could settle an item in a run no reviewer ran, so the
+        # ordinary "unverified" reading would blame a review that never
+        # happened; the items are what a human is left to check.
+        lines = [
+            "## Verify items", "",
+            "*The claims the orchestrator said the change rests on. No "
+            "reviewer ran, so this run checked none of them; they are left "
+            "for a human.*", "",
+            "| Item | Claim | Source |",
+            "|---|---|---|",
+        ]
+        lines.extend(
+            f"| {item['id']} | {_table_cell(item.get('text'))} | "
+            f"{_table_cell(item.get('source') or 'no source')} |"
+            for item in items
+        )
+        return "\n".join(lines)
     labelled = ledger_citations(findings)
     settled = checks_settling(items, labelled)
     lines = [

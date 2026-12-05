@@ -14,7 +14,7 @@ import pytest
 from helpers.critic_seeds import _write_findings
 from helpers.pipeline_process import add_commit, init_repo
 from helpers.review_fixtures import artifact_file as _artifact
-from review import critic_adjustments, findings_save, run_paths
+from review import critic_adjustments, findings_save, review_markdown, run_paths
 from review import orchestration as orchestration_mod
 
 REASON = (
@@ -161,11 +161,26 @@ class TestStepElevenPublishesTheAbstention:
         read = critic_adjustments.read_findings_file(
             run_paths.artifact_path(out, "review_findings_json")
         )
+        state = {"change_purpose_items": {"verify": [
+            {"id": "V1", "text": "The bump is upstream 2.3.7", "source": "PR description"},
+        ]}}
 
-        line = orchestration_mod._render_record_verdict_line(read.findings, {})
+        orchestration_mod.assemble_review_record(out, state, read)
 
-        assert "NOT_APPLICABLE" in line and REASON in line
-        assert "ESCALATE" not in line
+        record = run_paths.artifact_path(out, "review_record").read_text()
+        assert record.count(REASON) == 1
+        assert "NOT_APPLICABLE at the published layer" in record
+        assert "| V1 | The bump is upstream 2.3.7 | PR description |" in record
+        assert "unverified" not in record and "ESCALATE" not in record
+
+    def test_the_findings_markdown_gives_the_reason(self, tmp_path):
+        out = str(tmp_path)
+        findings_save.save_not_applicable(out, "852", REASON)
+        data = json.loads(
+            run_paths.artifact_path(out, "review_findings_json").read_text()
+        )
+
+        assert f"**Reason:** {REASON}" in review_markdown.render_markdown(data)
 
 
 class TestBriefings:

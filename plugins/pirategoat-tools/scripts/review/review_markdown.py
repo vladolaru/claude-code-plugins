@@ -170,6 +170,9 @@ def render_review_body(data: Dict) -> str:
         md.append("\n")
     md.append("## Executive Summary\n\n")
     md.append(f"**Verdict:** {data['verdict'].upper()}\n")
+    # An abstention's whole explanation; nothing else here says why.
+    if data.get('skip_reason'):
+        md.append(f"**Reason:** {data['skip_reason']}\n")
     md.append(
         f"**Total Findings:** {data['summary']['total_findings']}\n\n"
     )
