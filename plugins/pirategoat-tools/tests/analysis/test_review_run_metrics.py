@@ -3100,6 +3100,28 @@ class TestMeasureRun:
             "disabled": 1,
         }
 
+    def test_critic_routed_around_for_nothing_reviewable_is_disabled(self, tmp_path):
+        manifest = _manifest()
+        manifest["skipped_steps"] = [
+            {"step": 10, "title": "Decision Critic", "condition": "has_reviewable_files"},
+        ]
+        manifest["outcome"]["critic_verdict"] = "unavailable"
+
+        measured = measure_run(manifest, tmp_path, include_transcripts=False)
+
+        assert measured["metric_availability"]["critic"] == "disabled"
+
+    def test_a_routing_record_cannot_disable_a_real_critic_verdict(self, tmp_path):
+        manifest = _manifest()
+        manifest["skipped_steps"] = [
+            {"step": 10, "title": "Decision Critic", "condition": "has_reviewable_files"},
+        ]
+        manifest["outcome"]["critic_verdict"] = "STAND"
+
+        measured = measure_run(manifest, tmp_path, include_transcripts=False)
+
+        assert measured["metric_availability"]["critic"] == "complete"
+
     @pytest.mark.parametrize(
         "fragment",
         [
