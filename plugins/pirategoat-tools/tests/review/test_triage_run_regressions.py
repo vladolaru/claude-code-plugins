@@ -85,11 +85,7 @@ def replay_plan(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def plans(fixtures, replay_plan):
-    return {
-        name: {agent: (status, _canonical(reason))
-               for agent, (status, reason) in statuses(replay_plan(fixture)).items()}
-        for name, fixture in fixtures.items()
-    }
+    return {name: replay_plan(fixture) for name, fixture in fixtures.items()}
 
 
 class TestFixtureIntegrity:
@@ -230,9 +226,18 @@ EXPECTED = {
     },
 }
 
-# Quick mode keys on the default dispatch signal, so run 1 — where the
-# template text used to "confirm" four agents — now sheds them.
-EXPECTED_QUICK_COUNTS = {RUN_1: 12, RUN_2: 18, RUN_3: 16}
+# The audited quick replays shed these specific low-signal reviewers.
+EXPECTED_QUICK_SKIPS = {
+    RUN_1: {
+        "concurrency-reviewer",
+        "data-flow-privacy-reviewer",
+        "history-insights-reviewer",
+        "reliability-reviewer",
+        "simplification-reviewer",
+    },
+    RUN_2: {"data-flow-privacy-reviewer", "history-insights-reviewer", "simplification-reviewer"},
+    RUN_3: {"history-insights-reviewer", "simplification-reviewer"},
+}
 
 EXPECTED_DISPATCH_SIGNAL_COUNTS = {
     RUN_1: {"always": 4, "check": 2, "default": 9, "keyword": 2},
@@ -246,19 +251,27 @@ class TestAuditedRunContract:
 
     @pytest.mark.parametrize("name", FIXTURE_NAMES)
     def test_every_agent_decision(self, plans, name):
-        assert plans[name] == EXPECTED[name]
+        assert {
+            agent: (status, _canonical(reason))
+            for agent, (status, reason) in statuses(plans[name]).items()
+        } == EXPECTED[name]
 
     @pytest.mark.parametrize("name", FIXTURE_NAMES)
     def test_quick_mode_cohort(self, fixtures, replay_plan, name):
         plan = statuses(replay_plan(fixtures[name], quick=True))
-        assert sum(1 for status, _ in plan.values() if status == "DISPATCH") == EXPECTED_QUICK_COUNTS[name]
+        skipped = EXPECTED_QUICK_SKIPS[name]
+        assert {agent for agent, (status, _) in plan.items() if status == "SKIPPED_QUICK_MODE"} == skipped
+        assert {
+            agent: (status, _canonical(reason))
+            for agent, (status, reason) in plan.items()
+            if agent not in skipped
+        } == {agent: decision for agent, decision in EXPECTED[name].items() if agent not in skipped}
 
     @pytest.mark.parametrize("name", FIXTURE_NAMES)
-    def test_dispatched_signal_counts(self, fixtures, replay_plan, name):
-        plan = replay_plan(fixtures[name])
+    def test_dispatched_signal_counts(self, plans, name):
         actual = Counter(
             agent["signal"]
-            for agent in plan["agents"]
+            for agent in plans[name]["agents"]
             if agent["status"] == "DISPATCH"
         )
         assert dict(sorted(actual.items())) == EXPECTED_DISPATCH_SIGNAL_COUNTS[name]
