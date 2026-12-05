@@ -6,6 +6,9 @@ import json
 import re
 import subprocess
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -26,7 +29,6 @@ from helpers.critic_seeds import (
     _write_findings,
 )
 from helpers import ts_schema
-from helpers.directory_lock import contend_during_write
 from helpers.review_fixtures import artifact_file as _artifact
 from helpers.review_fixtures import (
     apply_schema,
@@ -2470,17 +2472,32 @@ class TestPublicationAndAdjudicationShareOneLock:
                 "rationale": "New source evidence.",
             }],
         }))
-        original_ledger = _ledger(tmp_path)
-        invalidate_marker = critic_module._invalidate_verdict_commit_marker
+        lock = threading.Lock()
+        save_inside_write = threading.Event()
+        adjudicate_reached_lock = threading.Event()
+        release_save = threading.Event()
+        real_write = critic_adjustments_module.write_critic_verdict
 
-        def pause_before_write(pause):
-            def pause_then_invalidate(output_dir):
-                pause()
-                return invalidate_marker(output_dir)
+        @contextmanager
+        def thread_lock(_output_dir):
+            if lock.locked():
+                adjudicate_reached_lock.set()
+            with lock:
+                yield
 
-            monkeypatch.setattr(
-                critic_module, "_invalidate_verdict_commit_marker", pause_then_invalidate
-            )
+        def blocking_write(output_dir, verdict, proposal):
+            save_inside_write.set()
+            assert release_save.wait(timeout=5)
+            return real_write(output_dir, verdict, proposal)
+
+        monkeypatch.setattr(
+            critic_adjustments_module.atomic_io,
+            "output_dir_lock",
+            thread_lock,
+        )
+        monkeypatch.setattr(
+            critic_adjustments_module, "write_critic_verdict", blocking_write
+        )
 
         def run_save():
             return critic_module.run_save(type("Args", (), {
@@ -2490,16 +2507,22 @@ class TestPublicationAndAdjudicationShareOneLock:
                 "adjustments": str(proposal_source),
             })())
 
-        save_result, adjudication = contend_during_write(
-            monkeypatch, run_save,
-            lambda: _adjudicate(tmp_path, old_ids, verified=(0,)),
-            pause_before_write,
-        )
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            save = workers.submit(run_save)
+            try:
+                assert save_inside_write.wait(timeout=5)
+                adjudication = workers.submit(
+                    _adjudicate, tmp_path, old_ids, verified=(0,)
+                )
+                assert adjudicate_reached_lock.wait(timeout=5)
+                assert not adjudication.done()
+            finally:
+                release_save.set()
 
-        assert save_result == 0
-        with pytest.raises(ValueError, match="unknown adjustment id"):
-            adjudication.result()
-        assert _ledger(tmp_path) == original_ledger
+            assert save.result(timeout=5) == 0
+            with pytest.raises(ValueError, match="unknown adjustment id"):
+                adjudication.result(timeout=5)
+
         proposal = json.loads(
             _artifact(tmp_path, "critic_adjustments").read_text()
         )

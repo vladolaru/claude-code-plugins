@@ -10,7 +10,6 @@ import sys
 from contextlib import ExitStack
 from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -253,31 +252,40 @@ class TestAllocateRunDir:
         assert run_paths.allocate_run_dir(target).is_dir()
 
     def test_live_allocator_lock_times_out_and_an_unlocked_file_is_harmless(
-        self, home, monkeypatch
+        self, home, tmp_path
     ):
         target = run_paths.target_dir("branch", "/r", "feat-x")
         target.mkdir(parents=True)
         lock_path = target / ".run-allocation.lock"
-        timeout = 0.025
-        now = 0.0
+        worker = """
+import sys
+import time
+from pathlib import Path
 
-        def advance_clock(seconds):
-            nonlocal now
-            assert seconds > 0 and now + seconds <= timeout, (
-                "allocator tried to wait past its lock deadline"
-            )
-            now += seconds
+sys.path.insert(0, sys.argv[1])
+from review import run_paths
 
-        monkeypatch.setattr(run_paths, "_ALLOCATION_LOCK_TIMEOUT_SECONDS", timeout)
-        monkeypatch.setattr(run_paths, "time", SimpleNamespace(
-            monotonic=lambda: now, sleep=advance_clock,
-        ))
+timeout = run_paths._ALLOCATION_LOCK_TIMEOUT_SECONDS = 0.05
+started = time.monotonic()
+try:
+    run_paths.allocate_run_dir(Path(sys.argv[2]))
+except TimeoutError as error:
+    assert "allocator lock" in str(error), error
+    assert time.monotonic() - started >= timeout, "allocator expired before its deadline"
+else:
+    raise AssertionError("allocation succeeded while another process held its lock")
+"""
 
         with lock_path.open("wb") as lock_file:
             fcntl.flock(lock_file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            with pytest.raises(TimeoutError, match="allocator lock"):
-                run_paths.allocate_run_dir(target)
-            assert now == timeout
+            try:
+                result = subprocess.run(
+                    [sys.executable, "-c", worker, str(SCRIPT.parents[1]), str(target)],
+                    cwd=tmp_path, capture_output=True, text=True, timeout=5,
+                )
+            except subprocess.TimeoutExpired:
+                pytest.fail("contended allocator did not report its deadline within 5 seconds")
+            assert result.returncode == 0, result.stderr
             assert not (target / "runs").exists()
 
         assert run_paths.allocate_run_dir(target).is_dir()
@@ -313,33 +321,41 @@ class FrozenDateTime(datetime):
 run_paths.datetime = FrozenDateTime
 run_paths.secrets.token_hex = lambda _size: suffix
 scan_runs = run_paths._run_dirs
-reported = False
 
 
-def report_phase(phase):
-    global reported
-    if not reported:
-        reported = True
-        print(phase, flush=True)
-        if sys.stdin.readline() != "continue\n":
-            raise RuntimeError("coordinator closed the allocation gate")
+def await_release(phase):
+    print(phase, flush=True)
+    if sys.stdin.readline() != "continue\n":
+        raise RuntimeError("coordinator closed the allocation gate")
 
 
 def scan_then_pause(path):
     children = scan_runs(path)
-    report_phase("scanned runs")
+    run_paths._run_dirs = scan_runs
+    await_release("scanned runs")
     return children
 
 
-run_paths._run_dirs = scan_then_pause
-run_paths.time.sleep = lambda _seconds: report_phase("lock blocked")
+if suffix == "f000":
+    run_paths._run_dirs = scan_then_pause
+else:
+    run_paths._ALLOCATION_LOCK_TIMEOUT_SECONDS = 0.05
+    try:
+        premature_run = run_paths.allocate_run_dir(target)
+    except TimeoutError as error:
+        if "allocator lock" not in str(error):
+            raise
+        await_release("allocator lock timed out")
+    else:
+        raise AssertionError(f"allocated while the first process held the lock: {premature_run}")
+
 print(run_paths.allocate_run_dir(target))
 """
 
         def stop(process):
             if process.poll() is None:
                 process.kill()
-            process.communicate()
+            process.communicate(timeout=5)
 
         def start(suffix, children):
             process = subprocess.Popen(
@@ -370,15 +386,14 @@ print(run_paths.allocate_run_dir(target))
             first = start("f000", children)
             assert await_phase(first) == "scanned runs"
             second = start("1000", children)
-            second_phase = await_phase(second)
-            # If the second allocator bypasses the lock it has already taken
-            # a stale snapshot. Either way, finish the first allocation first.
+            # Keep the first snapshot pending until the real contender times
+            # out. After the first commits, retry the same allocation.
+            assert await_phase(second) == "allocator lock timed out"
             first_run = finish(first)
             second_run = finish(second)
 
         assert first_run == runs / "20260102T030405Z-f000"
         assert second_run == runs / "20260102T030405Z-f001"
-        assert second_phase == "lock blocked"
         assert sorted(path.name for path in runs.iterdir()) == [
             *old_ids[1:], first_run.name, second_run.name,
         ]
