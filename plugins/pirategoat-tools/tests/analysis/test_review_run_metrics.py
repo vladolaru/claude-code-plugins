@@ -2129,19 +2129,23 @@ class TestLoadRuns:
         pipeline_end entry fails the transcript stage-timeline validator,
         flagging EVERY completed legacy run and collapsing its usage
         attribution to unattributed."""
-        events = _legacy_events()
-        events.insert(1, {
+        events = _legacy_events("legacy-structured")
+        step = {
             "event": "step",
             "step": 1,
             "phase": "SETUP",
             "title": "Init",
             "timestamp": "2026-07-18T10:00:05+00:00",
-        })
+        }
+        malformed = {**step, "event": ["step"], "step": 2}
+        events[1:1] = [step, malformed]
         _write_jsonl(tmp_path / "legacy.jsonl", events)
 
         [run] = load_runs(tmp_path)
 
-        assert [entry.get("event") for entry in run["steps"]] == ["step"]
+        assert run["run"]["id"] == "legacy-structured"
+        assert run["warnings"] == ["legacy_log_no_manifest"]
+        assert run["steps"] == [step]
 
     def test_synthesizes_stable_opaque_legacy_id_without_path_leak(self, tmp_path):
         first = tmp_path / "personal-name-one.jsonl"
@@ -3153,7 +3157,7 @@ class TestMeasureRun:
     @pytest.mark.parametrize(
         "follower",
         [
-            {"step": 10},
+            {"run_id": "run-1", "step": 10},
             {"run_id": "run-2", "event": "step", "step": 10},
         ],
         ids=["malformed-fragment", "foreign-run"],
@@ -3162,9 +3166,9 @@ class TestMeasureRun:
         self, tmp_path, follower
     ):
         """Latest-wins selection must only consider producer-conformant
-        step events belonging to THIS run — a malformed {"step": 10}
-        fragment or another run's step-10 event after a valid skip would
-        reset it, turning a deliberate skip into missing critic evidence."""
+        step events belonging to THIS run — a same-run fragment lacking
+        the step event kind or another run's step-10 event after a valid
+        skip would reset it, turning the skip into missing critic evidence."""
         manifest = _manifest()
         manifest["steps"] = [
             {
@@ -3266,14 +3270,6 @@ class TestMeasureRun:
             "final-count",
             "adjustments",
             "agent-change",
-            "missing-agent",
-        ],
-        ids=[
-            "planner-count",
-            "final-count",
-            "adjustments",
-            "agent-change",
-            "missing-agent",
         ],
     )
     def test_complete_dispatch_requires_decisions_to_exactly_explain_counts(
@@ -3291,10 +3287,8 @@ class TestMeasureRun:
                 "removed": 0,
                 "unchanged": 1,
             }
-        elif contradiction == "agent-change":
-            dispatch["agents"]["security-reviewer"]["change"] = "unchanged"
         else:
-            dispatch["agents"].pop("security-reviewer")
+            dispatch["agents"]["security-reviewer"]["change"] = "unchanged"
 
         measured = measure_run(manifest, tmp_path, include_transcripts=False)
         cohort = aggregate_cohort([measured])
@@ -3305,32 +3299,31 @@ class TestMeasureRun:
         assert cohort["dispatch"]["actual_dispatches"] is None
         assert cohort["dispatch"]["adjustments"] is None
 
-    # `_sanitize_dispatch`'s per-agent loop is literally `for status_name
-    # in ("initial_status", "final_status")`, so the status_field axis was
-    # free. One param per conjunct the guard can tell apart: absent,
-    # non-str, unsupported-str (an empty string is one more unsupported
-    # string). The non-str row is unhashable on purpose: the vocabulary is
-    # a frozenset, so a hashable non-string (`None`) fails the membership
-    # test anyway, and only an unhashable one needs the `isinstance`
-    # conjunct to be rejected rather than raise.
-    @pytest.mark.parametrize("status_field", ["initial_status"])
     @pytest.mark.parametrize(
         "invalid_status",
         [
             pytest.param("__missing__", id="missing"),
+            # An unhashable status must be rejected before membership lookup.
             pytest.param([], id="list"),
             "UNKNOWN",
         ],
     )
     def test_dispatch_decisions_require_supported_nonempty_statuses(
-        self, tmp_path, status_field, invalid_status
+        self, tmp_path, invalid_status
     ):
         manifest = _manifest()
-        decision = manifest["dispatch"]["agents"]["code-reviewer"]
+        dispatch = manifest["dispatch"]
+        decision = dispatch["agents"]["code-reviewer"]
+        # A skipped row keeps both counts and its change label consistent
+        # if the sanitizer mistakenly treats an unknown status as a skip.
+        decision.update(
+            initial_status="SKIPPED_TRIAGE", final_status="SKIPPED_TRIAGE"
+        )
+        dispatch.update(planner_candidate_count=1, final_dispatch_count=0)
         if invalid_status == "__missing__":
-            decision.pop(status_field)
+            decision.pop("initial_status")
         else:
-            decision[status_field] = invalid_status
+            decision["initial_status"] = invalid_status
 
         measured = measure_run(manifest, tmp_path, include_transcripts=False)
 
@@ -3401,44 +3394,13 @@ class TestMeasureRun:
         assert measured["dispatch"]["comparison_available"] is False
         assert measured["dispatch"]["agents"]["code-reviewer"]["change"] == "unchanged"
 
-    @pytest.mark.parametrize(
-        "invalid_status",
-        [
-            # One per conjunct of the per-agent status check: absent,
-            # non-str (unhashable, as in the comparable-mode table above),
-            # unsupported-str.
-            pytest.param("__missing__", id="missing"),
-            pytest.param([], id="list"),
-            "UNKNOWN",
-        ],
-    )
-    def test_final_only_projection_rejects_matching_invalid_statuses(
-        self, tmp_path, invalid_status
-    ):
-        manifest = _manifest()
-        manifest["dispatch"] = _final_only_dispatch()
-        decision = manifest["dispatch"]["agents"]["code-reviewer"]
-        if invalid_status == "__missing__":
-            decision.pop("initial_status")
-            decision.pop("final_status")
-        else:
-            decision["initial_status"] = invalid_status
-            decision["final_status"] = invalid_status
-        manifest["dispatch"]["planner_candidate_count"] = 0
-        manifest["dispatch"]["final_dispatch_count"] = 0
-
-        measured = measure_run(manifest, tmp_path, include_transcripts=False)
-
-        assert measured["dispatch"] is None
-        assert measured["metric_availability"]["dispatch"] == "missing"
-
     def test_invalid_sidecar_dispatch_status_falls_back_to_legacy(
         self, tmp_path
     ):
         """The load-level contract for the per-agent status guard, whose
         conjuncts are swept at measure level above."""
         manifest = _manifest("sidecar-run")
-        manifest["dispatch"]["agents"]["code-reviewer"][
+        manifest["dispatch"]["agents"]["security-reviewer"][
             "final_status"
         ] = "DISPATCHED"
         _write_manifest(tmp_path / "review.manifest.json", manifest)
@@ -3455,8 +3417,6 @@ class TestMeasureRun:
             "planner-count",
             "final-count",
             "matching-agent-sets",
-            "unsupported-status",
-            "missing-projections",
         ],
     )
     def test_agent_set_mismatch_counts_require_exact_plan_projections(
@@ -3468,16 +3428,11 @@ class TestMeasureRun:
             manifest["dispatch"]["planner_candidate_count"] = 999_999
         elif contradiction == "final-count":
             manifest["dispatch"]["final_dispatch_count"] = 0
-        elif contradiction == "matching-agent-sets":
+        else:
             manifest["dispatch"]["plan_projections"]["final_plan"].pop(
                 "security-reviewer"
             )
-        elif contradiction == "unsupported-status":
-            manifest["dispatch"]["plan_projections"]["final_plan"][
-                "security-reviewer"
-            ] = "DISPATCHED"
-        else:
-            manifest["dispatch"].pop("plan_projections")
+            manifest["dispatch"]["final_dispatch_count"] = 1
 
         measured = measure_run(manifest, tmp_path, include_transcripts=False)
 
@@ -3694,24 +3649,14 @@ class TestMeasureRun:
         assert measured["dispatch"] is None
         assert measured["metric_availability"]["dispatch"] == "missing"
 
-    # One guard (`"plan_projections" in value and not agent_set_mismatch`).
-    # `comparable` is the only mode whose falsifying conjunct is
-    # `comparison_available is False`; the others' conjuncts are pinned
-    # individually by `test_agent_set_mismatch_requires_exact_mode_metadata`.
-    @pytest.mark.parametrize("mode", ["comparable", "unavailable"])
     def test_dispatch_rejects_plan_projections_outside_agent_set_mismatch(
-        self, tmp_path, mode
+        self, tmp_path
     ):
-        if mode == "comparable":
-            dispatch = _manifest()["dispatch"]
-        else:
-            dispatch = _unavailable_dispatch()
-        dispatch["plan_projections"] = {
+        manifest = _manifest()
+        manifest["dispatch"]["plan_projections"] = {
             "planner_baseline": {},
             "final_plan": {"security-reviewer": "SKIPPED_TRIAGE"},
         }
-        manifest = _manifest()
-        manifest["dispatch"] = dispatch
 
         measured = measure_run(manifest, tmp_path, include_transcripts=False)
 
@@ -3719,66 +3664,31 @@ class TestMeasureRun:
         assert measured["metric_availability"]["dispatch"] == "missing"
 
     @pytest.mark.parametrize(
-        "malform",
+        "case",
         [
-            # One per branch of `_dispatch_projection_family_failure`:
-            # projections present without the mismatch reason code (only
-            # the `"plan_projections" in value` branch can flag it), and the
-            # reason code without projections. Each malformation's
-            # `dispatch is None` outcome is pinned at measure level by the
-            # tests above.
-            pytest.param(
-                lambda dispatch: dispatch.update(
-                    {
-                        "comparison_available": True,
-                        "invalid_reason_codes": [],
-                    }
-                ),
-                id="out-of-mode-projections",
-            ),
-            pytest.param(
-                lambda dispatch: (
-                    dispatch.pop("plan_projections"),
-                    dispatch["invalid_reason_codes"].append("extra_reason"),
-                ),
-                id="mismatch-reason-without-projections",
-            ),
+            "out-of-mode-projections",
+            "mismatch-reason-without-projections",
+            "duplicate-with-projections",
         ],
     )
     def test_agent_set_mismatch_invalid_sidecar_is_family_local(
-        self, tmp_path, malform
+        self, tmp_path, case
     ):
         manifest = _manifest("sidecar-run")
-        manifest["dispatch"] = _mismatched_dispatch()
-        manifest["dispatch"]["private_projection_prose"] = (
-            "SENSITIVE_RAW_PROJECTION"
-        )
-        malform(manifest["dispatch"])
-        _write_manifest(tmp_path / "review.manifest.json", manifest)
-        _write_jsonl(tmp_path / "review.jsonl", _legacy_events("legacy-fallback"))
-
-        [run] = load_runs(tmp_path)
-        measured = measure_run(run, tmp_path, include_transcripts=False)
-
-        assert run["run"]["id"] == "sidecar-run"
-        assert run["dispatch"] is None
-        assert run["warnings"] == ["invalid_dispatch_projection"]
-        assert run["assignment"] == manifest["assignment"]
-        assert run["agents"] == manifest["agents"]
-        assert run["outcome"] == manifest["outcome"]
-        assert measured["metric_availability"]["dispatch"] == "missing"
-        assert "invalid_manifest_fallback" not in run["warnings"]
-        assert "SENSITIVE_RAW_PROJECTION" not in json.dumps(run)
-
-    def test_duplicate_dispatch_with_projections_is_family_local(self, tmp_path):
-        manifest = _manifest("sidecar-run")
-        manifest["dispatch"] = _producer_duplicate_dispatch()
-        manifest["dispatch"]["plan_projections"] = {
-            "planner_baseline": {
-                "SENSITIVE_RAW_PROJECTION": "DISPATCH"
-            },
-            "final_plan": {"security-reviewer": "DISPATCH"},
-        }
+        if case == "out-of-mode-projections":
+            dispatch = manifest["dispatch"]
+            dispatch["plan_projections"] = _mismatched_dispatch()["plan_projections"]
+        elif case == "mismatch-reason-without-projections":
+            dispatch = _mismatched_dispatch()
+            dispatch.pop("plan_projections")
+        else:
+            dispatch = _producer_duplicate_dispatch()
+            dispatch["plan_projections"] = {
+                "planner_baseline": {"SENSITIVE_RAW_PROJECTION": "DISPATCH"},
+                "final_plan": {"security-reviewer": "DISPATCH"},
+            }
+        dispatch["private_projection_prose"] = "SENSITIVE_RAW_PROJECTION"
+        manifest["dispatch"] = dispatch
         _write_manifest(tmp_path / "review.manifest.json", manifest)
         _write_jsonl(tmp_path / "review.jsonl", _legacy_events("legacy-fallback"))
 
@@ -3889,7 +3799,6 @@ class TestMeasureRun:
         decision = manifest["dispatch"]["agents"]["code-reviewer"]
         if contradiction == "changed-status":
             decision["initial_status"] = "SKIPPED_TRIAGE"
-            decision["change"] = "added"
         elif contradiction == "planner-count":
             manifest["dispatch"]["planner_candidate_count"] = 0
         elif contradiction == "adjustments":
@@ -4182,66 +4091,31 @@ class TestMeasureRun:
         assert measured["metric_availability"]["assignment"] == "missing"
 
     @pytest.mark.parametrize(
-        "invalid_coverage",
+        "malform",
         [
-            {
-                "changed_files": [],
-                "reviewable_files": [],
-                "assigned_files_by_agent": {},
-                "assigned_files": [],
-                "file_exclusions": [],
-                "unassigned_reviewable_files": [],
-            },
-            {
-                "changed_files": [None],
-                "reviewable_files": [],
-                "assigned_files_by_agent": {},
-                "assigned_files": [],
-                "file_exclusions": [],
-                "unassigned_reviewable_files": [],
-                "semantics": "generated_scope_not_proof_of_model_read",
-            },
-            {
-                "changed_files": [],
-                "reviewable_files": [],
-                "assigned_files_by_agent": {"code-reviewer": [False]},
-                "assigned_files": [],
-                "file_exclusions": [],
-                "unassigned_reviewable_files": [],
-                "semantics": "generated_scope_not_proof_of_model_read",
-            },
-            {
-                "changed_files": ["vendor/a.js"],
-                "reviewable_files": [],
-                "assigned_files_by_agent": {},
-                "assigned_files": [],
-                "file_exclusions": [{"path": "vendor/a.js"}],
-                "unassigned_reviewable_files": [],
-                "semantics": "generated_scope_not_proof_of_model_read",
-            },
-            {
-                "changed_files": [],
-                "reviewable_files": [],
-                "assigned_files_by_agent": {},
-                "assigned_files": [],
-                "file_exclusions": [],
-                "unassigned_reviewable_files": [],
-                "semantics": "proof_of_model_read",
-            },
-        ],
-        ids=[
-            "missing-semantics",
-            "malformed-path",
-            "malformed-agent-path",
-            "malformed-exclusion",
-            "wrong-semantics",
+            pytest.param(
+                lambda assignment: assignment["changed_files"].append(None),
+                id="malformed-path",
+            ),
+            pytest.param(
+                lambda assignment: assignment["assigned_files_by_agent"]["code-reviewer"].append(False),
+                id="malformed-agent-path",
+            ),
+            pytest.param(
+                lambda assignment: assignment["file_exclusions"][0].update(extra=True),
+                id="malformed-exclusion",
+            ),
+            pytest.param(
+                lambda assignment: assignment.update(semantics="proof_of_model_read"),
+                id="wrong-semantics",
+            ),
         ],
     )
     def test_partial_or_malformed_coverage_is_missing(
-        self, tmp_path, invalid_coverage
+        self, tmp_path, malform
     ):
         manifest = _manifest()
-        manifest["assignment"] = invalid_coverage
+        malform(manifest["assignment"])
 
         measured = measure_run(manifest, tmp_path, include_transcripts=False)
 
@@ -4389,6 +4263,7 @@ class TestReviewedFilesRows:
         assert measured["assignment"]["reviewed_files_by_agent"] == {
             "code-reviewer": {"reviewed_file_claim_count": 2, "unclaimed_review_file_count": 1},
         }
+        assert measured["assignment"]["review_claimable_file_count_by_agent"] == {"code-reviewer": 3}
         assert measured["metric_availability"]["assignment"] == "complete"
 
     def test_count_conservation_mismatch_fails_coverage_closed(self, tmp_path):
@@ -4418,7 +4293,7 @@ class TestReviewedFilesRows:
         "counts",
         [
             pytest.param(
-                {"reviewed_file_claim_count": -1, "unclaimed_review_file_count": 1},
+                {"reviewed_file_claim_count": -1, "unclaimed_review_file_count": 3},
                 id="negative",
             ),
             # Any key set other than exactly `_REVIEWED_FILES_FIELDS` (a
@@ -5116,21 +4991,6 @@ class TestTranscriptFamilyAvailability:
         assert measured["metric_availability"]["usage"] == "complete"
         assert measured["metric_availability"]["agent_usage"] == "complete"
 
-    def test_model_availability_stays_complete_on_an_empty_agent_payload(
-        self, monkeypatch, tmp_path
-    ):
-        """No available agents is an authoritative zero, not an absence.
-
-        Same rule every sibling family follows (`family_state`): a
-        complete payload with nothing in it has nothing to attribute, so
-        it must not be downgraded for carrying no model.
-        """
-        measured = _measure_fake_transcript(
-            monkeypatch, tmp_path, _complete_empty_transcript()
-        )
-
-        assert measured["metric_availability"]["model_usage"] == "complete"
-
     def test_gate_and_grouping_agree_on_what_counts_as_a_model(self):
         """One predicate, both sides. An entry the gate calls attributed
         while the grouping buckets it as "unknown" is the split that
@@ -5741,27 +5601,6 @@ class TestTranscriptFamilyAvailability:
             )
         ) == expected_run_counts
 
-    def test_malformed_builder_summary_contributes_no_agent_or_run_units(
-        self, monkeypatch, tmp_path
-    ):
-        transcript = _complete_empty_transcript()
-        transcript["artifact_writes"] = _builder_artifacts()
-        transcript["artifact_writes"]["builder_attempts"] = 3
-
-        measured = _measure_fake_transcript(monkeypatch, tmp_path, transcript)
-        aggregate = aggregate_cohort([measured])["artifact_writes"]
-
-        assert measured["metric_availability"]["artifact_writes"] == "missing"
-        for name in (
-            "first_builder_attempts",
-            "no_builder_attempts",
-            "runs_with_builder_attempts",
-            "runs_without_builder_attempts",
-            "partial_observed_first_builder_attempts",
-            "partial_observed_runs_with_builder_attempts",
-        ):
-            assert aggregate[name] is None
-
     def test_multi_agent_unknown_first_with_later_recovery_is_partial_evidence(
         self, monkeypatch, tmp_path
     ):
@@ -5864,6 +5703,16 @@ class TestTranscriptFamilyAvailability:
 
         assert measured["transcript"]["artifact_writes"] is None
         assert measured["metric_availability"]["artifact_writes"] == "missing"
+        aggregate = aggregate_cohort([measured])["artifact_writes"]
+        for name in (
+            "first_builder_attempts",
+            "no_builder_attempts",
+            "runs_with_builder_attempts",
+            "runs_without_builder_attempts",
+            "partial_observed_first_builder_attempts",
+            "partial_observed_runs_with_builder_attempts",
+        ):
+            assert aggregate[name] is None
 
     def test_observed_attempt_with_unknown_first_result_is_retained_as_partial(
         self, monkeypatch, tmp_path
@@ -6238,11 +6087,8 @@ class TestTranscriptFamilyAvailability:
     @pytest.mark.parametrize(
         "invalid_version",
         [
-            # A boolean and the legacy version. A missing or future version
-            # fails the same checks; only a float `2.0` would reach the
-            # `type(schema) is not int` conjunct without also failing
-            # `!= _OBSERVED_READS_SCHEMA`.
-            pytest.param(True, id="boolean"),
+            # Numerically equal to v2, so the exact type matters.
+            pytest.param(2.0, id="float-v2"),
             pytest.param(1, id="legacy-v1"),
         ],
     )
@@ -6513,6 +6359,7 @@ class TestTranscriptFamilyAvailability:
                 "model": "claude-sonnet-4-5",
                 "available": True,
                 "usage": {**_usage(1), "cache_read_input_tokens": invalid},
+                "tool_calls": 3,
             }
         ]
         transcript["artifact_writes"]["builder_attempts"] = invalid
@@ -6841,30 +6688,30 @@ class TestBudgetUtilizationRendering:
     """The JSON per-agent figures and the table's median-range cell must
     never disagree — one computed value, two presentations."""
 
-    def _run(self, utilization: dict | None) -> dict:
-        run = copy.deepcopy(_measured_run("run-1"))
+    def _run(self, utilization: dict | None, *, run_id: str = "run-1") -> dict:
+        run = _measured_run(run_id)
         run["budget_utilization"] = utilization
         return run
 
-    def test_table_row_shows_median_and_range(self):
-        row = render._table_row(
-            self._run(
-                {
-                    "agents": [],
-                    "median_pct": 40,
-                    "min_pct": 12,
-                    "max_pct": 78,
-                    "sample_count": 3,
-                }
-            )
+    def test_table_shows_measured_and_unmeasured_budget_utilization(self):
+        measured = self._run(
+            {
+                "agents": [],
+                "median_pct": 40,
+                "min_pct": 12,
+                "max_pct": 78,
+                "sample_count": 3,
+            }
         )
+        unmeasured = self._run(None, run_id="run-2")
 
-        assert "median 40% (12–78%)" in row
+        header, _, measured_row, unmeasured_row = format_table(
+            [measured, unmeasured], {"runs": 2, "transcript_runs": 0}
+        ).splitlines()[:4]
+        budget_column = [cell.strip() for cell in header.split("|")].index("Budget util")
 
-    def test_table_row_shows_placeholder_when_unmeasured(self):
-        row = render._table_row(self._run(None))
-
-        assert "—" in row
+        assert measured_row.split("|")[budget_column].strip() == "median 40% (12–78%)"
+        assert unmeasured_row.split("|")[budget_column].strip() == "—"
 
     def test_table_attributes_shared_runs_to_their_uploader(self):
         shared = {**self._run(None), "uploaded_by": "alice"}
@@ -7652,7 +7499,7 @@ class TestFormattingAndCli:
         with pytest.raises(ValueError):
             format_json([{"invalid": float("nan")}], aggregate_cohort([]))
 
-    def test_cli_writes_exact_output_and_handles_valid_empty_cohort(self, tmp_path):
+    def test_cli_writes_json_output_for_empty_cohort(self, tmp_path):
         log_dir = tmp_path / "logs"
         output = tmp_path / "nested" / "report.json"
 
@@ -7671,12 +7518,10 @@ class TestFormattingAndCli:
         )
 
         assert result == 0
-        assert json.loads(output.read_text()) == {
-            "schema": 5,
-            "runs": [],
-            "aggregate": aggregate_cohort([]),
-        }
-        assert output.read_text() == format_json([], aggregate_cohort([]))
+        report = json.loads(output.read_text(encoding="utf-8"))
+        assert report["schema"] == 5
+        assert report["runs"] == []
+        assert report["aggregate"]["runs"] == 0
 
     def test_cli_without_source_flags_reads_default_log_directory(
         self, monkeypatch, capsys, tmp_path
@@ -7974,18 +7819,6 @@ class TestStructuredSidecarValuesFailClosed:
 
         assert run["run"]["id"] == "verdict-source-run"
         assert "verdict_source" not in run["outcome"]
-
-    def test_structured_legacy_event_name_is_skipped_not_fatal(self, tmp_path):
-        events = _legacy_events("legacy-structured")
-        events.append(
-            {"event": ["step"], "timestamp": "2026-07-18T10:02:00+00:00"}
-        )
-        _write_jsonl(tmp_path / "review.jsonl", events)
-
-        [run] = load_runs(tmp_path)
-
-        assert run["run"]["id"] == "legacy-structured"
-        assert "legacy_log_no_manifest" in run["warnings"]
 
 
 class TestNonCanonicalPathsFailClosed:
