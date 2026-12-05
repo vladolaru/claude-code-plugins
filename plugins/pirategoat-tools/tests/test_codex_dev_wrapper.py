@@ -202,17 +202,24 @@ def test_a_second_profile_is_refused_before_anything_is_written(run_wrapper, cod
 
 
 def test_clean_removes_the_copy_and_the_profile_and_nothing_else(run_wrapper, codex_home):
-    released = codex_home / "plugins" / "cache" / MARKETPLACE / "pirategoat-tools" / "1.0.0"
-    released.mkdir(parents=True)
-    (released / "keep.txt").write_text("x")
-    run_wrapper()
+    cache = codex_home / "plugins" / "cache"
+    dev_cache = cache / f"{MARKETPLACE}-dev"
+    installed = dev_cache / "pirategoat-tools" / VERSION
+    installed.mkdir(parents=True)
+    (installed / ".dev-source").write_text("source: development checkout\n")
+    profile = codex_home / f"{PROFILE}.config.toml"
+    profile.write_text(f'[plugins."pirategoat-tools@{MARKETPLACE}-dev"]\nenabled = true\n')
+    released_file = cache / MARKETPLACE / "pirategoat-tools" / "1.0.0" / "keep.txt"
+    released_file.parent.mkdir(parents=True)
+    released_file.write_text("released plugin\n")
 
-    result, _ = run_wrapper("--clean")
+    result, argv = run_wrapper("--clean")
 
     assert result.returncode == 0, result.stderr
-    assert not (codex_home / "plugins" / "cache" / f"{MARKETPLACE}-dev").exists()
-    assert not (codex_home / f"{PROFILE}.config.toml").exists()
-    assert (released / "keep.txt").is_file()
+    assert argv is None
+    assert not dev_cache.exists()
+    assert not profile.exists()
+    assert released_file.read_text() == "released plugin\n"
     assert (codex_home / "config.toml").read_text() == USER_CONFIG
 
 
