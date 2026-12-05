@@ -60,6 +60,17 @@ def _next_step(stdout):
     return int(match.group(1))
 
 
+def _plan(reviewable, *, dispatched=False):
+    """A dispatch plan: every registry row skipped unless `dispatched`."""
+    return {
+        "agents": [
+            {"name": "security-reviewer", "status": "SKIPPED"},
+            {"name": "repo-reviewer", "status": "DISPATCH" if dispatched else "SKIPPED"},
+        ],
+        "scope_summary": {"reviewable_files": reviewable, "total_files": 1},
+    }
+
+
 class TestStepFiveSettlesReviewability:
     def test_a_lockfile_only_change_records_the_abstention(
         self, pipeline_mod, tmp_path, monkeypatch
@@ -73,15 +84,34 @@ class TestStepFiveSettlesReviewability:
         skipped = {entry["step"]: entry["condition"] for entry in state["skipped_steps"]}
         assert skipped.get(6) == "has_reviewable_files"
 
-    def test_a_reviewable_rerun_retires_the_stale_abstention(self, tmp_path):
+    @pytest.mark.parametrize("planner_ok, plan", [
+        pytest.param(True, None, id="planner-left-no-plan"),
+        pytest.param(False, _plan(0), id="planner-failed-over-an-earlier-empty-plan"),
+        pytest.param(True, _plan(0, dispatched=True), id="a-reviewer-finds-its-own-scope"),
+        pytest.param(True, _plan(2), id="reviewable-files"),
+    ])
+    def test_only_this_attempts_plan_with_no_one_to_dispatch_abstains(
+        self, tmp_path, monkeypatch, planner_ok, plan
+    ):
+        """Anything else is an ordinary review, and retires a rerun's stale
+        abstention: an earlier attempt's plan must not end this run, and a
+        reviewer the plan dispatches (a repo reviewer with no `applies_to`
+        finds its own scope) must not be dropped."""
         out = str(tmp_path)
         findings_save.save_not_applicable(out, "1", REASON)
-        state = {"nothing_reviewable": {"skip_reason": REASON}}
-
-        orchestration_mod._settle_reviewability(
-            {}, state, {}, out,
-            {"scope_summary": {"reviewable_files": 2, "total_files": 2}},
+        if plan is not None:
+            plan_path = run_paths.artifact_path(out, "dispatch_plan")
+            plan_path.parent.mkdir(exist_ok=True)
+            plan_path.write_text(json.dumps(plan))
+        monkeypatch.setattr(
+            orchestration_mod, "_run_subprocess", lambda *a, **k: ("", planner_ok)
         )
+        state = {
+            "nothing_reviewable": {"skip_reason": REASON},
+            "resolved_params": {"git_range": "HEAD~1..HEAD"},
+        }
+
+        orchestration_mod._orchestrate_step_5("full", {}, state, {}, out)
 
         assert "nothing_reviewable" not in state
         assert not run_paths.artifact_path(out, "review_findings_json").exists()
@@ -98,11 +128,6 @@ class TestStepFiveSettlesReviewability:
         )
 
         assert run_paths.artifact_path(out, "review_findings_json").exists()
-
-    def test_no_plan_is_not_an_early_exit(self, tmp_path):
-        state = {}
-        orchestration_mod._settle_reviewability({}, state, {}, str(tmp_path), None)
-        assert "nothing_reviewable" not in state
 
 
 @pytest.fixture

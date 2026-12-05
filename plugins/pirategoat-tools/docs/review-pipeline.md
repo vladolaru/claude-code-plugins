@@ -47,7 +47,7 @@ Command (thin wrapper: pr-review.md, full-code-review.md, code-review.md)
       └─ Step 11, two passes (see below)
 ```
 
-A run with nothing reviewable abstains. The planner's `scope_summary.reviewable_files` is zero, so step 5 records the ledger with verdict `not_applicable` and the noise files as its `skip_reason`; steps 7 and 11 run (and 12 in interactive mode), and step 11 publishes `NOT_APPLICABLE`, which neither approves nor asks for changes. Step 7's briefing has no wait, since no reviewer was dispatched, and `pipeline.py` refuses a routed-around step (6, 8, 9 or 10) invoked by hand with an error naming the step to run next, so a stray step 8 can never reconcile over the abstention.
+A run with nothing reviewable abstains. The planner's `scope_summary.reviewable_files` is zero and its plan dispatches no reviewer (a repo reviewer with no `applies_to` still runs), so step 5 records the ledger with verdict `not_applicable` and the noise files as its `skip_reason`; steps 7 and 11 run (and 12 in interactive mode), and step 11 publishes `NOT_APPLICABLE`, which neither approves nor asks for changes. Step 7's briefing has no wait, since no reviewer was dispatched, and `pipeline.py` refuses a routed-around step (6, 8, 9 or 10) invoked by hand with an error naming the step to run next, so a stray step 8 can never reconcile over the abstention.
 
 `pipeline.py` is the executable facade: conditions, routing, state I/O, output formatting, telemetry and Git identity, and the CLI. All three review commands call it with `--mode`, and the generated Codex adapters add `--host codex`.
 

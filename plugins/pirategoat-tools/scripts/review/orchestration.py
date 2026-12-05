@@ -1254,6 +1254,10 @@ def _orchestrate_step_5(mode, config, state, context, output_dir):
     # Run plan_dispatch.py to determine which agents to dispatch
     git = context.get("git", {})
     git_range = state.get("resolved_params", {}).get("git_range") or git.get("git_range", "")
+    plan = None
+    state["dispatch_plan_summary"] = {}
+    state["dispatch_plan_agents"] = []
+    state["dispatch_plan_warnings"] = []
     if git_range:
         planner_cmd = [
             sys.executable, str(SCRIPTS_DIR / "plan_dispatch.py"),
@@ -1272,45 +1276,36 @@ def _orchestrate_step_5(mode, config, state, context, output_dir):
         if config.get("quick"):
             planner_cmd.append("--quick")
 
-        stdout, ok = _run_subprocess(planner_cmd, timeout=60)
+        _stdout, ok = _run_subprocess(planner_cmd, timeout=60)
 
-        plan_path = artifact_path(output_dir, "dispatch_plan")
-        if os.path.isfile(plan_path):
-            try:
-                plan = load_dispatch_plan(plan_path)
-                if ok:
-                    _preserve_initial_dispatch_plan(output_dir, plan)
-                agents = plan["agents"]
-                state["dispatch_plan_summary"] = _dispatch_plan_summary(agents)
-                # Store agent details for human-readable step 5 summary
-                state["dispatch_plan_agents"] = [
-                    {
-                        "name": a["name"],
-                        "focus": a.get("focus", ""),
-                        "status": a.get("status", ""),
-                        "reason": a.get("reason", ""),
-                    }
-                    for a in agents
-                ]
-                # Surface coverage warnings (e.g. unrecognized source language).
-                state["dispatch_plan_warnings"] = plan.get("warnings", [])
-                _settle_reviewability(config, state, context, output_dir, plan)
-            # A malformed or unreadable plan raises on purpose; only a plan
-            # removed since the existence check reads as no plan.
-            except FileNotFoundError:
-                state["dispatch_plan_summary"] = {}
-                state["dispatch_plan_agents"] = []
-                state["dispatch_plan_warnings"] = []
-                _settle_reviewability(config, state, context, output_dir, None)
-        else:
-            # The planner left no plan: no count, so no early exit, and no
-            # earlier attempt's abstention survives into this run.
-            _settle_reviewability(config, state, context, output_dir, None)
-    else:
-        state["dispatch_plan_summary"] = {}
-        state["dispatch_plan_agents"] = []
-        state["dispatch_plan_warnings"] = []
-        _settle_reviewability(config, state, context, output_dir, None)
+        # A malformed or unreadable plan raises on purpose; only a plan
+        # that is not there reads as no plan.
+        try:
+            loaded = load_dispatch_plan(artifact_path(output_dir, "dispatch_plan"))
+        except FileNotFoundError:
+            loaded = None
+        if loaded is not None:
+            agents = loaded["agents"]
+            state["dispatch_plan_summary"] = _dispatch_plan_summary(agents)
+            # Store agent details for human-readable step 5 summary
+            state["dispatch_plan_agents"] = [
+                {
+                    "name": a["name"],
+                    "focus": a.get("focus", ""),
+                    "status": a.get("status", ""),
+                    "reason": a.get("reason", ""),
+                }
+                for a in agents
+            ]
+            # Surface coverage warnings (e.g. unrecognized source language).
+            state["dispatch_plan_warnings"] = loaded.get("warnings", [])
+            if ok:
+                _preserve_initial_dispatch_plan(output_dir, loaded)
+                plan = loaded
+
+    # Only this attempt's plan may end the run: a plan the planner did not
+    # just write is an earlier attempt's, over a range that may have changed.
+    _settle_reviewability(config, state, context, output_dir, plan)
 
     return context
 
@@ -1356,18 +1351,23 @@ def _retire_not_applicable_ledger(output_dir):
 
 
 def _settle_reviewability(config, state, context, output_dir, plan):
-    """Record the run's abstention when the planner found nothing reviewable.
+    """Record the run's abstention when this attempt's plan has no reviewer.
 
-    `scope_summary.reviewable_files` is the planner's deterministic count
-    after noise filtering. Zero means no reviewer has anything to read and
-    `dispatch_adjust.py` refuses to revive a `no_domain_files` skip, so
-    the run ends here: the ledger records `not_applicable` and the router
-    skips dispatch, reconciliation, the record step and the critic. Any
-    other count, or no plan at all, is an ordinary review.
+    `plan` is the plan the planner just wrote, or None. The run abstains
+    only when its `scope_summary.reviewable_files`, the planner's count
+    after noise filtering, is zero AND it dispatches no one: a reviewer
+    that finds its own scope (a repo reviewer with no `applies_to`) still
+    runs on a noise-only range, and `dispatch_adjust.py` refuses to revive
+    a `no_domain_files` skip. An abstaining run ends here: the ledger
+    records `not_applicable` and the router skips dispatch,
+    reconciliation, the record step and the critic. Anything else is an
+    ordinary review, and retires a rerun's stale abstention.
     """
     summary = plan.get("scope_summary") if isinstance(plan, dict) else None
     reviewable = summary.get("reviewable_files") if isinstance(summary, dict) else None
-    if reviewable != 0:
+    if reviewable != 0 or any(
+        agent["status"] in DISPATCHED_STATUSES for agent in plan["agents"]
+    ):
         state.pop(NOTHING_REVIEWABLE_STATE_KEY, None)
         _retire_not_applicable_ledger(output_dir)
         return
