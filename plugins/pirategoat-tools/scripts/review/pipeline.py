@@ -1052,6 +1052,8 @@ def main():
     # are replaced, never accumulated. A step-5 rerun that turns a noise-only
     # range reviewable must not leave the abstention's skips behind, and a
     # re-invoked step records each passed-over step once.
+    # Every recorded entry is a dict this block wrote: the pipeline is the
+    # state file's only writer, and no released version wrote another shape.
     #
     # This is a second write_state, and that is a choice rather than a
     # constraint: nothing between the two writes touches disk or can
