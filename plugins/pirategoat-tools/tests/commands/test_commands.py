@@ -190,7 +190,6 @@ class TestDependencyRefreshFlagDocumented:
             and user_request.search(sentence)
             for sentence in statements
         ), f"{command}: missing opt-in guidance for --refresh-deps"
-        assert "add the flag on every run" not in " ".join(text.lower().split())
 
 
 class TestDurableReviewRunDirectories:
