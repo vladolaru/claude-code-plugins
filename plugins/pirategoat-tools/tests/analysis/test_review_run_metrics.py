@@ -3300,30 +3300,33 @@ class TestMeasureRun:
         assert cohort["dispatch"]["adjustments"] is None
 
     @pytest.mark.parametrize(
-        "invalid_status",
+        "final_only,invalid_status",
         [
-            pytest.param("__missing__", id="missing"),
+            pytest.param(False, "__missing__", id="missing"),
             # An unhashable status must be rejected before membership lookup.
-            pytest.param([], id="list"),
-            "UNKNOWN",
+            pytest.param(False, [], id="list"),
+            pytest.param(False, "UNKNOWN", id="UNKNOWN"),
+            pytest.param(True, [], id="final-only-list"),
+            pytest.param(True, "UNKNOWN", id="final-only-UNKNOWN"),
         ],
     )
     def test_dispatch_decisions_require_supported_nonempty_statuses(
-        self, tmp_path, invalid_status
+        self, tmp_path, final_only, invalid_status
     ):
         manifest = _manifest()
-        dispatch = manifest["dispatch"]
+        dispatch = _final_only_dispatch() if final_only else manifest["dispatch"]
         decision = dispatch["agents"]["code-reviewer"]
         # A skipped row keeps both counts and its change label consistent
         # if the sanitizer mistakenly treats an unknown status as a skip.
-        decision.update(
-            initial_status="SKIPPED_TRIAGE", final_status="SKIPPED_TRIAGE"
+        decision["final_status"] = invalid_status if final_only else "SKIPPED_TRIAGE"
+        dispatch.update(
+            planner_candidate_count=0 if final_only else 1, final_dispatch_count=0
         )
-        dispatch.update(planner_candidate_count=1, final_dispatch_count=0)
         if invalid_status == "__missing__":
             decision.pop("initial_status")
         else:
             decision["initial_status"] = invalid_status
+        manifest["dispatch"] = dispatch
 
         measured = measure_run(manifest, tmp_path, include_transcripts=False)
 
@@ -3649,10 +3652,13 @@ class TestMeasureRun:
         assert measured["dispatch"] is None
         assert measured["metric_availability"]["dispatch"] == "missing"
 
+    @pytest.mark.parametrize("mode", ["comparable", "unavailable"])
     def test_dispatch_rejects_plan_projections_outside_agent_set_mismatch(
-        self, tmp_path
+        self, tmp_path, mode
     ):
         manifest = _manifest()
+        if mode == "unavailable":
+            manifest["dispatch"] = _unavailable_dispatch()
         manifest["dispatch"]["plan_projections"] = {
             "planner_baseline": {},
             "final_plan": {"security-reviewer": "SKIPPED_TRIAGE"},
@@ -3681,6 +3687,7 @@ class TestMeasureRun:
         elif case == "mismatch-reason-without-projections":
             dispatch = _mismatched_dispatch()
             dispatch.pop("plan_projections")
+            dispatch["invalid_reason_codes"].append("extra_reason")
         else:
             dispatch = _producer_duplicate_dispatch()
             dispatch["plan_projections"] = {
@@ -7522,6 +7529,7 @@ class TestFormattingAndCli:
         assert report["schema"] == 5
         assert report["runs"] == []
         assert report["aggregate"]["runs"] == 0
+        assert report["aggregate"] == aggregate_cohort([])
 
     def test_cli_without_source_flags_reads_default_log_directory(
         self, monkeypatch, capsys, tmp_path
