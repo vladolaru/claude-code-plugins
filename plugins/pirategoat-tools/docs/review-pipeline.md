@@ -16,6 +16,9 @@ Command (thin wrapper: pr-review.md, full-code-review.md, code-review.md)
       ├─ Step 3: review/context.py → review-context.json
       ├─ Step 5: review/plan_dispatch.py → dispatch-plan.json (+ dispatch-plan.initial.json);
       │          the orchestrator adjusts it only through review/dispatch_adjust.py
+      │   Nothing reviewable (every changed file is noise)? Step 5 writes the
+      │   run's not_applicable ledger via findings_save.save_not_applicable,
+      │   and the router skips steps 6, 8, 9 and 10 (has_reviewable_files)
       │
       ├─ Step 6: for each agent (parallel):
       │   └─ review/agent/bootstrap.py
@@ -44,6 +47,8 @@ Command (thin wrapper: pr-review.md, full-code-review.md, code-review.md)
       └─ Step 11, two passes (see below)
 ```
 
+A run with nothing reviewable abstains. The planner's `scope_summary.reviewable_files` is zero, so step 5 records the ledger with verdict `not_applicable` and the noise files as its `skip_reason`; steps 7, 11 and 12 run, and step 11 publishes `NOT_APPLICABLE`, which neither approves nor asks for changes.
+
 `pipeline.py` is the executable facade: conditions, routing, state I/O, output formatting, telemetry and Git identity, and the CLI. All three review commands call it with `--mode`, and the generated Codex adapters add `--host codex`.
 
 ## Step 9: reconciliation verification
@@ -56,7 +61,7 @@ Before reconciliation, step 8 checks dispatched agents through `review/agents_st
 
 ## Step 11: two-pass publication
 
-Step 11 is re-entrant by design. The first pass records `publication_pending: true`, fingerprints the exact record and ledger bytes plus the terminal presentation facts, blocks progress, leaves step 11 out of `completed_steps`, and writes no `pipeline-result.json`; a missing `review-report.md` is the expected handoff state, not a degradation. The blocking briefing has the orchestrator author `review-report.md` once from the settled record and re-run step 11. The second pass repeats settlement idempotently, publishes atomically only when settlement still matches the prepared fingerprint and the report is not byte-identical to one already rejected as stale, writes `pipeline-result.json` with that exact `report_path`, closes the handoff, and only then completes the step (bot mode ends; interactive mode routes to step 12). A changed source, an unchanged stale report, or a pre-existing unbound report regenerates the handoff instead of exposing a terminal marker.
+Step 11 is re-entrant by design. The first pass records `publication_pending: true`, fingerprints the exact record and ledger bytes plus the terminal presentation facts, blocks progress, leaves step 11 out of `completed_steps`, and writes no `pipeline-result.json`; a missing `review-report.md` is the expected handoff state, not a degradation. The blocking briefing has the orchestrator author `review-report.md` once from the settled record and re-run step 11. The second pass repeats settlement idempotently, publishes atomically only when settlement still matches the prepared fingerprint and the report is not byte-identical to one already rejected as stale, writes `pipeline-result.json` with that exact `report_path`, closes the handoff, and only then completes the step (bot mode ends; interactive mode routes to step 12). A changed source, an unchanged stale report, or a pre-existing unbound report regenerates the handoff instead of exposing a terminal marker. A run with nothing reviewable goes through the same two passes: the ledger is the pipeline's `not_applicable` abstention, the report is a short note that nothing was reviewed and why, and the run publishes `NOT_APPLICABLE` as a success, with no critic degradation because no critic was dispatched.
 
 The first pass also reads `critic_adjustments.adjudication_state()`: a REVISE (or corrections-carrying STAND) proposal never adjudicated is recorded as a degradation, never applied on the orchestrator's behalf. Step-11-owned degradation records carry stable producer codes across the handoff in first-seen order and project back to the public string-list contract; fingerprints use those ordered identities rather than prose. The one mutating measurement, the probe-residue sweep, accumulates removed paths in `worktree-hygiene.json`; a private hash of the sorted unique path set makes any newly swept path invalidate the prepared report without exposing path provenance.
 
