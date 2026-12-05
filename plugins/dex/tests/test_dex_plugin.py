@@ -68,16 +68,17 @@ def _read_command(filename: str) -> str:
 
 def _command_step(content: str, number: str) -> str:
     match = re.search(
-        rf"^## Step {re.escape(number)}: [^\n]+\n(.*?)(?=^## |\Z)",
+        rf"^##[ \t]+Step[ \t]+{re.escape(number)}(?!\w|\.\d)[^\n]*\n(.*?)(?=^##[ \t]|\Z)",
         content,
         re.MULTILINE | re.DOTALL,
     )
     assert match, f"Missing command step {number}"
-    return match[1]
+    # Ignore inline Markdown emphasis in the authored step text.
+    return re.sub(r"(?<!\w)(\*{1,2}|_{1,2})(?=\S)(.+?)(?<=\S)\1(?!\w)", r"\2", match[1])
 
 
 def _question_options(step: str) -> dict[str, str]:
-    return dict(re.findall(r"^- \*\*(.+?)\*\* — (.+)$", step, re.MULTILINE))
+    return dict(re.findall(r"^[+*-][ \t]+(.+?)[ \t]+[—–-][ \t]+(.+)$", step, re.MULTILINE))
 
 
 def _parse_frontmatter(content: str) -> dict:
@@ -471,11 +472,11 @@ class TestGrokRouter:
 
     def test_decision_uses_decision_format(self):
         delegation = _command_step(_read_command("grok.md"), "4")
-        decisions = re.findall(r"^- \*\*Decision\*\*\s*→\s*(.+)$", delegation, re.MULTILINE)
+        decisions = re.findall(r"^[+*-][ \t]+Decision[ \t]*→[ \t]*(.+)$", delegation, re.MULTILINE)
         assert len(decisions) == 1, "grok.md: expected one Decision delegation"
         decision = decisions[0]
         assert "Execute the `/dex:learn` flow" in decision
-        assert "use the **Decision Format** from the `knowledge-capture` skill" in decision
+        assert "use the Decision Format from the `knowledge-capture` skill" in decision
         assert "write to `.claude/docs/decisions/`" in decision
         assert "skip the promotion step" in decision
 
@@ -530,7 +531,10 @@ class TestInitCommand:
         # Execute only mkdir -p and mv with paths inside the disposable project.
         # Pass argv directly to keep the Markdown fragment out of shell evaluation.
         path = r"<root>/[a-zA-Z0-9._/-]+"
-        operands = re.fullmatch(rf"mkdir -p ({path}) && mv ({path}) ({path})", fragment[1])
+        operands = re.fullmatch(
+            rf"mkdir[ \t]+-p[ \t]+({path})[ \t]*&&[ \t]*mv[ \t]+({path})[ \t]+({path})",
+            fragment[1].strip(),
+        )
         assert operands, f"Unexpected migration fragment: {fragment[1]}"
         parent, source, destination = (
             tmp_path / operand.removeprefix("<root>/") for operand in operands.groups()
@@ -780,24 +784,28 @@ class TestCrossCutting:
         accept = "Accept all" if sharpen else "Accept"
         options = _question_options(confirmation)
         assert options.keys() == {accept, "Edit", "Skip"}, command
-        assert "abort capture" in options["Skip"], command
+        assert options["Skip"].startswith("abort capture"), command
+        assert re.search(
+            r'''^If "Edit", apply (?:the user's )?corrections and confirm again\.''',
+            confirmation,
+            re.MULTILINE,
+        ), command
+        assert re.search(r'(?:^|\.\s+)If "Skip", stop here\.', confirmation, re.MULTILINE), command
         if sharpen:
-            assert "all findings at once" in confirmation
-            assert "write all documents" in options[accept]
+            assert "Use AskUserQuestion to present all findings at once." in confirmation
+            assert options[accept].startswith("write all documents")
         else:
-            assert "write the document" in options[accept]
-            assert re.search(r'^If "Edit", .*confirm again\b', confirmation, re.MULTILINE)
-            assert re.search(r'If "Skip", stop here\b', confirmation)
+            assert options[accept].startswith("write the document")
 
     @pytest.mark.parametrize("command", CAPTURE_COMMANDS)
     def test_capture_commands_reference_skill(self, command):
         content = _read_command(command)
         discovery = _command_step(content, "1")
-        assert "Follow the **Project Discovery** steps from the `knowledge-capture` skill" in discovery, command
+        assert "Follow the Project Discovery steps from the `knowledge-capture` skill" in discovery, command
         if command != "sharpen.md":
             extraction = _command_step(content, "2")
             assert "Run the `<pre_extraction_analysis>` from the `knowledge-capture` skill" in extraction, command
-            assert "**Knowledge Extraction from Conversation** guidance in the `knowledge-capture` skill" in extraction, command
+            assert "Knowledge Extraction from Conversation guidance in the `knowledge-capture` skill" in extraction, command
 
     @pytest.mark.parametrize("command", CAPTURE_COMMANDS)
     def test_capture_commands_offer_scaffolding(self, command):
