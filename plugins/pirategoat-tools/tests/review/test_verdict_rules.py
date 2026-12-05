@@ -137,9 +137,17 @@ class TestPublishVerdict:
     def test_every_ledger_verdict_publishes(self, ledger, published):
         assert publish_verdict(ledger) == published
 
-    def test_a_reviewer_only_verdict_is_refused_for_publication(self):
+    def test_the_runs_abstention_publishes_not_applicable(self):
+        """A run with nothing reviewable abstains; the abstention has no
+        rank, so it is published but never joins the ranked tuple."""
+        assert publish_verdict("not_applicable") == "NOT_APPLICABLE"
+        assert verdict_rules.PUBLISHED_NOT_APPLICABLE == "NOT_APPLICABLE"
+        assert "NOT_APPLICABLE" not in verdict_rules.PUBLISHED_VERDICTS
+
+    @pytest.mark.parametrize("value", ["lgtm", "APPROVE", None, ""])
+    def test_an_out_of_vocabulary_verdict_is_refused(self, value):
         with pytest.raises(ValueError, match="not a ledger verdict"):
-            publish_verdict("not_applicable")
+            publish_verdict(value)
 
 
 class TestSummaryFor:

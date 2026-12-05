@@ -46,6 +46,12 @@ LEDGER_VERDICTS = tuple(VERDICT_RANK)
 NOT_APPLICABLE_VERDICT = "not_applicable"
 REVIEW_VERDICTS = LEDGER_VERDICTS + (NOT_APPLICABLE_VERDICT,)
 PIPELINE_VERDICTS = ("APPROVE", "COMMENT", "REQUEST_CHANGES", "BLOCK")
+# A findings ledger may also carry NOT_APPLICABLE_VERDICT: the pipeline
+# writes it at step 5 when no changed file is reviewable, so the run
+# abstains the way an out-of-scope reviewer does. It publishes as
+# PUBLISHED_NOT_APPLICABLE, which neither approves nor asks for changes
+# and therefore has no rank among PUBLISHED_VERDICTS.
+PUBLISHED_NOT_APPLICABLE = NOT_APPLICABLE_VERDICT.upper()
 
 _PUBLISHED_BY_LEDGER_VERDICT = {
     "approve": "APPROVE",
@@ -53,7 +59,8 @@ _PUBLISHED_BY_LEDGER_VERDICT = {
     "request_changes": "REQUEST_CHANGES",
     "block": "REQUEST_CHANGES",
 }
-# What publish_verdict() can return, in ascending strictness.
+# The ranked verdicts publish_verdict() can return, in ascending strictness.
+# It also returns PUBLISHED_NOT_APPLICABLE, which has no rank.
 PUBLISHED_VERDICTS = tuple(dict.fromkeys(_PUBLISHED_BY_LEDGER_VERDICT.values()))
 
 
@@ -64,20 +71,23 @@ def publish_verdict(ledger_verdict) -> str:
     finding, or three highs — and publishes REQUEST_CHANGES because GitHub
     has no stronger action; dropping it would publish COMMENT over a
     critical finding, which is the exact failure deriving the published
-    verdict from the ledger exists to kill.
+    verdict from the ledger exists to kill. `not_applicable` is the run's
+    abstention when no changed file was reviewable and publishes as
+    PUBLISHED_NOT_APPLICABLE.
 
-    Total over `LEDGER_VERDICTS` and strict about everything else. Both
-    callers read a ledger that passed `validate_findings_document()`, so the
-    verdict is already lowercase, already stripped, and never
-    `not_applicable` — a value outside the vocabulary is a defect to name,
-    not a case to fall back from.
+    Strict about everything else. Both callers read a ledger that passed
+    `validate_findings_document()`, so the verdict is already lowercase and
+    in vocabulary — a value outside it is a defect to name, not a case to
+    fall back from.
     """
+    if ledger_verdict == NOT_APPLICABLE_VERDICT:
+        return PUBLISHED_NOT_APPLICABLE
     try:
         return _PUBLISHED_BY_LEDGER_VERDICT[ledger_verdict]
     except (KeyError, TypeError):
         raise ValueError(
             f"{ledger_verdict!r} is not a ledger verdict "
-            f"(allowed: {', '.join(LEDGER_VERDICTS)})"
+            f"(allowed: {', '.join(REVIEW_VERDICTS)})"
         ) from None
 
 

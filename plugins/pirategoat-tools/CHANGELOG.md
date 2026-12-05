@@ -5,6 +5,12 @@ All notable changes to the pirategoat-tools plugin will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.126.0] - Unreleased
+
+### Changed
+
+- A review whose changed files are all filtered as noise (lock files, build output, binaries) now ends after planning with a `NOT_APPLICABLE` verdict, instead of running the reconciliator and the critic and approving code no reviewer read.
+
 ## [1.125.1] - 2026-12-05
 
 ### Fixed
