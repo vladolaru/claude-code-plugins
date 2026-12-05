@@ -106,7 +106,7 @@ The rules below apply to findings with an explicit floor and, for mitigation ver
 
 When grouping duplicate findings, keep the strongest verified source floor. Every retained verified concern must remain at or above that floor. Pass the strongest verified value through the reconciled `builder.add_finding(..., severity_floor="medium")` call (using the actual verified level; omit the argument only when no floor applies) so the constraint survives in `review-findings.json`.
 
-Preserve a finding's channel the same way. A source finding marked `Channel: advisory` in the context is from a repo-contributed reviewer on the advisory channel (reuse, naming, boundaries): re-emit it with `builder.add_finding(..., channel="advisory")` so it stays listed but never gates the verdict. Blocking findings omit the argument.
+Preserve the channel of the reviewer sources you cite for each finding. Pass `channel="advisory"` only when there is at least one reviewer source and every cited reviewer finding is marked `Channel: advisory`. Advisory findings stay listed but never gate the verdict. If any cited reviewer finding is blocking, omit the argument. Confirmed notes carry no channel of their own, so a note-only finding defaults to blocking.
 
 Deduplication and scope behavior are unchanged. Findings may still be dropped as FALSE POSITIVE or OUT OF SCOPE when the source evidence supports that classification.
 

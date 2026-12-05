@@ -247,6 +247,7 @@ def _accounting_problems(payload, context):
             problems.append(f"findings[{idx}] names no sources")
             continue
         severities = set()
+        channel_sources = {}
         note_sourced = False
         for entry in sources:
             key = _source_key(entry)
@@ -287,7 +288,19 @@ def _accounting_problems(payload, context):
                     f"{_fmt(key)} was prefiltered by the pipeline and cannot be "
                     f"merged into findings[{idx}]; it must be dropped as prefiltered"
                 )
-            severities.add(source_findings[key].get("severity"))
+            source = source_findings[key]
+            severities.add(source.get("severity"))
+            channel = "advisory" if source.get("channel") == "advisory" else "blocking"
+            channel_sources[channel] = key
+
+        # A note has no reviewer channel. Notes alone default to blocking.
+        expected_channel = (
+            "advisory" if channel_sources.keys() == {"advisory"} else "blocking"
+        )
+        if (channel_sources or note_sourced) and finding.get("channel", "blocking") != expected_channel:
+            evidence = _fmt(channel_sources[expected_channel]) if channel_sources else "confirmed notes alone"
+            problems.append(f"findings[{idx}] must be {expected_channel} given its source: {evidence}")
+
         # A severity no source carries needs the reconciliator's reason. A
         # finding sourced to notes alone has no source severity at all, so
         # it always needs one; a finding whose sources all failed above has
@@ -526,7 +539,7 @@ def stamp_pipeline_facts(document, context):
         entry["note"] = notes[entry["id"]]["note"]
 
 
-def _producer_problems(payload, context):
+def _producer_problems(payload):
     """Actor-boundary and producer-only invariants.
 
     The canonical validator owns the ledger's shape; these are the rules
@@ -583,19 +596,6 @@ def _producer_problems(payload, context):
             f"verified_concern_count {verified} does not equal the "
             f"{len(findings)} findings recorded"
         )
-    advisory_sources = any(
-        isinstance(f, dict) and f.get("channel") == "advisory"
-        for r in context["reviews_by_agent"].values()
-        for f in (r.get("findings") or [])
-    )
-    if not advisory_sources and any(
-        isinstance(f, dict) and f.get("channel") == "advisory"
-        for f in (findings or [])
-    ):
-        problems.append(
-            "advisory findings recorded but no source review carried the "
-            "advisory channel"
-        )
     return problems
 
 
@@ -608,7 +608,7 @@ def validate_findings(payload, context):
     """
     if not isinstance(payload, dict):
         return [f"{FINDINGS_FILENAME} must be a JSON object"]
-    problems = _producer_problems(payload, context)
+    problems = _producer_problems(payload)
     if problems:
         return problems
     problems = _accounting_problems(payload, context)
