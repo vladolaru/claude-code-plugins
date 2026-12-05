@@ -169,27 +169,26 @@ def _load_manifest_sections_module():
 
 @pytest.fixture
 def shared_telemetry_clone(tmp_path):
-    """Build local and shared telemetry trees through the real producers."""
+    """Write only the producer runs each shared-clone test needs."""
     telemetry_mod = _load_telemetry_module()
     shared_clone = tmp_path / "shared-clone"
-    version_dir = shared_clone / telemetry_share.LAYOUT_PREFIX
-    local_logs = {}
 
-    def create_upload(user: str, run_id: str, destination: Path) -> None:
-        repo = init_bare_repo(
-            tmp_path / f"{user}-repo", f"https://github.com/{user}/project.git"
-        )
-        output_dir = tmp_path / f"{user}-output"
+    def create_upload(repo_owner: str, run_id: str, destination: Path) -> Path:
+        repo = tmp_path / f"{repo_owner}-repo"
+        if not repo.is_dir():
+            init_bare_repo(repo, f"https://github.com/{repo_owner}/project.git")
+        output_dir = tmp_path / f"{run_id}-output"
         output_dir.mkdir()
-        log_dir = tmp_path / f"{user}-logs"
+        log_dir = tmp_path / f"{run_id}-logs"
         telemetry = telemetry_mod.ReviewTelemetry(
             str(output_dir), log_dir=str(log_dir)
         )
         telemetry.start(
             mode="pr",
             repo_path=str(repo),
-            identifier=user,
+            identifier=repo_owner,
             run_id=run_id,
+            session_id="local-session",
         )
         telemetry.finalize(step=12, phase="OUTPUT", title="Complete review")
 
@@ -209,26 +208,9 @@ def shared_telemetry_clone(tmp_path):
         (destination / f"{run_id}.jsonl").write_text(
             "".join(redacted_jsonl), encoding="utf-8"
         )
-        local_logs[user] = log_dir
+        return log_dir
 
-    create_upload("alice", "shared-alice", version_dir / "alice")
-    create_upload("bob", "shared-bob", version_dir / "bob")
-    create_upload("ignored", "direct-v1", version_dir)
-    # A contributor-committed symlink that git would recreate on checkout,
-    # pointing at telemetry outside the clone: it must never be read.
-    outside = tmp_path / "outside-the-clone"
-    create_upload("mallory", "shared-mallory", outside)
-    (version_dir / "mallory").symlink_to(outside)
-    # Committed symlinks inside a real uploader directory: a relative one
-    # that would re-attribute alice's run to bob, and one escaping the clone.
-    for suffix in (".manifest.json", ".jsonl"):
-        (version_dir / "bob" / f"shared-alice{suffix}").symlink_to(
-            Path("..") / "alice" / f"shared-alice{suffix}"
-        )
-        (version_dir / "bob" / f"shared-mallory{suffix}").symlink_to(
-            outside / f"shared-mallory{suffix}"
-        )
-    return {"clone": shared_clone, "local_logs": local_logs}
+    return shared_clone, create_upload
 
 
 def test_metrics_uses_canonical_telemetry_contract():
@@ -7553,12 +7535,33 @@ class TestFormattingAndCli:
     def test_shared_clone_reports_each_user_and_ignores_direct_v1_files(
         self, shared_telemetry_clone, tmp_path
     ):
+        clone, upload = shared_telemetry_clone
+        version_dir = clone / telemetry_share.LAYOUT_PREFIX
+        # Two uploaders can review the same repository.
+        upload("alice", "shared-alice", version_dir / "alice")
+        upload("alice", "shared-bob", version_dir / "bob")
+
+        # Git recreates committed links to directories and files on checkout.
+        outside = tmp_path / "outside-the-clone"
+        upload("alice", "shared-mallory", outside)
+        (version_dir / "mallory").symlink_to(outside)
+        # A link under an earlier login would steal Alice's attribution.
+        earlier_uploader = version_dir / "aaron"
+        earlier_uploader.mkdir()
+        for suffix in (".manifest.json", ".jsonl"):
+            # A regular artifact directly under v1 has no uploader.
+            outside_artifact = outside / f"shared-mallory{suffix}"
+            shutil.copyfile(outside_artifact, version_dir / outside_artifact.name)
+            (earlier_uploader / f"shared-alice{suffix}").symlink_to(
+                Path("..") / "alice" / f"shared-alice{suffix}"
+            )
+            (version_dir / "bob" / outside_artifact.name).symlink_to(outside_artifact)
         output = tmp_path / "shared-report.json"
 
         result = main(
             [
                 "--shared-dir",
-                str(shared_telemetry_clone["clone"]),
+                str(clone),
                 "--format",
                 "json",
                 "--output",
@@ -7585,12 +7588,15 @@ class TestFormattingAndCli:
         # but every shared upload nulls its session id by contract, so no
         # transcript can ever be located: the family is disabled, never
         # reported as missing, and no hint claims a selector could enable it.
+        clone, upload = shared_telemetry_clone
+        version_dir = clone / telemetry_share.LAYOUT_PREFIX
+        upload("alice", "shared-alice", version_dir / "alice")
         output = tmp_path / "shared-report.json"
 
         result = main(
             [
                 "--shared-dir",
-                str(shared_telemetry_clone["clone"]),
+                str(clone),
                 "--sessions-root",
                 str(tmp_path / "sessions"),
                 "--last",
@@ -7616,11 +7622,12 @@ class TestFormattingAndCli:
     ):
         # A contributor could commit v1 itself as a directory symlink; the
         # root is checked before anything beneath it is enumerated.
+        clone, upload = shared_telemetry_clone
+        version_dir = clone / telemetry_share.LAYOUT_PREFIX
+        upload("alice", "shared-alice", version_dir / "alice")
         other_clone = tmp_path / "other-clone"
         other_clone.mkdir()
-        (other_clone / telemetry_share.LAYOUT_PREFIX).symlink_to(
-            shared_telemetry_clone["clone"] / telemetry_share.LAYOUT_PREFIX
-        )
+        (other_clone / telemetry_share.LAYOUT_PREFIX).symlink_to(version_dir)
 
         assert load.load_shared_runs(other_clone) == []
 
@@ -7651,15 +7658,17 @@ class TestFormattingAndCli:
         assert load.load_runs(linked) == load.load_runs(plain)
 
     def test_one_run_id_across_uploaders_is_counted_once(
-        self, shared_telemetry_clone, tmp_path
+        self, shared_telemetry_clone
     ):
         # The same local run re-uploaded from a second GitHub account is one
         # run: identical records collapse to one attributed to the lexically
         # first login; differing records under one id surface as the same
         # conflict record a single directory would yield.
-        clone = shared_telemetry_clone["clone"]
+        clone, upload = shared_telemetry_clone
         version_dir = clone / telemetry_share.LAYOUT_PREFIX
         alice = version_dir / "alice"
+        upload("alice", "shared-alice", alice)
+        upload("alice", "shared-bob", version_dir / "bob")
         for name in ("shared-alice.manifest.json", "shared-alice.jsonl"):
             for login in ("carol", "aaron"):
                 (version_dir / login).mkdir(exist_ok=True)
@@ -7699,18 +7708,21 @@ class TestFormattingAndCli:
         every other manifest-only metric. Equality with the local reading
         of the same producer run is the manifest-path proof.
         """
+        clone, upload = shared_telemetry_clone
+        version_dir = clone / telemetry_share.LAYOUT_PREFIX
         local = {
-            user: load.load_runs(log_dir)
-            for user, log_dir in shared_telemetry_clone["local_logs"].items()
+            user: load.load_runs(upload(user, f"shared-{user}", version_dir / user))
+            for user in ("alice", "bob")
         }
 
-        shared = load.load_shared_runs(shared_telemetry_clone["clone"])
+        shared = load.load_shared_runs(clone)
 
         assert len(shared) == 2
         for record, uploaded_by in shared:
             [original] = local[uploaded_by]
             assert record["run"]["id"] == original["run"]["id"]
             assert record["availability"] == original["availability"]
+            assert original["run"]["session_id"] == "local-session"
             assert record["run"]["session_id"] is None
 
     def test_cli_reports_exception_type_and_message(
