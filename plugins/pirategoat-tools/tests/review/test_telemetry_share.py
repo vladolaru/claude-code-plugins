@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
@@ -215,6 +216,13 @@ def started_run(tmp_path):
     run = ReviewTelemetry(str(output_dir), log_dir=str(tmp_path / "logs"))
     run.start(mode="pr", repo_path=str(repo), identifier="42", run_id="run-id")
     return run
+
+
+@pytest.fixture
+def completed_run(started_run):
+    """A complete persisted run for tests that assert transport outcomes."""
+    started_run.finalize(step=11, phase="OUTPUT", title="Present Results")
+    return started_run
 
 
 def _install_gh_shim(tmp_path, monkeypatch, **shim_options):
@@ -905,19 +913,20 @@ class TestUploadRun:
         ),
     )
     def test_unsafe_run_id_is_rejected_before_any_github_call(
-        self, telemetry_run, monkeypatch, run_id
+        self, completed_run, monkeypatch, run_id
     ):
+        manifest_path = Path(completed_run.manifest_path)
         manifest = json.loads(
-            telemetry_run["manifest_path"].read_text(encoding="utf-8")
+            manifest_path.read_text(encoding="utf-8")
         )
         manifest["run"]["id"] = run_id
-        telemetry_run["manifest_path"].write_text(
+        manifest_path.write_text(
             json.dumps(manifest), encoding="utf-8"
         )
         monkeypatch.setattr(telemetry_share, "_run_gh", _unreachable_gh)
 
         outcome = telemetry_share._upload_run(
-            str(telemetry_run["output_dir"]), FIXTURE_REPO
+            completed_run.output_dir, FIXTURE_REPO
         )
 
         assert outcome == "skipped: run id invalid"
@@ -1011,13 +1020,13 @@ class TestUploadRun:
 
     @pytest.mark.parametrize("login", ("", "{\"login\": \"x\"}"))
     def test_malformed_login_output_fails_closed(
-        self, telemetry_run, monkeypatch, login
+        self, completed_run, monkeypatch, login
     ):
         fake, calls = _fake_run_gh(login=login)
         monkeypatch.setattr(telemetry_share, "_run_gh", fake)
 
         assert telemetry_share._upload_run(
-            str(telemetry_run["output_dir"]), FIXTURE_REPO
+            completed_run.output_dir, FIXTURE_REPO
         ) == "skipped: upload failed (invalid login response)"
         assert _fake_put_paths(calls) == []
 
@@ -1060,7 +1069,7 @@ class TestUploadRun:
         assert all(call[:len(_API)] == _API for call in calls)
 
     def test_permission_failure_cli_prints_safe_collaborator_hint(
-        self, telemetry_run, tmp_path, monkeypatch, capsys
+        self, completed_run, tmp_path, monkeypatch, capsys
     ):
         private_stderr = "permission denied for secret-account@example.test token=private"
         fake, _calls = _fake_run_gh(fail_code=7, fail_stderr=private_stderr)
@@ -1068,7 +1077,7 @@ class TestUploadRun:
         _seed_consent(tmp_path)
 
         code, out, err = _run_cli(
-            capsys, "upload-run", "--output-dir", str(telemetry_run["output_dir"]),
+            capsys, "upload-run", "--output-dir", completed_run.output_dir,
         )
 
         assert code == 0
@@ -1080,7 +1089,7 @@ class TestUploadRun:
         assert private_stderr not in err
 
     def test_missing_gh_yields_one_skipped_line_and_exit_zero(
-        self, telemetry_run, tmp_path, monkeypatch, capsys
+        self, completed_run, tmp_path, monkeypatch, capsys
     ):
         # Preserves the real `_run_gh`'s own except-OSError mapping, unlike
         # the fake-`_run_gh` tests above: patching `subprocess.run` (what
@@ -1093,7 +1102,7 @@ class TestUploadRun:
         _seed_consent(tmp_path)
 
         code, out, err = _run_cli(
-            capsys, "upload-run", "--output-dir", str(telemetry_run["output_dir"]),
+            capsys, "upload-run", "--output-dir", completed_run.output_dir,
         )
 
         assert code == 0
@@ -1101,7 +1110,7 @@ class TestUploadRun:
         assert err == "skipped: upload failed (gh unavailable)\n"
 
     def test_timeout_yields_safe_skipped_outcome(
-        self, telemetry_run, monkeypatch
+        self, completed_run, monkeypatch
     ):
         private_stderr = "secret-account@example.test token=private"
 
@@ -1114,19 +1123,15 @@ class TestUploadRun:
 
         monkeypatch.setattr(telemetry_share.subprocess, "run", time_out)
 
-        outcome = telemetry_share._upload_run(str(telemetry_run["output_dir"]), FIXTURE_REPO)
+        outcome = telemetry_share._upload_run(completed_run.output_dir, FIXTURE_REPO)
 
         assert outcome == "skipped: upload failed (gh timed out)"
         assert private_stderr not in outcome
 
-    def test_running_manifest_is_skipped(self, telemetry_run, monkeypatch):
-        manifest_path = telemetry_run["manifest_path"]
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        manifest["status"] = "running"
-        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    def test_running_manifest_is_skipped(self, started_run, monkeypatch):
         monkeypatch.setattr(telemetry_share, "_run_gh", _unreachable_gh)
 
-        assert telemetry_share._upload_run(str(telemetry_run["output_dir"]), FIXTURE_REPO) == (
+        assert telemetry_share._upload_run(started_run.output_dir, FIXTURE_REPO) == (
             "skipped: run incomplete"
         )
 
@@ -1241,11 +1246,11 @@ class TestCli:
         assert not user_config_file(tmp_path / "xdg").exists()
 
     def test_set_repo_output_dir_binds_to_the_recorded_run_identity(
-        self, telemetry_run, tmp_path, capsys
+        self, started_run, tmp_path, capsys
     ):
         code, _out, err = _run_cli(
             capsys, "set-repo",
-            "--output-dir", str(telemetry_run["output_dir"]), "include",
+            "--output-dir", started_run.output_dir, "include",
         )
         config_path = user_config_file(tmp_path / "xdg")
 
