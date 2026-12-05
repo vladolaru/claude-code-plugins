@@ -8728,8 +8728,8 @@ class TestHostContextSanitization:
 
     def test_explicit_unavailable_host_stays_measured_after_repeated_passes(self, tmp_path):
         manifest = _manifest()
-        manifest["host_context"] = None
         manifest["availability"]["host_context"] = False
+        # The first pass projects the omitted payload as null for the second.
         for _ in range(2):
             manifest = measure_run(
                 manifest, sessions_root=tmp_path, include_transcripts=False,
@@ -9739,7 +9739,7 @@ class TestSynthesisAttempts:
             "available": True,
             "correlation": {"correlated_by_agent": {"decision-reviewer": 2, "review-reconciliator": 1}},
             "agent_usage": [
-                # The last-listed attempt can have an earlier dispatch time.
+                # The newer retry comes first here and second in the reviewer test.
                 {"agent": "decision-reviewer", "model": "claude-fable-5-1", "dispatched_at": "2026-09-14T10:45:28+00:00"},
                 {"agent": "decision-reviewer", "model": "claude-opus-5", "dispatched_at": "2026-09-14T10:41:40+00:00"},
                 {"agent": "review-reconciliator", "model": "claude-opus-5", "dispatched_at": "2026-09-14T10:00:10+00:00"},
@@ -9790,8 +9790,8 @@ class TestReviewerAttempts:
             "available": True,
             "correlation": {"correlated_by_agent": {"code-reviewer": 2, "security-reviewer": 1, "decision-reviewer": 1}},
             "agent_usage": [
-                {"agent": "code-reviewer", "model": "claude-sonnet-5", "dispatched_at": "2026-09-14T10:04:00+00:00"},
                 {"agent": "code-reviewer", "model": "claude-opus-5", "dispatched_at": "2026-09-14T10:00:10+00:00"},
+                {"agent": "code-reviewer", "model": "claude-sonnet-5", "dispatched_at": "2026-09-14T10:04:00+00:00"},
                 {"agent": "security-reviewer", "model": "claude-sonnet-5", "dispatched_at": "2026-09-14T10:00:12+00:00"},
             ],
         })
