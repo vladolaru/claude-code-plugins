@@ -84,13 +84,19 @@ class TestFindPrTemplate:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text)
 
-        # The alternate spellings also resolve on a case-insensitive
-        # filesystem. Their entries precede the directory templates.
-        github_count = 1 + (tmp_path / ".github/pull_request_template.md").exists()
-        docs_count = 1 + (tmp_path / "docs/PULL_REQUEST_TEMPLATE.md").exists()
-        assert ts.find_pr_template(tmp_path) == "\n".join([
-            *(["Github single template"] * github_count),
-            *(["Docs single template"] * docs_count),
+        combined = ts.find_pr_template(tmp_path)
+        for text, alias in (
+            ("Github single template", ".github/pull_request_template.md"),
+            ("Docs single template", "docs/PULL_REQUEST_TEMPLATE.md"),
+        ):
+            prefix = f"{text}\n"
+            assert combined.startswith(prefix)
+            combined = combined.removeprefix(prefix)
+            # Case-insensitive lookup can read the same physical file twice.
+            if (tmp_path / alias).is_file():
+                combined = combined.removeprefix(prefix)
+
+        assert combined == "\n".join([
             "Github directory template",
             "Root directory template",
             "Docs directory template",

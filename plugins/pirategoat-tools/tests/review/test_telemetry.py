@@ -151,25 +151,8 @@ def _write_assignment(output_dir, reviewer, payload):
     return path
 
 
-def _telemetry_with_finalized_security_review(mod, output_dir, tmp_path):
-    """Create telemetry entitled to project one finalized security review."""
-    log_dir = tmp_path / "logs"
-    review = canonical_review_document("security", ["high", "medium"])
-    _write_dispatch_plan(output_dir, ["security-reviewer"])
-    _write_final_review(output_dir, "security", review)
-    return mod.ReviewTelemetry(str(output_dir), log_dir=str(log_dir))
-
-
 class TestAgentNameProjection:
-    """Events, the snapshot and the ledger spelled one agent three ways
-    (api-contract-reviewer / api-contract / api-contract-review). The
-    shared payload carries the registry name only."""
-
-    def test_agent_results_are_keyed_by_agent_name(self, mod, output_dir, tmp_path):
-        telemetry = _telemetry_with_finalized_security_review(mod, output_dir, tmp_path)
-        agents = telemetry._extract_agent_results()
-        assert "security-reviewer" in agents
-        assert "security" not in agents
+    """Reconciliation rosters carry registry names for historical reviewer stems."""
 
     def test_reconciliation_rosters_are_projected_to_agent_names(self, mod, output_dir, tmp_path):
         ledger = {
@@ -2516,12 +2499,12 @@ class TestSnapshot:
             output_dir, "performance", canonical_review_document("performance", ["critical"])
         )
         _artifact(output_dir, "review_findings_json").write_text(json.dumps(
-            canonical_findings_ledger(["low"])
+            canonical_findings_ledger(["critical", "low", "info"])
         ))
         telemetry.start(pr_number="42")
         telemetry.finalize(step=15, phase="OUTPUT", title="Present Results")
 
-        final_severities = {"critical": 0, "high": 0, "medium": 0, "low": 1, "info": 0}
+        final_severities = {"critical": 1, "high": 0, "medium": 0, "low": 1, "info": 1}
         event = _read_events(telemetry.log_path)[-1]
         snapshot = event["snapshot"]
         assert set(snapshot["agent_results"]) == {"security-reviewer"}
@@ -2531,14 +2514,14 @@ class TestSnapshot:
         assert reviewer["severities"] == {
             "critical": 0, "high": 1, "medium": 1, "low": 0, "info": 0,
         }
-        assert snapshot["findings"]["verdict"] == "approve"
-        assert snapshot["findings"]["final_finding_count"] == 1
+        assert snapshot["findings"]["verdict"] == "block"
+        assert snapshot["findings"]["final_finding_count"] == 3
         assert snapshot["findings"]["severities"] == final_severities
         for summary in (event["summary"], _read_manifest(telemetry)["outcome"]["summary"]):
             assert summary["agents_completed"] == 1
             assert summary["total_agent_findings"] == 2
-            assert summary["final_verdict"] == "approve"
-            assert summary["final_finding_count"] == 1
+            assert summary["final_verdict"] == "block"
+            assert summary["final_finding_count"] == 3
             assert summary["final_severities"] == final_severities
 
     def test_findings_measurement_reaches_summary_and_manifest(
