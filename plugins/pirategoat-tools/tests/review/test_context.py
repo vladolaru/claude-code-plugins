@@ -536,6 +536,11 @@ class TestRefreshHostContextMode:
         repo = tmp_path / "repo"
         repo.mkdir()
         subprocess.run(["git", "init"], cwd=repo, capture_output=True, check=True)
+        upstream = tmp_path / "woocommerce"
+        upstream.mkdir()
+        (repo / ".wp-env.json").write_text(json.dumps({
+            "mappings": {"wp-content/plugins/woocommerce": "../woocommerce"},
+        }))
         out_dir = tmp_path / "out"
         out_dir.mkdir()
         ctx = {
@@ -550,11 +555,17 @@ class TestRefreshHostContextMode:
         r = self._run("--refresh-host-context",
                       "--output-dir", str(out_dir),
                       "--repo-path", str(repo),
-                      cwd=repo)
+                      cwd=out_dir)
 
-        assert r.returncode == 0
+        assert r.returncode == 0, r.stderr
         updated = json.loads((out_dir / "review-context.json").read_text())
-        assert updated["host_context"] != {"stale": True}
+        host_context = updated["host_context"]
+        assert isinstance(host_context, dict)
+        discovered = [
+            (entry["name"], entry["path"], entry["source"])
+            for entry in host_context["resolved"]
+        ]
+        assert discovered == [("woocommerce", str(upstream.resolve()), "wp-env")]
         expected = {**ctx, "host_context": json.loads(r.stdout)}
         assert updated == expected
 
@@ -580,8 +591,7 @@ class TestRefreshHostContextMode:
     def test_refresh_with_non_object_context_fails_without_overwriting(
         self, tmp_path
     ):
-        # No `_init_repo`: this refusal fires before host discovery, on a
-        # plain directory, same as `test_host_context_filled_when_missing`.
+        # This refusal fires before host discovery.
         repo = tmp_path / "repo"
         repo.mkdir()
         out_dir = tmp_path / "out"

@@ -558,7 +558,7 @@ class TestSaveCli:
         assert proc.stdout == ""
         assert "INVALID dependency refresh report:" not in proc.stderr
         assert "No such file or directory" in proc.stderr
-        assert dependency_refresh.load_dependency_refresh_report(output_dir) is None
+        assert not _canonical(output_dir).exists()
 
     def test_saved_echo_stays_the_exact_gate_literal(self, git_repo, tmp_path):
         """The step-3 briefing gates on the literal `SAVED
