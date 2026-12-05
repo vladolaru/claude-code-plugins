@@ -113,13 +113,18 @@ def test_iterative_producers_and_consumers_preserve_run_root_hygiene(tmp_path):
     context_path = paths.iterative_artifact_path(run_dir, "context")
     context_path.write_text("Review the durable layout.\n")
     state = {
-        "current_round": 1,
+        "current_round": 2,
         "rounds": [{"round": 1, "findings": 1, "fixed": 1}],
         "max_rounds": 3,
+        "merge_base": "abc123",
     }
-    write_loop_state(run_dir, state)
+    write_loop_state(run_dir, state.copy())
     append_pushback_log(run_dir, "REJECTED: example\n")
-    append_deferred_item(run_dir, {"id": "r1_f1"})
+    deferred = {
+        "id": "r1_f2", "severity": "P1", "title": "Race condition",
+        "location": "cache.py:67", "reasoning": "Out of scope.",
+    }
+    append_deferred_item(run_dir, deferred.copy())
 
     telemetry = ReviewTelemetry(run_dir)
     telemetry.progress("round_started", round=1)
@@ -153,7 +158,7 @@ def test_iterative_producers_and_consumers_preserve_run_root_hygiene(tmp_path):
 
     assert read_loop_state(run_dir) == state
     assert read_pushback_log(run_dir) == "REJECTED: example\n"
-    assert read_deferred_items(run_dir) == [{"id": "r1_f1"}]
+    assert read_deferred_items(run_dir) == [deferred]
     assert Path(prompt_path) == paths.round_artifact_path(run_dir, 1, "prompt")
     assert result["rounds_completed"] == 1
     assert paths.iterative_artifact_path(run_dir, "result").is_file()

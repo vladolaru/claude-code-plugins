@@ -91,22 +91,17 @@ class TestParseOutput:
     """parse_output receives raw CC stdout (JSON envelope) and extracts findings."""
 
     def test_parses_structured_output(self):
-        findings, degraded = parse_output(SAMPLE_CC_RESPONSE, round_num=1)
+        findings, degraded = parse_output(SAMPLE_CC_RESPONSE, round_num=3)
         assert len(findings) == 2
-        assert findings[0]["id"] == "r1_f1"
+        assert findings[0]["id"] == "r3_f1"
         assert findings[0]["severity"] == "P1"
         assert findings[0]["title"] == "Missing null check"
         assert findings[0]["location"] == "src/handler.py:42-45"
         assert findings[0]["confidence"] == 0.9
-        assert findings[1]["id"] == "r1_f2"
+        assert findings[1]["id"] == "r3_f2"
         assert findings[1]["severity"] == "P3"
         assert findings[1]["location"] == "src/utils.py:10"
         assert degraded is False
-
-    def test_assigns_round_prefix_to_ids(self):
-        findings, _ = parse_output(SAMPLE_CC_RESPONSE, round_num=3)
-        assert findings[0]["id"] == "r3_f1"
-        assert findings[1]["id"] == "r3_f2"
 
     def test_degraded_fallback_no_structured_output(self):
         """When structured_output is missing, falls back to result field as plain text."""

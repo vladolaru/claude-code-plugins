@@ -6,16 +6,12 @@ import pytest
 
 from iterative_review.loop import (
     read_loop_state,
-    write_loop_state,
     compute_max_rounds,
     check_convergence,
-    DEFAULT_STATE,
     MAX_ROUNDS_HARD_LIMIT,
     build_pushback_entry,
     append_pushback_log,
     read_pushback_log,
-    append_deferred_item,
-    read_deferred_items,
     validate_outcomes,
     compute_relevant_diff_size,
     outcome_severity,
@@ -51,15 +47,6 @@ class TestStateManagement:
         state = read_loop_state(str(tmp_path / "code-review"))
         assert state["current_round"] == 0
         assert state["rounds"] == []
-
-    def test_write_and_read_roundtrip(self, tmp_path):
-        d = str(tmp_path / "code-review")
-        Path(d).mkdir()
-        state = {**DEFAULT_STATE, "current_round": 2, "merge_base": "abc123"}
-        write_loop_state(d, state)
-        loaded = read_loop_state(d)
-        assert loaded["current_round"] == 2
-        assert loaded["merge_base"] == "abc123"
 
     def test_read_handles_corrupted_json(self, tmp_path):
         d = tmp_path / "code-review"
@@ -147,19 +134,6 @@ class TestPushbackLog:
         assert "Round 2" in log
 
 
-class TestDeferredItems:
-    def test_append_and_read(self, tmp_path):
-        d = str(tmp_path)
-        append_deferred_item(d, {
-            "id": "r1_f3", "severity": "P1",
-            "title": "Race condition", "location": "cache.py:67",
-            "reasoning": "Out of scope."
-        })
-        items = read_deferred_items(d)
-        assert len(items) == 1
-        assert items[0]["id"] == "r1_f3"
-
-
 class TestValidateOutcomes:
     def test_valid_outcomes(self):
         findings = [{"id": "r1_f1"}, {"id": "r1_f2"}]
@@ -190,24 +164,12 @@ class TestValidateOutcomes:
 
 
 class TestDiffSizing:
-    def test_excludes_lock_files(self):
-        files = ["src/app.py", "package-lock.json", "src/util.py"]
-        relevant, excluded = compute_relevant_diff_size(files)
-        assert "package-lock.json" not in relevant
-        assert "src/app.py" in relevant
-        assert excluded == 1
-
-    def test_excludes_vendor_dirs(self):
-        files = ["src/app.py", "vendor/lib/foo.php"]
-        relevant, excluded = compute_relevant_diff_size(files)
-        assert len(relevant) == 1
-        assert excluded == 1
-
-    def test_excludes_images(self):
-        files = ["src/app.py", "assets/logo.png", "assets/icon.svg"]
-        relevant, excluded = compute_relevant_diff_size(files)
-        assert len(relevant) == 1
-        assert excluded == 2
+    def test_excludes_noise_and_counts_it(self):
+        files = [
+            "src/app.py", "package-lock.json", "vendor/lib/foo.php",
+            "src/util.py", "assets/logo.png", "assets/icon.svg",
+        ]
+        assert compute_relevant_diff_size(files) == (["src/app.py", "src/util.py"], 4)
 
     def test_all_noise_returns_empty(self):
         files = ["package-lock.json", "assets/logo.png"]

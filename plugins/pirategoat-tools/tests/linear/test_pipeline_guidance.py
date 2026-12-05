@@ -10,6 +10,8 @@ checks on plain wording (not a contract) are not pinned here.
 
 import importlib.util
 import json
+import re
+import shlex
 from pathlib import Path
 
 import pytest
@@ -156,11 +158,9 @@ class TestStep5Investigate:
 # ---------------------------------------------------------------------------
 
 class TestStep6WriteReport:
-    def test_report_path_in_text_and_handoff(self, mod):
+    def test_report_path_in_handoff(self, mod):
         g = mod.get_step_guidance(6, "investigate", {}, INVESTIGATE_CTX,
                                   config={}, output_dir="/tmp/test")
-        text = _guidance_text(g)
-        assert "investigation-report.md" in text
         handoff_text = "\n".join(g["handoff"])
         assert "investigation-report.md" in handoff_text
 
@@ -190,7 +190,6 @@ class TestStep8AssessClarity:
         assert "problem_statement" in text or "Problem statement" in text
         assert "reproduction" in text.lower() or "scope" in text.lower()
         assert "success_criteria" in text or "Success criteria" in text
-        assert "clarity-assessment.json" in text
         assert "clear_enough" in text
         assert "questions_for_author" in text
         handoff_text = "\n".join(g.get("handoff", []))
@@ -208,11 +207,9 @@ class TestStep8AssessClarity:
 # ---------------------------------------------------------------------------
 
 class TestStep9WritePlan:
-    def test_plan_file_in_text_and_handoff(self, mod):
+    def test_plan_file_in_handoff(self, mod):
         g = mod.get_step_guidance(9, "fix", {}, FIX_CTX,
                                   config={}, output_dir="/tmp/test")
-        text = _guidance_text(g)
-        assert "implementation-plan.md" in text
         handoff_text = "\n".join(g["handoff"])
         assert "implementation-plan.md" in handoff_text
 
@@ -271,8 +268,7 @@ STEP12_FLAG_ROWS = [
 
 
 class TestStep12Flags:
-    """Step 12 passes --adaptive-effort/--autonomous only when the matching
-    config flag is enabled, and never on the --action advance line."""
+    """Enabled flags are passed to both review commands and omitted on advance."""
 
     @pytest.mark.parametrize("config_key,flag,enabled", STEP12_FLAG_ROWS)
     def test_step12_flag_reflects_config(self, mod, config_key, flag, enabled):
@@ -280,14 +276,17 @@ class TestStep12Flags:
         g = mod.get_step_guidance(12, "fix", {}, FIX_CTX,
                                   config=config, output_dir="/tmp/test")
         actions_text = "\n".join(g["actions"])
-        if enabled:
-            # Should appear at least twice: round 1 command and round N command
-            assert actions_text.count(flag) >= 2
-        else:
-            assert flag not in actions_text
-        for line in g["actions"]:
-            if "--action advance" in line:
-                assert flag not in line
+        blocks = re.findall(r"^ *```bash\n(.*?)^ *```$", actions_text, re.MULTILINE | re.DOTALL)
+        commands = [
+            shlex.split(block.replace("\\\n", ""))
+            for block in blocks
+            if " -m iterative_review " in block
+        ]
+        assert [
+            (args[args.index("--action") + 1], args[args.index("--round") + 1])
+            for args in commands
+        ] == [("review", "1"), ("advance", "N"), ("review", "M")]
+        assert [args.count(flag) for args in commands] == [int(enabled), 0, int(enabled)]
 
 
 class TestStep13ReVerify:
@@ -365,27 +364,24 @@ class TestPhaseAssignment:
 
 class TestModeGuidanceDifferences:
     def test_step_7_jump_hint_differs_by_mode(self, mod):
-        """Step 7 hints at jumping to step 15 in investigate mode, and must
-        not in fix mode."""
+        """Only investigate mode is directed through clarity to the final step."""
+        jump = re.compile(r"\bstep\s+8\b.*\bstep\s+15\b", re.IGNORECASE)
         g_inv = mod.get_step_guidance(7, "investigate", {}, INVESTIGATE_CTX,
                                       config={}, output_dir="/tmp/test")
-        inv_text = _guidance_text(g_inv).lower()
-        assert "step 15" in inv_text or "present results" in inv_text or "jump" in inv_text
+        assert any(jump.search(action) for action in g_inv["actions"])
 
         g_fix = mod.get_step_guidance(7, "fix", {}, FIX_CTX,
                                       config={}, output_dir="/tmp/test")
-        fix_text = _guidance_text(g_fix)
-        assert "jumps to step 15" not in fix_text
-        assert "Investigate mode" not in fix_text
+        assert not re.search(r"\bstep\s+15\b", "\n".join(g_fix["actions"]), re.IGNORECASE)
 
     def test_step_15_mode_in_schema(self, mod):
         """Step 15 guidance should include the current mode in the result schema."""
-        g_inv = mod.get_step_guidance(15, "investigate", {}, INVESTIGATE_CTX,
-                                      config={}, output_dir="/tmp/test")
-        g_fix = mod.get_step_guidance(15, "fix", {}, FIX_CTX,
-                                      config={}, output_dir="/tmp/test")
-        assert "investigate" in _guidance_text(g_inv)
-        assert "fix" in _guidance_text(g_fix)
+        for mode, context in [("investigate", INVESTIGATE_CTX), ("fix", FIX_CTX)]:
+            guidance = mod.get_step_guidance(15, mode, {}, context,
+                                             config={}, output_dir="/tmp/test")
+            actions = "\n".join(guidance["actions"])
+            schema = actions.split("```json", 1)[1].split("```", 1)[0]
+            assert json.loads(schema)["mode"] == mode
 
 
 # ---------------------------------------------------------------------------

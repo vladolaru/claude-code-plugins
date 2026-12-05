@@ -1,6 +1,7 @@
 """Tests for iterative_review CLI -- argument parsing and action routing."""
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -29,6 +30,16 @@ def _round_artifact(output_dir, round_num, key):
     path = round_artifact_path(output_dir, round_num, key)
     path.parent.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def _run_advance(output_dir, round_num):
+    return subprocess.run(
+        [sys.executable, "-m", "iterative_review",
+         "--action", "advance", "--round", str(round_num),
+         "--output-dir", str(output_dir)],
+        capture_output=True, text=True, cwd=output_dir,
+        env={**os.environ, "PYTHONPATH": str(SCRIPTS_DIR)},
+    )
 
 
 @pytest.fixture
@@ -96,14 +107,13 @@ class TestCLIParsing:
             {"id": "r1_f1", "severity": "P1", "title": "Test", "body": "X", "location": "a.py:1"}
         ]))
 
-        result = subprocess.run(
-            [sys.executable, "-m", "iterative_review",
-             "--action", "advance", "--round", "1",
-             "--output-dir", str(d)],
-            capture_output=True, text=True,
-            cwd=str(SCRIPTS_DIR),
+        result = _run_advance(d, 1)
+
+        assert result.returncode == 1, (result.stdout, result.stderr)
+        assert result.stderr.strip() == (
+            f"ERROR: Cannot read {_round_artifact(d, 1, 'outcomes')}. "
+            "Write outcomes before advancing."
         )
-        assert result.returncode != 0
 
 class TestDeferredPruning:
     """Deferred items resolved in later rounds are pruned from result."""
@@ -112,7 +122,7 @@ class TestDeferredPruning:
         d = tmp_path / "code-review"
         d.mkdir()
 
-        # Round 1: one fixed (keeps loop going), one deferred.
+        # Round 1: one fix keeps the loop going and two items are deferred.
         # Use max_rounds=3 so round 2 isn't at the limit (avoids P2 extension).
         state = {"current_round": 1, "max_rounds": 3, "rounds": [],
                  "merge_base": "abc", "diff_lines_relevant": 500,
@@ -122,20 +132,25 @@ class TestDeferredPruning:
         r1_findings = [
             {"id": "r1_f1", "severity": "P2", "title": "Typo", "body": "X", "location": "readme.md:1"},
             {"id": "r1_f2", "severity": "P2", "title": "Null check", "body": "X", "location": "handler.py:42"},
+            {"id": "r1_f3", "severity": "P2", "title": "Null check", "body": "X", "location": "cache.py:27"},
         ]
         _round_artifact(d, 1, "findings").write_text(json.dumps(r1_findings))
         r1_outcomes = [
             {"id": "r1_f1", "action": "fixed", "summary": "Fixed typo."},
             {"id": "r1_f2", "action": "deferred", "reasoning": "Out of scope."},
+            {"id": "r1_f3", "action": "deferred", "reasoning": "Separate follow-up."},
         ]
         _round_artifact(d, 1, "outcomes").write_text(json.dumps(r1_outcomes))
 
-        subprocess.run(
-            [sys.executable, "-m", "iterative_review",
-             "--action", "advance", "--round", "1",
-             "--output-dir", str(d)],
-            capture_output=True, text=True, cwd=str(SCRIPTS_DIR),
-        )
+        first = _run_advance(d, 1)
+
+        assert first.returncode == 0, first.stderr
+        assert json.loads(_artifact(d, "state").read_text())["rounds"][0]["round"] == 1
+        deferred = [
+            json.loads(line)
+            for line in _artifact(d, "deferred").read_text().splitlines()
+        ]
+        assert [item["id"] for item in deferred] == ["r1_f2", "r1_f3"]
 
         # Round 2: same deferred issue found again and fixed.
         # P3 triggers nitpicks_only convergence so the loop terminates here.
@@ -145,18 +160,13 @@ class TestDeferredPruning:
         r2_outcomes = [{"id": "r2_f1", "action": "fixed", "summary": "Added null check."}]
         _round_artifact(d, 2, "outcomes").write_text(json.dumps(r2_outcomes))
 
-        subprocess.run(
-            [sys.executable, "-m", "iterative_review",
-             "--action", "advance", "--round", "2",
-             "--output-dir", str(d)],
-            capture_output=True, text=True, cwd=str(SCRIPTS_DIR),
-        )
+        second = _run_advance(d, 2)
 
-        # The result should prune the deferred item (same title+location was fixed)
-        result_path = _artifact(d, "result")
-        assert result_path.exists()
-        result = json.loads(result_path.read_text())
-        assert len(result.get("deferred_items", [])) == 0
+        assert second.returncode == 0, second.stderr
+        result = json.loads(_artifact(d, "result").read_text())
+        assert result["termination"] == "nitpicks_only"
+        assert result["rounds_completed"] == 2
+        assert result["deferred_items"] == [deferred[1]]
 
 
 class TestAdvanceIdempotency:
@@ -213,14 +223,8 @@ class TestAdvanceRoundSummary:
         ]
         _round_artifact(d, 1, "outcomes").write_text(json.dumps(outcomes))
 
-        result = subprocess.run(
-            [sys.executable, "-m", "iterative_review",
-             "--action", "advance", "--round", "1",
-             "--output-dir", str(d)],
-            capture_output=True, text=True,
-            cwd=str(SCRIPTS_DIR),
-        )
-        assert result.returncode == 0
+        result = _run_advance(d, 1)
+        assert result.returncode == 0, result.stderr
         updated_state = json.loads(_artifact(d, "state").read_text())
         assert len(updated_state["rounds"]) == 1
         r = updated_state["rounds"][0]
@@ -229,36 +233,14 @@ class TestAdvanceRoundSummary:
         assert r["deferred"] == 1
         assert r["findings"] == 3
 
-    def test_deferred_items_written(self, tmp_path):
-        """Deferred findings are written to deferred-items.jsonl."""
-        d = tmp_path / "code-review"
-        d.mkdir()
-        state = {"current_round": 1, "max_rounds": 5, "rounds": [],
-                 "merge_base": "abc", "diff_lines_relevant": 500,
-                 "terminated": False, "termination": None,
-                 "pass_prior_analysis": True, "analysis_doc_prefix": "test"}
-        _artifact(d, "state").write_text(json.dumps(state))
-        findings = [
-            {"id": "r1_f1", "severity": "P1", "title": "Bug", "body": "X", "location": "a.py:1"},
+        items = [
+            json.loads(line)
+            for line in _artifact(d, "deferred").read_text().splitlines()
         ]
-        _round_artifact(d, 1, "findings").write_text(json.dumps(findings))
-        outcomes = [
-            {"id": "r1_f1", "action": "deferred", "reasoning": "Out of scope."},
-        ]
-        _round_artifact(d, 1, "outcomes").write_text(json.dumps(outcomes))
-
-        subprocess.run(
-            [sys.executable, "-m", "iterative_review",
-             "--action", "advance", "--round", "1",
-             "--output-dir", str(d)],
-            capture_output=True, text=True,
-            cwd=str(SCRIPTS_DIR),
-        )
-        jsonl_path = _artifact(d, "deferred")
-        assert jsonl_path.exists()
-        items = [json.loads(line) for line in jsonl_path.read_text().strip().split("\n")]
-        assert len(items) == 1
-        assert items[0]["id"] == "r1_f1"
+        assert items == [{
+            "id": "r1_f3", "severity": "P2", "title": "C",
+            "location": "c.py:3", "reasoning": "Out of scope.",
+        }]
 
 
 def _advance(tmp_path, round_num, max_rounds, findings_and_actions):
@@ -353,16 +335,15 @@ class TestAdvanceResultFile:
         outcomes = [{"id": "r1_f1", "action": "rejected", "reasoning": "False positive."}]
         _round_artifact(d, 1, "outcomes").write_text(json.dumps(outcomes))
 
-        subprocess.run(
-            [sys.executable, "-m", "iterative_review",
-             "--action", "advance", "--round", "1",
-             "--output-dir", str(d)],
-            capture_output=True, text=True,
-            cwd=str(SCRIPTS_DIR),
-        )
-        result_path = _artifact(d, "result")
-        assert result_path.exists()
-        result_data = json.loads(result_path.read_text())
+        result = _run_advance(d, 1)
+
+        assert result.returncode == 0, result.stderr
+        assert "Review Loop Complete" in result.stdout
+        assert "Proceed to review round" not in result.stdout
+        updated_state = json.loads(_artifact(d, "state").read_text())
+        assert updated_state["terminated"] is True
+        assert updated_state["termination"] == "all_rejected"
+        result_data = json.loads(_artifact(d, "result").read_text())
         assert result_data["termination"] == "all_rejected"
         assert result_data["rounds_completed"] == 1
         assert result_data["total_rejected"] == 1
@@ -388,15 +369,16 @@ class TestAdvanceResultFile:
         ]
         _round_artifact(d, 1, "outcomes").write_text(json.dumps(outcomes))
 
-        subprocess.run(
-            [sys.executable, "-m", "iterative_review",
-             "--action", "advance", "--round", "1",
-             "--output-dir", str(d)],
-            capture_output=True, text=True,
-            cwd=str(SCRIPTS_DIR),
-        )
-        result_path = _artifact(d, "result")
-        assert not result_path.exists()
+        result = _run_advance(d, 1)
+
+        assert result.returncode == 0, result.stderr
+        assert "Proceed to review round 2." in result.stdout
+        assert "Review Loop Complete" not in result.stdout
+        updated_state = json.loads(_artifact(d, "state").read_text())
+        assert updated_state["terminated"] is False
+        assert updated_state["termination"] is None
+        assert [r["round"] for r in updated_state["rounds"]] == [1]
+        assert not _artifact(d, "result").exists()
 
 
 class TestAdvanceTerminatedState:
@@ -459,19 +441,15 @@ class TestAdvanceMissingOutcomes:
 
 
 class TestSchemaFile:
-    """The review-schema.json file must exist for Codex invocation."""
+    """Codex must resolve the packaged review schema."""
 
     def test_schema_is_valid_json(self):
-        schema_path = SCRIPTS_DIR / "iterative_review" / "backends" / "codex-review-schema.json"
-        assert schema_path.exists(), f"Missing {schema_path}"
+        schema_path = Path(get_schema_path())
+        assert schema_path.name == "codex-review-schema.json"
         data = json.loads(schema_path.read_text())
         assert "properties" in data
         assert "findings" in data["properties"]
         assert data.get("additionalProperties") is False
-
-    def test_get_schema_path_returns_existing_file(self):
-        path = get_schema_path()
-        assert Path(path).exists(), f"get_schema_path() returned {path} but file doesn't exist"
 
 
 # ---------------------------------------------------------------------------

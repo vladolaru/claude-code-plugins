@@ -2,6 +2,7 @@
 
 import json
 import os
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -59,10 +60,8 @@ class TestEmitterBasics:
     def test_includes_timestamp(self, mod, tmp_path):
         emitter = mod.PipelineEventEmitter(str(tmp_path))
         emitter.emit("test_event", {})
-        events = _read_events(tmp_path)
-        assert "ts" in events[0]
-        # ISO format check
-        assert "T" in events[0]["ts"]
+        event, = _read_events(tmp_path)
+        assert datetime.fromisoformat(event["ts"]).utcoffset() == timedelta(0)
 
     def test_preserves_extra_fields(self, mod, tmp_path):
         emitter = mod.PipelineEventEmitter(str(tmp_path))
