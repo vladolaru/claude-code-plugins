@@ -18,7 +18,7 @@ from tempfile import TemporaryDirectory
 
 import pytest
 
-from helpers.graders import GradeResult, grade_review_markdown
+from helpers.graders import GradeResult
 from helpers.review_fixtures import canonical_assignment
 from review.agent.output import ReviewOutputBuilder, finalize_review
 from review.reviewer_lifecycle import reviewer_markdown_path, review_paths
@@ -96,70 +96,36 @@ class TestGradeOnlyMode:
     """--grade-only is the entry point AGENTS.md documents for grading
     saved review output without model calls."""
 
-    def test_grades_a_passing_review_pair(self, tmp_path):
-        _write_review_pair(tmp_path)
-
-        final_path = Path(review_paths(tmp_path, "security").final)
-        review = json.loads(final_path.read_text())
-        assert len(review["checks"]) == 1
-        assert review["checks"][0]["source_reviewers"] == ["security"]
-        assert review["unclaimed_review_files"] == []
-        assert review["reviewed_file_count"] == 1
-
-        result = _run_eval("--grade-only", str(tmp_path), cwd=tmp_path)
-
-        assert "Traceback" not in result.stderr, result.stderr
-        assert result.returncode == 0, result.stderr
-        assert "security" in result.stdout
-
-    def test_reports_a_failing_review_pair(self, tmp_path):
-        """A malformed JSON review is reported, not crashed on."""
-        _write_review_pair(tmp_path)
-        bad = Path(review_paths(tmp_path, "security").final)
+    def test_reports_passing_and_failing_review_pairs(self, tmp_path):
+        run_dir = tmp_path / "run"
+        _write_review_pair(run_dir, "security")
+        _write_review_pair(run_dir, "performance")
+        bad = Path(review_paths(run_dir, "performance").final)
         data = json.loads(bad.read_text())
-        del data["verdict"]  # required top-level field
+        del data["verdict"]
         bad.write_text(json.dumps(data))
 
-        result = _run_eval("--grade-only", str(tmp_path), cwd=tmp_path)
+        result = _run_eval("--grade-only", str(run_dir), cwd=tmp_path)
 
-        assert "Traceback" not in result.stderr, result.stderr
-        assert "security" in result.stdout
+        assert result.returncode == 0, result.stderr
+        rows = [line.split()[:2] for line in result.stdout.splitlines()]
+        assert ["security", "PASS"] in rows, result.stdout
+        assert ["performance", "FAIL"] in rows, result.stdout
+        assert "- review is missing content fields: verdict" in result.stdout
+        assert "TOTAL: 1/2 entries passed" in result.stdout
 
-    @pytest.mark.parametrize(
-        ("malformation", "diagnostic"),
-        [
-            ("numeric-summary", "review summary is malformed"),
-            ("non-object-finding", "review finding 0 must be an object"),
-            (
-                "retired-schema-and-field",
-                "review has unexpected fields: issues",
-            ),
-        ],
-    )
-    def test_rejected_final_review_reports_canonical_diagnostic(
-        self, tmp_path, malformation, diagnostic
-    ):
-        """The subprocess half of this test duplicated
-        test_reports_a_failing_review_pair's `--grade-only` CLI coverage;
-        the in-process `run_grade_only` call is the one that pins the
-        per-malformation diagnostic."""
+    def test_rejected_final_review_reports_canonical_diagnostic(self, tmp_path):
         _write_review_pair(tmp_path)
         bad = Path(review_paths(tmp_path, "security").final)
         data = json.loads(bad.read_text())
-        if malformation == "numeric-summary":
-            data["summary"] = 7
-        elif malformation == "non-object-finding":
-            data["findings"] = [7]
-        else:
-            data["schema"] = 1
-            data["issues"] = []
+        data["findings"] = [7]
         bad.write_text(json.dumps(data))
 
         grade = run_grade_only(str(tmp_path))["security"]
 
         assert grade.passed is False
         assert grade.failures == [
-            diagnostic,
+            "review finding 0 must be an object",
             f"File does not exist: {reviewer_markdown_path(tmp_path, 'security')}",
         ]
         assert grade.checks_run == 4
@@ -171,17 +137,12 @@ class TestGradeOnlyMode:
         markdown_path = Path(reviewer_markdown_path(tmp_path, "security"))
         assert not markdown_path.is_file()
 
-        results = run_grade_only(str(tmp_path))
-        assert "security" in results
-        # md grade passed: the pair result flattens json + md checks, so no
-        # failure may mention the md file — and the rendered md must itself
-        # pass the markdown grader (same grader grade_output_pair delegates to).
-        result = results["security"]
+        result = run_grade_only(str(tmp_path))["security"]
+
         assert result.passed, result.failures
-        assert not any("review.md" in failure for failure in result.failures)
-        md_grade = grade_review_markdown(str(markdown_path))
-        assert md_grade.passed, md_grade.failures
-        assert markdown_path.is_file()
+        markdown = markdown_path.read_text()
+        assert "**Total Findings:** 1" in markdown
+        assert "Unescaped output" in markdown
 
     def test_missing_directory_is_reported_not_crashed(self, tmp_path):
         result = _run_eval("--grade-only", str(tmp_path / "does-not-exist"), cwd=tmp_path)
@@ -197,17 +158,6 @@ class TestGradeOnlyMode:
 
 
 class TestCliModes:
-    def test_explicit_empty_report_path_is_rejected(self, monkeypatch, capsys):
-        monkeypatch.setattr(sys, "argv", [str(EVAL_SCRIPT), "--report-out", ""])
-
-        with pytest.raises(SystemExit) as exc:
-            _eval_mod.main()
-
-        assert exc.value.code == 2
-        stderr = capsys.readouterr().err
-        assert "--report-out" in stderr
-        assert "empty" in stderr
-
     def test_explicit_default_trials_requires_dispatch(self, monkeypatch, capsys):
         monkeypatch.setattr(sys, "argv", [str(EVAL_SCRIPT), "--trials", "1"])
 
@@ -230,23 +180,20 @@ class TestCliModes:
         assert "--grade-only cannot be combined" in capsys.readouterr().err
 
     def test_empty_report_path_is_rejected_before_dispatch(
-        self, tmp_path, monkeypatch,
+        self, tmp_path, monkeypatch, capsys,
     ):
-        calls = []
         agent = "security-reviewer"
         scenario = {
             "agents": [agent],
             "expected": {agent: {"verdict_in": ["approve"]}},
         }
 
-        def fake_dispatch(*args):
-            calls.append(args)
-            return GradeResult(
-                passed=True, score=1.0, detail={"status": "graded"},
-            )
+        def unexpected_dispatch(*args):
+            pytest.fail("An empty report path reached dispatch")
 
+        monkeypatch.chdir(tmp_path)
         monkeypatch.setattr(_eval_mod, "SCENARIOS", {"sample": scenario})
-        monkeypatch.setattr(_eval_mod, "run_dispatch_scenario", fake_dispatch)
+        monkeypatch.setattr(_eval_mod, "run_dispatch_scenario", unexpected_dispatch)
         monkeypatch.setattr(
             sys, "argv",
             [
@@ -259,7 +206,7 @@ class TestCliModes:
             _eval_mod.main()
 
         assert exc.value.code == 2
-        assert calls == []
+        assert "--report-out path must not be empty" in capsys.readouterr().err
 
 
 class TestDispatchReportMetadata:

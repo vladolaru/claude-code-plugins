@@ -173,17 +173,6 @@ class TestGradeReviewJson:
         assert not result.passed
         assert any("Invalid JSON" in f for f in result.failures)
 
-    def test_missing_content_field_fails(self, tmp_dir):
-        path = _make_valid_json(tmp_dir)
-        with open(path) as source:
-            data = json.load(source)
-        del data["verdict"]
-        with open(path, "w") as f:
-            json.dump(data, f)
-        result = grade_review_json(path)
-        assert not result.passed
-        assert any("verdict" in f for f in result.failures)
-
     def test_missing_envelope_field_fails(self, tmp_dir):
         path = os.path.join(tmp_dir, "missing.json")
         data = {"pr_id": "1", "reviewer": "test"}  # the reviewed-file envelope is absent
@@ -250,22 +239,24 @@ class TestGradeReviewMarkdown:
 class TestGradeSignalFormat:
     """Tests for grade_signal_format."""
 
+    VALID_SIGNAL = (
+        "STATUS: FINISHED\n"
+        "OUTPUT_FILES:\n"
+        "  - reviewers/security/review.json\n"
+        "COUNTS:\n"
+        "  critical: 0\n"
+        "VERDICT: APPROVE\n"
+        "SUMMARY: No findings found\n"
+    )
+
     def test_valid_signal(self):
-        signal = (
-            "STATUS: FINISHED\n"
-            "OUTPUT_FILES:\n"
-            "  - /tmp/security-review.json\n"
-            "COUNTS:\n"
-            "  critical: 0\n"
-            "VERDICT: APPROVE\n"
-            "SUMMARY: No findings found\n"
-        )
-        result = grade_signal_format(signal)
+        result = grade_signal_format(self.VALID_SIGNAL)
         assert result.passed
 
     def test_missing_status(self):
-        result = grade_signal_format("OUTPUT_FILES:\nVERDICT: APPROVE\n")
+        result = grade_signal_format(self.VALID_SIGNAL.removeprefix("STATUS: FINISHED\n"))
         assert not result.passed
+        assert result.failures == ["Missing 'STATUS: FINISHED'"]
 
 
 class TestGradeErrorExitTemplate:
@@ -288,45 +279,14 @@ class TestGradeErrorExitTemplate:
 class TestGradeOutputPair:
     """Tests for grade_output_pair."""
 
-    def test_valid_pair_passes(self, tmp_dir):
-        _make_valid_json(tmp_dir, "security")
-        _make_valid_markdown(tmp_dir, "security")
-        result = grade_output_pair(tmp_dir, "security")
-        assert result.passed, f"Failures: {result.failures}"
-
     def test_missing_json_fails(self, tmp_dir):
         _make_valid_markdown(tmp_dir, "security")
         result = grade_output_pair(tmp_dir, "security")
         assert not result.passed
 
 
-def _make_valid_baseline(tmp_dir: str) -> str:
-    """Create a valid .branch-review-baseline.json file."""
-    path = os.path.join(tmp_dir, ".branch-review-baseline.json")
-    data = {
-        "last_reviewed_sha": "abc123def456789012345678901234567890abcd",
-        "last_reviewed_at": "2026-02-09T12:34:56",
-        "review_type": "full",
-        "review_count": 1,
-        "base_ref": "main",
-        "git_range_used": "main..HEAD",
-    }
-    with open(path, "w") as f:
-        json.dump(data, f)
-    return path
-
-
 class TestGradeReviewBaseline:
-    """Tests for grade_review_baseline. grade_review_baseline has exactly
-    one caller, test_pipeline_integration.py::test_step_7_baseline_grades_clean;
-    these two tests pin the pass/fail shape without re-testing every one of
-    the helper's validation branches a second time."""
-
-    def test_valid_baseline_passes(self, tmp_dir):
-        path = _make_valid_baseline(tmp_dir)
-        result = grade_review_baseline(path)
-        assert result.passed, f"Failures: {result.failures}"
-        assert result.score == 1.0
+    """The incremental pipeline test covers successful baseline grading."""
 
     def test_invalid_sha_fails(self, tmp_dir):
         path = os.path.join(tmp_dir, ".branch-review-baseline.json")
@@ -372,27 +332,29 @@ class TestMatchFindings:
         assert m["missing_required"] == []
         assert m["unexpected"] == []
 
-    def test_line_outside_tolerance_does_not_match(self):
-        findings = [self._finding(line=20, title="SQL injection via $_GET")]
-        m = match_findings(findings, self.KEY)
-        assert m["missing_required"] == ["sql-injection"]
-        assert [u["index"] for u in m["unexpected"]] == [0]
-
     def test_unexpected_entries_carry_diagnosable_evidence(self):
         # The widen-the-regex workflow needs to see what the reviewer wrote:
         # the matcher greps title/description/category, so an unexpected entry
         # must expose those fields plus location, not a bare index.
+        title = "SQL injection via $_GET"
+        description = "Query concatenates raw input"
         findings = [self._finding(
-            line=20, title="SQL injection via $_GET",
-            description="Query concatenates raw input" + "x" * 400,
+            line=20, title=title.ljust(400, "x"),
+            description=description.ljust(400, "y"), category="query",
         )]
-        u = match_findings(findings, self.KEY)["unexpected"][0]
-        assert u["file"] == "src/UserHandler.php"
-        assert u["line"] == 20
-        assert u["title"] == "SQL injection via $_GET"
-        assert u["description"].startswith("Query concatenates raw input")
-        assert len(u["description"]) == 300
-        assert "severity" in u and "category" in u
+
+        result = match_findings(findings, self.KEY)
+
+        assert result["missing_required"] == ["sql-injection"]
+        assert result["unexpected"] == [{
+            "index": 0,
+            "file": "src/UserHandler.php",
+            "line": 20,
+            "severity": "high",
+            "category": "query",
+            "title": title.ljust(300, "x"),
+            "description": description.ljust(300, "y"),
+        }]
 
     def test_keyword_miss_does_not_match(self):
         findings = [self._finding(title="Something unrelated entirely")]
@@ -658,19 +620,17 @@ class TestAggregateDetectionTrials:
             detail=detail,
         )
 
-    def test_minority_passing_trials_fail(self):
-        grades = [self._grade(True), self._grade(False), self._grade(False)]
-        result = aggregate_detection_trials(grades)
-        assert not result.passed
-        assert any("1/3" in f for f in result.failures)
-
     def test_failed_aggregate_carries_trial_indexed_diagnostics(self):
         # The console prints failures only — a failed --trials run without
         # --report-out must still say WHY trials failed, not just how many.
         grades = [self._grade(True), self._grade(False), self._grade(False)]
         result = aggregate_detection_trials(grades)
-        assert "trial 2: some check failed" in result.failures
-        assert "trial 3: some check failed" in result.failures
+        assert not result.passed
+        assert result.failures == [
+            "only 1/3 trials passed outright (need 2)",
+            "trial 2: some check failed",
+            "trial 3: some check failed",
+        ]
         # A passing aggregate keeps failures empty — nonempty failures on a
         # passed result would confuse consumers.
         passing = aggregate_detection_trials(
@@ -704,12 +664,6 @@ class TestAggregateDetectionTrials:
         assert not result.passed
         assert result.detail["per_trial"] == [d0, {}, {}]
 
-    def test_detail_carries_trial_count_and_per_trial(self):
-        d0 = {"verdict": "approve", "compliance_passed": True}
-        result = aggregate_detection_trials([self._grade(True, d0)])
-        assert result.detail["trials"] == 1
-        assert result.detail["per_trial"] == [d0]
-
     def test_detail_carries_full_aggregate_diagnostics(self):
         # The aggregate itself emits the documented detail schema — every
         # caller gets per-trial diagnostics without post-hoc assembly.
@@ -719,6 +673,12 @@ class TestAggregateDetectionTrials:
             self._grade(False, None),
         ]
         detail = aggregate_detection_trials(grades).detail
+        assert detail["trials"] == 3
+        assert detail["per_trial"] == [
+            {"status": "graded", "models": ["claude-b-5"]},
+            {"status": "timed_out"},
+            {},
+        ]
         assert detail["per_trial_passed"] == [True, False, False]
         assert detail["per_trial_failures"] == [
             [], ["some check failed"], ["some check failed"]]
@@ -815,13 +775,6 @@ class TestReviewRoundHardening:
         assert not _finding_matches(finding, spec)
         finding["description"] = "clear SQL injection via concatenation"
         assert _finding_matches(finding, spec)
-
-    def test_unexpected_title_is_truncated(self):
-        from helpers.graders import match_findings
-        findings = [{"file": "g.php", "line": 1, "severity": "low",
-                   "category": "c", "title": "x" * 5000, "description": "d"}]
-        u = match_findings(findings, {"required_findings": []})["unexpected"][0]
-        assert len(u["title"]) == 300
 
     def test_min_severity_floor_rejects_underclassified_findings(self):
         from helpers.graders import _finding_matches
