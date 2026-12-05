@@ -5,8 +5,10 @@ import os
 import socket
 import struct
 import subprocess
+import tempfile
 import threading
 import urllib.error
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -245,20 +247,48 @@ def test_paths_with_spaces_reproduce_and_the_hint_says_to_quote(factory, toolset
 
 
 def test_a_download_that_stalls_times_out_as_exit_2(tmp_path, capsys, toolset, monkeypatch):
-    import socket
     toolset("compare")
-    silent = socket.socket()
-    silent.bind(("127.0.0.1", 0))
-    silent.listen(1)  # accepts the connection, never answers
     monkeypatch.setattr(CP, "FETCH_TIMEOUT", 0.5)
-    url = f"http://127.0.0.1:{silent.getsockname()[1]}/a.jpg"
-    try:
-        with pytest.raises(OSError):
-            CP.fetch(url, tmp_path / "w")
-        assert cli.main(["compare", url, url]) == 2
-    finally:
-        silent.close()
-    assert "error:" in capsys.readouterr().err
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    cli_work = tmp_path / "compare-work"
+    cli_work.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(cli_work))
+
+    def stall_one_request(listener):
+        connection, _ = listener.accept()
+        with connection:
+            connection.settimeout(5)  # Release the client even if it stops setting its own timeout.
+            with connection.makefile("rb") as request:
+                method, target, _ = request.readline().split()
+                for line in request:
+                    if line == b"\r\n":
+                        break
+                else:
+                    pytest.fail("client closed before sending the full HTTP request")
+                # With no response available, the client must time out and close first.
+                assert request.read(1) == b""
+        return method, target
+
+    with socket.socket() as listener, ThreadPoolExecutor(max_workers=1) as server:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(5)
+        base_url = f"http://127.0.0.1:{listener.getsockname()[1]}"
+
+        fetch_request = server.submit(stall_one_request, listener)
+        with pytest.raises(OSError, match="timed out") as error:
+            CP.fetch(f"{base_url}/fetch.jpg", tmp_path / "fetch")
+        assert isinstance(getattr(error.value, "reason", error.value), TimeoutError)
+        assert fetch_request.result() == (b"GET", b"/fetch.jpg")
+
+        compare_request = server.submit(stall_one_request, listener)
+        assert cli.main(["compare", f"{base_url}/ref.jpg", f"{base_url}/new.jpg"]) == 2
+        error = capsys.readouterr().err
+        assert error.startswith("error:") and "timed out" in error
+        assert compare_request.result() == (b"GET", b"/ref.jpg")
+
+    assert not list((tmp_path / "fetch").rglob("*.jpg"))
+    assert not list(cli_work.iterdir())
 
 
 def test_compare_measures_content_whatever_its_name(factory, toolset, tmp_path):
