@@ -139,12 +139,12 @@ From the [official tools reference](https://code.claude.com/docs/en/tools-refere
 | `default` | `--permission-mode default` | Prompts for each tool on first use |
 | `acceptEdits` | `--permission-mode acceptEdits` | Auto-approves file edits for the session |
 | `plan` | `--permission-mode plan` | Read-only — no modifications or commands |
-| `dontAsk` | `--permission-mode dontAsk` | **Auto-denies** tools unless pre-approved via `--allowedTools` |
+| `dontAsk` | `--permission-mode dontAsk` | **Auto-denies** any call that would prompt unless pre-approved via `--allowedTools`; reads inside the working directories and read-only Bash still run |
 | `bypassPermissions` | `--dangerously-skip-permissions` | Skips routine permission prompts, including writes to protected paths. Explicit deny rules and [actions no mode auto-approves](https://code.claude.com/docs/en/permission-modes#actions-no-mode-auto-approves) still apply. |
 
 **For subprocess invocations**, two safe patterns:
 
-1. **Allowlist approach** — `--permission-mode dontAsk` + `--allowedTools "Read,Grep,Glob,Write,Bash(git diff *)"`. Only explicitly listed tools work. Everything else is silently denied. Most restrictive.
+1. **Allowlist approach** — `--permission-mode dontAsk` + `--allowedTools "Read,Grep,Glob,Write,Bash(git diff *)"`. Listed tools run, and so do actions that need no approval (reads inside the working directories, read-only Bash). Every other call that would prompt is silently denied. Most restrictive.
 
 2. **Bypass approach** — `--dangerously-skip-permissions` + `--tools "Read,Grep,Glob,Write,Bash"`. Routine permission prompts are skipped, but explicit deny rules and [actions no mode auto-approves](https://code.claude.com/docs/en/permission-modes#actions-no-mode-auto-approves) still apply. `--tools` restricts which tools exist; it doesn't support per-command scoping like `--allowedTools`.
 
@@ -290,7 +290,7 @@ This suppresses:
 
 | Flag | Purpose |
 |---|---|
-| `--permission-mode dontAsk` | Auto-deny tools not in `--allowedTools` — no interactive prompts |
+| `--permission-mode dontAsk` | Auto-deny any call that would prompt unless it is in `--allowedTools`; reads and read-only commands still run — no interactive prompts |
 | `--allowedTools` | Pre-approve specific tools; pair with `dontAsk` to create an allowlist |
 | `--settings '{"disableAllHooks": true}'` | Suppress all hooks |
 | `--mcp-config '{"mcpServers":{}}'` | Empty MCP server list (**must** include `mcpServers` key — bare `{}` crashes CLI 2.1.59+) |
