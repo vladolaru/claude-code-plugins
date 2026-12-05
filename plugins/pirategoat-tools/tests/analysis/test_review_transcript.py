@@ -5492,10 +5492,10 @@ class TestBudgetAndEvidenceCounts:
     ):
         """A repo-contributed reviewer dispatches through the adapter
         template but acts under its repo-<id>-reviewer instance identity:
-        the step-6 adapter command must correlate on --instance-name, the
-        manifest's instance-named start must be recognized (not flip
-        expected_invalid, which would zero every completeness family), and
-        the instance measures as a scope-bearing regular reviewer."""
+        the step-6 adapter command must correlate on --instance-name when
+        the Agent input omits subagent_type. The manifest's instance-named
+        start must be recognized and the instance measured as a scope-bearing
+        regular reviewer."""
         sessions = tmp_path / "sessions"
         output_dir = tmp_path / "run"
         session_id = "adapter"
@@ -5525,12 +5525,7 @@ class TestBudgetAndEvidenceCounts:
             sessions / f"{session_id}.jsonl",
             [
                 _assistant(
-                    _call(
-                        "dispatch",
-                        "Agent",
-                        prompt=command,
-                        subagent_type="repo-reviewer-adapter",
-                    ),
+                    _call("dispatch", "Agent", prompt=command),
                     usage=_usage(1, 1),
                 ),
                 _result("dispatch", structured={"agentId": "adapter-agent"}),
@@ -6129,9 +6124,14 @@ class TestTerminationOnAgentRows:
             ("security-reviewer", "rev-2"): [{"status": 503, "kind": "unavailable"}],
             ("critic", "critic-1"): [{"status": 400, "kind": "invalid_request"}],
         }
-        assert [w for w in result["warnings"] if w["code"] == "agent_api_error"] == [
-            {"code": "agent_api_error", "agent": "security-reviewer"},
+        api_error_warnings = [
+            warning
+            for warning in result["warnings"]
+            if warning["code"] == "agent_api_error"
+        ]
+        assert sorted(api_error_warnings, key=lambda warning: warning["agent"]) == [
             {"code": "agent_api_error", "agent": "critic"},
+            {"code": "agent_api_error", "agent": "security-reviewer"},
         ]
 
     def test_a_truncated_transcript_has_no_termination(self, tmp_path):
