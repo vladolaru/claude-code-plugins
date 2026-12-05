@@ -11,6 +11,7 @@ try:
     from .pipeline_contract import (
         DEFAULT_AGENT_TIMEOUT,
         HOST_CODEX,
+        NOTHING_REVIEWABLE_STATE_KEY,
         REVIEW_RECORD_MD,
         SCRIPTS_DIR,
         _STEP_MAP,
@@ -34,7 +35,7 @@ try:
     from .review_document import RECOMMENDATION_PRIORITIES
     from .run_paths import artifact_path, scratch_dir
     from .telemetry_share import CONSENT_DISCLOSURE, REMOTE_REPO
-    from .verdict_rules import VALID_SEVERITIES
+    from .verdict_rules import PUBLISHED_NOT_APPLICABLE, VALID_SEVERITIES
     from .protocol_sections import empirical_probe_rules
 except ImportError:
     _scripts_parent = str(Path(__file__).resolve().parent.parent)
@@ -44,6 +45,7 @@ except ImportError:
     from review.pipeline_contract import (
         DEFAULT_AGENT_TIMEOUT,
         HOST_CODEX,
+        NOTHING_REVIEWABLE_STATE_KEY,
         REVIEW_RECORD_MD,
         SCRIPTS_DIR,
         _STEP_MAP,
@@ -67,7 +69,7 @@ except ImportError:
     from review.review_document import RECOMMENDATION_PRIORITIES
     from review.run_paths import artifact_path, scratch_dir
     from review.telemetry_share import CONSENT_DISCLOSURE, REMOTE_REPO
-    from review.verdict_rules import VALID_SEVERITIES
+    from review.verdict_rules import PUBLISHED_NOT_APPLICABLE, VALID_SEVERITIES
     from review.protocol_sections import empirical_probe_rules
 
 
@@ -990,6 +992,27 @@ def _step_5_dispatch_plan(mode, state, context, config, output_dir):
             situation.append(f"⚠️  {w}")
         situation.append("")
 
+    # An abstention shares the warnings above and differs only from here:
+    # there is no plan to triage, so it states its verdict and route.
+    nothing = state.get(NOTHING_REVIEWABLE_STATE_KEY)
+    if nothing:
+        situation.append(f"**Nothing to review.** {nothing['skip_reason']}")
+        return {
+            "phase": "EXECUTION",
+            "title": "Dispatch Plan + Triage",
+            "situation": situation,
+            "actions": [
+                "No reviewer is dispatched and there is nothing to triage. "
+                "The pipeline recorded this run's verdict as `not_applicable` "
+                f"in `{_artifact_display(od, 'review_findings_json')}`; "
+                "dispatch, reconciliation, the review record step and the "
+                "decision critic do not run.",
+                "Continue with step 7, which saves the review baseline; "
+                "step 11 then writes the report that nothing was reviewed.",
+            ],
+            "handoff": None,
+        }
+
     purpose = state.get("change_purpose_items")
     if isinstance(purpose, dict):
         problems = purpose.get("problems") or []
@@ -1329,6 +1352,24 @@ def _step_7_save_baseline(mode, state, context, config, output_dir):
     actions.append("")
     actions.append("The script wrote `.branch-review-baseline.json` in the target directory "
                    "with the current HEAD SHA, timestamp, review type, and git range.")
+
+    if state.get(NOTHING_REVIEWABLE_STATE_KEY):
+        # Step 5 dispatched no reviewer, so there is nothing to wait for;
+        # the wait guidance below would send the orchestrator to step 8,
+        # which this run routes around.
+        actions.extend([
+            "",
+            "No reviewer was dispatched: no changed file is reviewable, so "
+            "there is nothing to wait for. Continue with step 11, which "
+            "writes the report that nothing was reviewed.",
+        ])
+        return {
+            "phase": "EXECUTION",
+            "title": "Save Review Baseline",
+            "situation": situation,
+            "actions": actions,
+            "handoff": None,
+        }
 
     actions.append("")
     actions.append("**Wait for agents before step 8.**")
@@ -2517,6 +2558,19 @@ def _settlement_lines(state):
     return lines
 
 
+def _caller_output_instructions(config):
+    """The caller's report voice as briefing lines, or [] when none is set.
+
+    pirategoat-bot seeds `output_instructions` into the run configuration;
+    the report is then posted verbatim as the PR comment, so every report
+    the step authors carries these lines in place of a default voice.
+    """
+    output_instructions = (config or {}).get("output_instructions")
+    if not output_instructions:
+        return []
+    return ["**Output instructions (caller override):**", output_instructions]
+
+
 def _report_authoring_actions(mode, state, context, config, output_dir):
     """The step-11 block that authors or regenerates the bound report.
 
@@ -2531,6 +2585,8 @@ def _report_authoring_actions(mode, state, context, config, output_dir):
     stale prose and requiring regeneration before publication.
     """
     od = output_dir or "<OUTPUT_DIR>"
+    override = _caller_output_instructions(config)
+    abstained = state.get("verdict") == PUBLISHED_NOT_APPLICABLE
     degradation = state.get("degradation", {})
     handoff_status = state.get("report_handoff_status")
     regenerate = handoff_status in {
@@ -2550,7 +2606,9 @@ def _report_authoring_actions(mode, state, context, config, output_dir):
         and record_outcome.get("status") == "complete"
     )
     settled_source_label = (
-        "newly settled record and ledger below"
+        "pipeline's reason below"
+        if abstained
+        else "newly settled record and ledger below"
         if ledger_usable
         else "available finalized reviewer sources below"
     )
@@ -2576,6 +2634,60 @@ def _report_authoring_actions(mode, state, context, config, output_dir):
             f"{settled_source_label}, then re-run step 11."
         )
         actions.append("")
+
+    # Host context banner passthrough — if degraded, surface at the top.
+    banner = (context.get("host_context") or {}).get("banner") or {}
+    if banner.get("degraded"):
+        record_projection = (
+            " (the pipeline renders the same blockquote onto the record "
+            "from the findings JSON)"
+            if ledger_usable and not abstained
+            else ""
+        )
+        actions.append(
+            f"**Host context banner:** prepend this blockquote to the top of "
+            f"`{_artifact_name('review_report')}`{record_projection}:"
+        )
+        actions.append("")
+        actions.append(f"> **⚠ Host Context Banner:** {banner.get('message', '')}")
+        actions.append("")
+
+    if abstained:
+        nothing = state.get(NOTHING_REVIEWABLE_STATE_KEY) or {}
+        reason = nothing.get("skip_reason", "no changed file is reviewable.")
+        caution = (
+            "Do not describe the change as safe or correct; no reviewer "
+            "read it. If a human should look at the filtered files (a "
+            "dependency bump can carry a security fix or a supply-chain "
+            "risk), say so in one sentence."
+        )
+        warnings = state.get("dispatch_plan_warnings") or []
+        if warnings:
+            caution += (
+                " Name each planner warning, since it says what else did "
+                f"not run: {'; '.join(map(str, warnings))}."
+            )
+        if override:
+            # The caller's voice rules govern the posted note, including
+            # whether a verdict label appears at all, so this says what to
+            # convey and leaves the form to them.
+            return actions + [
+                f"Write `{_artifact_display(od, 'review_report')}` as a short "
+                "note, not a review. Convey once, in your own words, that "
+                f"nothing was reviewed and why (the pipeline recorded: "
+                f"{reason}), and that this is "
+                f"neither an approval nor a request for changes. {caution} "
+                "Follow the caller's output instructions below for the form.",
+                "",
+                *override,
+            ]
+        return actions + [
+            f"Write `{_artifact_display(od, 'review_report')}` as a short "
+            "note, not a review. Say once, in your own words, that nothing "
+            f"was reviewed and why; the pipeline recorded: {reason} "
+            f"State that the verdict is {PUBLISHED_NOT_APPLICABLE}, neither "
+            f"an approval nor a request for changes. {caution}",
+        ]
 
     action_verb = "Regenerate" if regenerate else "Author"
     actions.append(
@@ -2635,10 +2747,8 @@ def _report_authoring_actions(mode, state, context, config, output_dir):
     # The report's voice: the caller's override verbatim when one exists
     # (bot mode seeds it into the run configuration), otherwise the
     # mode-appropriate default with the PR author's name folded in.
-    output_instructions = config.get("output_instructions")
-    if output_instructions:
-        actions.append("**Output instructions (caller override):**")
-        actions.append(output_instructions)
+    if override:
+        actions.extend(override)
     elif mode == "pr":
         pr = context.get("pr", {})
         author_name = pr.get("author_name", "")
@@ -2685,23 +2795,6 @@ def _report_authoring_actions(mode, state, context, config, output_dir):
             f"was recorded as held — write no such section rather than "
             f"filling one in."
         )
-
-    # Host context banner passthrough — if degraded, surface at the top.
-    banner = (context.get("host_context") or {}).get("banner") or {}
-    if banner.get("degraded"):
-        actions.append("")
-        record_projection = (
-            " (the pipeline renders the same blockquote onto the record "
-            "from the findings JSON)"
-            if ledger_usable
-            else ""
-        )
-        actions.append(
-            f"**Host context banner:** prepend this blockquote to the top of "
-            f"`{_artifact_name('review_report')}`{record_projection}:"
-        )
-        actions.append("")
-        actions.append(f"> **⚠ Host Context Banner:** {banner.get('message', '')}")
 
     # Coverage. The measurement itself is already rendered, complete and
     # hedged, in the record — so the report quotes it rather than
@@ -2756,8 +2849,17 @@ def _step_11_present_results(mode, state, context, config, output_dir):
     od = output_dir or "<OUTPUT_DIR>"
     is_interactive = config.get("interactive", True)
     critic_verdict = state.get("critic_verdict")
+    abstained = state.get("verdict") == PUBLISHED_NOT_APPLICABLE
+    if abstained:
+        # No critic ran for an abstention; "unavailable" is not a degradation.
+        critic_verdict = None
     publication_pending = state.get("publication_pending") is not False
     handoff_status = state.get("report_handoff_status")
+    recap_label = (
+        "short recap (nothing reviewed, why, and the verdict)"
+        if abstained
+        else "formatted recap (verdict + key findings)"
+    )
 
     situation = [_PHASE_TRANSITIONS["OUTPUT"]]
     if publication_pending:
@@ -2790,14 +2892,20 @@ def _step_11_present_results(mode, state, context, config, output_dir):
         ]
 
     if not publication_pending and is_interactive:
-        actions.append("Then present a formatted summary of the report you "
-                       "just wrote, with verdict and key findings.")
+        if abstained:
+            actions.append("Then post a short recap of the report you just "
+                           "wrote: nothing was reviewed, why, and that the "
+                           f"verdict is {PUBLISHED_NOT_APPLICABLE}.")
+        else:
+            actions.append("Then present a formatted summary of the report you "
+                           "just wrote, with verdict and key findings.")
 
         if critic_verdict == "unavailable":
             actions.append("⚠️ Critic verdict unavailable — present review as-is.")
 
-        actions.append("To drill down on a specific topic, re-invoke the reconciliator "
-                       "in focused mode.")
+        if not abstained:
+            actions.append("To drill down on a specific topic, re-invoke the "
+                           "reconciliator in focused mode.")
 
         if mode == "incremental":
             actions.append("Baseline saved. Next `/code-review` reviews only new commits.")
@@ -2831,9 +2939,12 @@ def _step_11_present_results(mode, state, context, config, output_dir):
         if mode == "incremental":
             actions.append("Baseline saved. Next run reviews only new commits.")
 
-    actions.append(_derived_markdown_status_line(
-        state, od, key="reviewer_markdown", label="Reviewer Markdown",
-    ))
+    # An abstention dispatched no reviewer, so there is no per-reviewer
+    # Markdown to render and nothing for a recovery command to rebuild.
+    if not abstained:
+        actions.append(_derived_markdown_status_line(
+            state, od, key="reviewer_markdown", label="Reviewer Markdown",
+        ))
     ledger_status = state.get("ledger_status")
     if ledger_status in ("ok", "absent"):
         actions.append(_derived_markdown_status_line(
@@ -2881,8 +2992,8 @@ def _step_11_present_results(mode, state, context, config, output_dir):
             else (
                 [
                     "Before calling step 12, confirm you have already sent "
-                    "the formatted recap (verdict + key findings, read "
-                    f"from `{_artifact_display(od, 'review_report')}`) as a chat message to "
+                    f"the {recap_label}, read "
+                    f"from `{_artifact_display(od, 'review_report')}`, as a chat message to "
                     "the user in this turn. Having written or read the "
                     "report file does not satisfy this — the recap must "
                     "actually be posted. If you have not posted it yet, "

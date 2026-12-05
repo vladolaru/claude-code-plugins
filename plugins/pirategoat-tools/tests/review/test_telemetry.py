@@ -24,7 +24,7 @@ from helpers.review_fixtures import (
     canonical_findings_ledger,
     canonical_review_document,
 )
-from review import dependency_refresh
+from review import dependency_refresh, findings_save
 from review import run_paths
 from review import synthesis_lifecycle as lifecycle_contract
 from review.manifest_sections import aggregate_file_review
@@ -2523,6 +2523,22 @@ class TestSnapshot:
             assert summary["final_verdict"] == "block"
             assert summary["final_finding_count"] == 3
             assert summary["final_severities"] == final_severities
+
+    def test_a_run_that_dispatched_no_reviewer_measures_their_findings_as_zero(
+        self, telemetry, output_dir
+    ):
+        """An abstention dispatches no one, so the reviewers' outcome is a
+        measured zero; a missing count would read as lost evidence."""
+        _write_dispatch_plan(output_dir, [])
+        findings_save.save_not_applicable(str(output_dir), "42", "Nothing reviewable.")
+        telemetry.start(pr_number="42")
+
+        telemetry.finalize(step=11, phase="OUTPUT", title="Present Results")
+
+        summary = _read_manifest(telemetry)["outcome"]["summary"]
+        assert summary["agents_completed"] == 0
+        assert summary["total_agent_findings"] == 0
+        assert summary["final_finding_count"] == 0
 
     def test_findings_measurement_reaches_summary_and_manifest(
         self, mod, output_dir, tmp_path

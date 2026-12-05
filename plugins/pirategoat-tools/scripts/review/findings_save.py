@@ -16,6 +16,9 @@ problem nothing is written and every problem is echoed as its own
 ``REJECTED: <problem>`` line — the failure mode is silence on disk, never a
 partial ledger. The write goes through
 ``critic_adjustments.write_findings()``, the one sanctioned write path.
+
+``save_not_applicable()`` is the pipeline's second entry point: the ledger
+for a run with nothing reviewable, which no agent authors.
 """
 
 import argparse
@@ -25,7 +28,9 @@ import unicodedata
 
 try:
     from . import atomic_io, critic_adjustments
+    from .agent.output import ReviewOutputBuilder
     from .findings_ledger import (
+        FindingsLedgerBuilder,
         NOTE_SOURCE_REVIEWER,
         DROP_REASONS_CHECK,
         DROP_REASONS_FINDING,
@@ -44,7 +49,9 @@ except ImportError:
     if _scripts_parent not in sys.path:
         sys.path.insert(0, _scripts_parent)
     from review import atomic_io, critic_adjustments
+    from review.agent.output import ReviewOutputBuilder
     from review.findings_ledger import (
+        FindingsLedgerBuilder,
         NOTE_SOURCE_REVIEWER,
         DROP_REASONS_CHECK,
         DROP_REASONS_FINDING,
@@ -547,6 +554,15 @@ def _producer_problems(payload):
     or claiming judgments its own findings and its own inputs contradict.
     """
     problems = []
+    if payload.get("verdict") == NOT_APPLICABLE_VERDICT:
+        # The canonical validator accepts an abstention ledger, so this gate
+        # is the only thing that keeps the reconciliator from writing one.
+        problems.append(
+            f"verdict {NOT_APPLICABLE_VERDICT!r} is the pipeline's own: only "
+            "step 5 records an abstention (save_not_applicable), when no "
+            "changed file is reviewable; a reconciled review approves, "
+            "comments or requests changes"
+        )
     actor_supplied = sorted(
         key for key in CRITIC_OWNED_LEDGER_FIELDS if key in payload
     )
@@ -597,6 +613,38 @@ def _producer_problems(payload):
             f"{len(findings)} findings recorded"
         )
     return problems
+
+
+def save_not_applicable(output_dir, pr_id, reason):
+    """Record the run's abstention when no changed file is reviewable.
+
+    The pipeline's own entry point, called at step 5 when the planner finds
+    nothing to review: no reviewer is dispatched and no reconciliator runs,
+    so the ledger states that nothing was reviewed rather than approving
+    code no one read. It reuses the reviewer document's abstention rule
+    (`ReviewOutputBuilder.mark_not_applicable`: a reason and nothing
+    recorded); `FindingsLedgerBuilder` still refuses that call, so the
+    reconciliator can never abstain. Validated with the ledger's canonical
+    validator and written through `critic_adjustments.write_findings()`.
+    """
+    builder = FindingsLedgerBuilder(pr_id, output_dir)
+    ReviewOutputBuilder.mark_not_applicable(builder, reason)
+    builder.set_reconciliation(
+        grouped_concern_count=0,
+        verified_concern_count=0,
+        false_positive_concern_count=0,
+        out_of_scope_concern_count=0,
+    )
+    document = builder.to_dict()
+    stamp_pipeline_facts(document, {
+        "reviews_by_agent": {},
+        "dispatched_agents": [],
+        "missing_agents": [],
+        "orchestrator_notes": [],
+    })
+    critic_adjustments.validate_findings_document(document)
+    critic_adjustments.write_findings(output_dir, document)
+    return document
 
 
 def validate_findings(payload, context):

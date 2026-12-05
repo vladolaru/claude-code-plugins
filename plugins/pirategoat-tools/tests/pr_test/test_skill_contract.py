@@ -199,6 +199,15 @@ class TestDraftContract:
             assert marker in text, marker
 
 
+    def test_the_attach_rule_names_every_review_verdict_save_accepts(self):
+        """A verdict the rule leaves out is never attached, so `save`'s
+        acceptance of it is unreachable: a NOT_APPLICABLE review once read
+        as "No review of this commit"."""
+        rule = _between(SKILL.read_text(), "Attach it only when", "Otherwise run")
+        named = set(re.findall(r"`([A-Z_]+)`", rule))
+        assert named == set(result.ATTACHABLE_REVIEW_VERDICTS)
+
+
 class TestProcedureCanBeFollowed:
     """Defects an independent read of the skill found on 2026-11-28. Each
     would have stopped or misled a real run, and none showed in a test that

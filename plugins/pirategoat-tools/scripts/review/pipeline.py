@@ -26,6 +26,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import uuid
@@ -84,7 +85,9 @@ try:
         CONTEXT_GATHER_TIMEOUT,
         DEFAULT_AGENT_TIMEOUT,
         HOST_CLAUDE,
+        HAS_REVIEWABLE_FILES,
         HOST_CODEX,
+        NOTHING_REVIEWABLE_STATE_KEY,
         PLUGIN_ROOT,
         SCRIPTS_DIR,
         STEP_SEQUENCE,
@@ -161,7 +164,9 @@ except ImportError:
         CONTEXT_GATHER_TIMEOUT,
         DEFAULT_AGENT_TIMEOUT,
         HOST_CLAUDE,
+        HAS_REVIEWABLE_FILES,
         HOST_CODEX,
+        NOTHING_REVIEWABLE_STATE_KEY,
         PLUGIN_ROOT,
         SCRIPTS_DIR,
         STEP_SEQUENCE,
@@ -211,6 +216,9 @@ def _eval_condition(condition, mode, config, state, context):
     if condition == "interactive":
         return config.get("interactive", True)
 
+    if condition == HAS_REVIEWABLE_FILES:
+        return not state.get(NOTHING_REVIEWABLE_STATE_KEY)
+
     return False
 
 from git_paths import FULL_SHA_RE  # noqa: E402 — after the fallback puts scripts/ on the path
@@ -255,6 +263,58 @@ def compute_next_step(current_step, active_steps):
         "title": step_def["title"],
         "skip_reason": skip_reason,
     }
+
+
+def step_refusal(step, mode, config, state, context, output_dir):
+    """Why `step` must not run in this run, or None when it may.
+
+    The router only goes forward, so both refusals catch a step invoked by
+    hand.
+
+    A step before dispatch (1 to 5) once any later step has run: every
+    step after 5 is bound to the plan or the abstention step 5 made (step
+    6's assignments, the reviews, the reconciliation and the critic, or an
+    abstention's baseline and published result), so re-planning under them
+    is unsound for any run. A changed range is a fresh review run in its
+    own directory. Until a later step runs, steps 1 to 5 may be retried.
+
+    A step gated on HAS_REVIEWABLE_FILES (dispatch, reconciliation, the
+    review record and the critic) once step 5 records that nothing is
+    reviewable: it has no input, and running it anyway would dispatch the
+    reconciliator over an empty run and overwrite the abstention. That
+    message names the step the run continues with, the next active step
+    after the last one completed, as a runnable command.
+    """
+    step_def = _STEP_MAP[step]
+    completed = [s for s in state.get("completed_steps", []) if isinstance(s, int)]
+    later = [s for s in completed if s > 5]
+    if step < 6 and later:
+        return (
+            f"Step {step} ({step_def['title']}) does not run: step "
+            f"{min(later)} already ran, and every step after 5 is bound to "
+            "this run's dispatch plan. To review again, start a fresh review "
+            "run: invoking the review command again allocates a new run "
+            "directory."
+        )
+    if step_def["condition"] != HAS_REVIEWABLE_FILES or _eval_condition(
+        HAS_REVIEWABLE_FILES, mode, config, state, context
+    ):
+        return None
+    next_info = compute_next_step(
+        max(completed, default=step), get_active_steps(mode, config, state, context)
+    )
+    skip_reason = (state.get(NOTHING_REVIEWABLE_STATE_KEY) or {}).get("skip_reason", "")
+    refusal = (
+        f"Step {step} ({step_def['title']}) does not run: this run has "
+        f"nothing reviewable. {skip_reason}".rstrip()
+    )
+    if next_info is None:
+        return refusal + " Every remaining step has run."
+    return (
+        f"{refusal} Continue with step {next_info['step']} "
+        f"({next_info['title']}): python3 {SCRIPTS_DIR / 'pipeline.py'} "
+        f"--step {next_info['step']} --output-dir {shlex.quote(str(output_dir))}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -692,11 +752,23 @@ def main():
     os.makedirs(scratch_dir(output_dir), exist_ok=True)
     context = read_review_context(output_dir)
 
+    # Read the run as it stands and validate the call before anything is
+    # written: step 1 resets the state a refusal reads. Mode: config wins,
+    # then CLI, then an error below.
+    config = read_config(output_dir)
+    mode = config.get("mode") or args.mode
+    state = read_state(output_dir)
+    if step not in _STEP_MAP:
+        print(f"ERROR: Invalid step {step}. Valid steps: 1-12", file=sys.stderr)
+        sys.exit(1)
+    refusal = step_refusal(step, mode, config, state, context, output_dir)
+    if refusal:
+        print(f"ERROR: {refusal}", file=sys.stderr)
+        sys.exit(1)
+
     # --- Step 1: Special handling (seed config) ---
     if step == 1:
-        # Resolve mode: config wins, then CLI, then error
-        existing_config = read_config(output_dir)
-        mode = existing_config.get("mode") or args.mode
+        existing_config = config
         if not mode:
             print("ERROR: --mode is required on the first call", file=sys.stderr)
             sys.exit(2)
@@ -879,15 +951,11 @@ def main():
                 pass
 
     else:
-        # Steps 2+: read existing config and state
-        config = read_config(output_dir)
-        mode = config.get("mode") or args.mode
+        # Steps 2+: continue from the config and state read above
         if not mode:
             print("ERROR: No mode found in caller configuration and --mode not provided",
                   file=sys.stderr)
             sys.exit(2)
-
-        state = read_state(output_dir)
 
         # Persist workspace params if provided
         if args.original_branch:
@@ -896,11 +964,6 @@ def main():
             state["workspace"]["stash_ref"] = args.stash_ref
 
         # Telemetry: log step (deferred until after orchestration, see below)
-
-    # Validate step number
-    if step not in _STEP_MAP:
-        print(f"ERROR: Invalid step {step}. Valid steps: 1-12", file=sys.stderr)
-        sys.exit(1)
 
     # --- Step-specific orchestration ---
     # A dispatch plan that fails validation is operator-actionable (step 5 invites
@@ -986,25 +1049,29 @@ def main():
     # skips (steps after the last active one) are recorded when next_info
     # is None, right before finalize.
     #
+    # The record follows the current route: running a step re-decides
+    # every later one, so an earlier attempt's records from this step on
+    # are replaced, never accumulated. A step-5 rerun that turns a noise-only
+    # range reviewable must not leave the abstention's skips behind, and a
+    # re-invoked step records each passed-over step once.
+    # Every recorded entry is a dict this block wrote: the pipeline is the
+    # state file's only writer, and no released version wrote another shape.
+    #
     # This is a second write_state, and that is a choice rather than a
     # constraint: nothing between the two writes touches disk or can
     # raise (get_active_steps and compute_next_step are pure functions of
     # their in-memory arguments, and _eval_condition is total), so the
     # earlier write could equally be moved down here. Two are kept because
     # the extra cost is negligible — a small file, written only when
-    # something new was recorded — and because a crash between them fails
+    # the record changed — and because a crash between them fails
     # in the safe direction: the ledger is then absent or short, which
     # reads as unmeasured or partial, never as a wrong measurement.
     if not blocks_progress:
         upper = next_info["step"] if next_info else max(_STEP_MAP) + 1
-        already = {
-            entry.get("step")
-            for entry in state.get("skipped_steps", [])
-            if isinstance(entry, dict)
-        }
-        newly_skipped = []
+        recorded = state.get("skipped_steps", [])
+        skipped = [entry for entry in recorded if entry["step"] < step]
         for skipped_step in range(step + 1, upper):
-            if skipped_step in active or skipped_step in already:
+            if skipped_step in active:
                 continue
             # Step numbers are contiguous today, so the gap can only hold
             # defined steps; resolving through .get() keeps a future
@@ -1013,13 +1080,13 @@ def main():
             step_def = _STEP_MAP.get(skipped_step)
             if step_def is None:
                 continue
-            newly_skipped.append({
+            skipped.append({
                 "step": skipped_step,
                 "title": step_def["title"],
                 "condition": step_def["condition"],
             })
-        if newly_skipped:
-            state.setdefault("skipped_steps", []).extend(newly_skipped)
+        if skipped != recorded:
+            state["skipped_steps"] = skipped
             write_state(output_dir, state)
 
     # Telemetry: finalize at last active step

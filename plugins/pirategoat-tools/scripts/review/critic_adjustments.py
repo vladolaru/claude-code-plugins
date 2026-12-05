@@ -62,6 +62,8 @@ try:
     )
     from .verdict_rules import (
         LEDGER_VERDICTS,
+        NOT_APPLICABLE_VERDICT,
+        REVIEW_VERDICTS,
         SEVERITY_RANK,
         VERDICT_RANK,
         summary_for,
@@ -99,6 +101,8 @@ except ImportError:
     )
     from review.verdict_rules import (
         LEDGER_VERDICTS,
+        NOT_APPLICABLE_VERDICT,
+        REVIEW_VERDICTS,
         SEVERITY_RANK,
         VERDICT_RANK,
         summary_for,
@@ -968,6 +972,29 @@ def _validate_reconciliation(value):
         raise ValueError(f"{label}.not_applicable_agents contains duplicates")
 
 
+def _validate_not_applicable_ledger(reconciliation, extensions):
+    """A not_applicable ledger is the pipeline's record that nothing was reviewable.
+
+    No reviewer ran, no reconciliator grouped anything and no critic
+    adjusted it, so every count is zero, every agent list is empty and no
+    critic or host provenance rides on it. `validate_review_content` has
+    already required the `skip_reason` and the empty finding list.
+    """
+    label = f"{FINDINGS_FILENAME}: not_applicable ledger"
+    if any(reconciliation[field] for field in RECONCILIATION_COUNT_FIELDS):
+        raise ValueError(f"{label} must carry zero reconciliation counts")
+    if (
+        any(reconciliation[field] for field in RECONCILIATION_AGENT_LIST_FIELDS)
+        or reconciliation["not_applicable_agents"]
+    ):
+        raise ValueError(f"{label} must name no agents")
+    # The builder writes `dropped_findings`, `dropped_checks` and
+    # `orchestrator_notes` as empty lists on every ledger; only a populated
+    # extension is provenance.
+    if any(extensions.values()):
+        raise ValueError(f"{label} carries no critic or host provenance")
+
+
 def _validate_host_context_banner(value):
     label = f"{FINDINGS_FILENAME}: host_context_banner"
     if (
@@ -1199,8 +1226,8 @@ def validate_findings_document(document):
         validate_review_content(base, schema=LEDGER_SCHEMA)
     except ValueError as error:
         raise ValueError(f"{FINDINGS_FILENAME}: {error}") from error
-    if document["verdict"] not in LEDGER_VERDICTS:
-        raise ValueError(f"{FINDINGS_FILENAME}: reconciler verdict is invalid")
+    if document["verdict"] not in REVIEW_VERDICTS:
+        raise ValueError(f"{FINDINGS_FILENAME}: ledger verdict is invalid")
     if (
         isinstance(document["assessment"], str)
         and not document["assessment"].strip()
@@ -1211,6 +1238,8 @@ def validate_findings_document(document):
             f"{FINDINGS_FILENAME}: meta.reconciliation is required"
         )
     _validate_reconciliation(reconciliation)
+    if document["verdict"] == NOT_APPLICABLE_VERDICT:
+        _validate_not_applicable_ledger(reconciliation, extensions)
     if "host_context_banner" in extensions:
         _validate_host_context_banner(extensions["host_context_banner"])
     _validate_dropped(
@@ -1372,17 +1401,42 @@ def write_findings(output_dir, findings):
     writer the pipeline cannot check, the review-reconciliator agent
     following a taught snippet.
 
-    Two writers exist across a run and both call this: the
-    review-reconciliator agent's first write (taught in
-    `agents/review-reconciliator.md`, via `findings_save.py`) and
-    `adjudicate()` below. One writer means one place where the ledger's
-    atomicity and its filename are decided, and it is the rule a third
-    writer would break: every change to this file goes through the
-    adjudication channel, never a hand edit.
+    Three callers exist across a run: the review-reconciliator agent's first
+    write (taught in `agents/review-reconciliator.md`, via
+    `findings_save.py`), the pipeline's own not_applicable ledger at step 5
+    (`findings_save.save_not_applicable`) and `adjudicate()` below; the
+    abstention is removed only by `retire_not_applicable()` beside it. One
+    primitive means one place where the ledger's atomicity and its filename
+    are decided; every write is validated before it reaches here, and no
+    change to this file is ever a hand edit.
     """
     if not isinstance(findings, dict):
         raise ValueError(f"{FINDINGS_FILENAME} must be a JSON object")
     atomic_write_json(artifact_path(output_dir, "review_findings_json"), findings)
+
+
+def retire_not_applicable(output_dir):
+    """Delete the ledger when it is the pipeline's abstention, and only then.
+
+    Every step-5 attempt calls it first, so no attempt leaves an earlier
+    attempt's not_applicable ledger for step 11 to publish, while a
+    reconciliator's ledger is never step 5's to delete. The read, the check
+    and the delete happen under the output-directory lock, which excludes
+    `adjudicate()` only: `write_findings()` and its other callers write
+    without it, and it cannot be taken there because the lock is not
+    reentrant and `adjudicate()` holds it around that write. No unlocked
+    write can race this one: the abstention's own save is step 5's, run in
+    sequence, and the reconciliator's save comes after step 6, and once any
+    step after 5 has run step 5 is refused (`pipeline.step_refusal`).
+    """
+    path = artifact_path(output_dir, "review_findings_json")
+    with atomic_io.output_dir_lock(output_dir):
+        read = read_findings_file(path)
+        if (
+            read.status == FINDINGS_READ_OK
+            and read.findings["verdict"] == NOT_APPLICABLE_VERDICT
+        ):
+            path.unlink(missing_ok=True)
 
 
 def _apply_scope_pairing(finding, line_is_null):

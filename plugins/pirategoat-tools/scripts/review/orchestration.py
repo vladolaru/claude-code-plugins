@@ -23,6 +23,7 @@ try:
     from .pipeline_contract import (
         AGENT_WAIT_GRACE_SECONDS,
         CONTEXT_GATHER_TIMEOUT,
+        NOTHING_REVIEWABLE_STATE_KEY,
         REVIEW_RECORD_MD,
         SCRIPTS_DIR,
         _git_output,
@@ -57,6 +58,7 @@ try:
     from .briefings import _render_file_review_section
     from .reconciliation_context import strip_severity_floor_markers
     from . import critic_adjustments
+    from . import findings_save
     from . import manifest_sections
     from . import synthesis_lifecycle
     from .review_markdown import (
@@ -64,7 +66,7 @@ try:
         render_markdown,
         render_review_body,
     )
-    from .verdict_rules import publish_verdict
+    from .verdict_rules import NOT_APPLICABLE_VERDICT, publish_verdict
     from .workspace_setup import SETUP_TIMEOUT_SECONDS
 except ImportError:
     _scripts_parent = str(Path(__file__).resolve().parent.parent)
@@ -73,6 +75,7 @@ except ImportError:
     from review.pipeline_contract import (
         AGENT_WAIT_GRACE_SECONDS,
         CONTEXT_GATHER_TIMEOUT,
+        NOTHING_REVIEWABLE_STATE_KEY,
         REVIEW_RECORD_MD,
         SCRIPTS_DIR,
         _git_output,
@@ -107,6 +110,7 @@ except ImportError:
     from review.briefings import _render_file_review_section
     from review.reconciliation_context import strip_severity_floor_markers
     from review import critic_adjustments
+    from review import findings_save
     from review import manifest_sections
     from review import synthesis_lifecycle
     from review.review_markdown import (
@@ -114,7 +118,7 @@ except ImportError:
         render_markdown,
         render_review_body,
     )
-    from review.verdict_rules import publish_verdict
+    from review.verdict_rules import NOT_APPLICABLE_VERDICT, publish_verdict
     from review.workspace_setup import SETUP_TIMEOUT_SECONDS
 
 from git_paths import decode_git_c_quoted_path
@@ -504,6 +508,12 @@ def _render_record_verdict_line(findings: dict, state: dict) -> str:
     rendered "none recorded" and "unrecognized at the published layer" are
     gone: they described states the reader had already rejected.
     """
+    if findings["verdict"] == NOT_APPLICABLE_VERDICT:
+        return (
+            f"**Verdict — not applicable ({publish_verdict(NOT_APPLICABLE_VERDICT)} "
+            "at the published layer).** No reviewer ran, so this run neither "
+            "approves the change nor asks for changes."
+        )
     ledger = findings["verdict"]
     line = (
         f"**Verdict — from the findings ledger: `{ledger}` "
@@ -536,6 +546,24 @@ def _render_verify_items(state, findings):
     items = (state.get("change_purpose_items") or {}).get("verify") or []
     if not items:
         return ""
+    if findings["verdict"] == NOT_APPLICABLE_VERDICT:
+        # Nothing could settle an item in a run no reviewer ran, so the
+        # ordinary "unverified" reading would blame a review that never
+        # happened; the items are what a human is left to check.
+        lines = [
+            "## Verify items", "",
+            "*The claims the orchestrator said the change rests on. No "
+            "reviewer ran, so this run checked none of them; they are left "
+            "for a human.*", "",
+            "| Item | Claim | Source |",
+            "|---|---|---|",
+        ]
+        lines.extend(
+            f"| {item['id']} | {_table_cell(item.get('text'))} | "
+            f"{_table_cell(item.get('source') or 'no source')} |"
+            for item in items
+        )
+        return "\n".join(lines)
     labelled = ledger_citations(findings)
     settled = checks_settling(items, labelled)
     lines = [
@@ -1244,6 +1272,15 @@ def _orchestrate_step_5(mode, config, state, context, output_dir):
     # Run plan_dispatch.py to determine which agents to dispatch
     git = context.get("git", {})
     git_range = state.get("resolved_params", {}).get("git_range") or git.get("git_range", "")
+    plan = None
+    # Each attempt starts with no abstention, so no failure below (a plan
+    # that does not load raises) can leave an earlier attempt's for step 11
+    # to publish over a range that may have changed.
+    state.pop(NOTHING_REVIEWABLE_STATE_KEY, None)
+    critic_adjustments.retire_not_applicable(output_dir)
+    state["dispatch_plan_summary"] = {}
+    state["dispatch_plan_agents"] = []
+    state["dispatch_plan_warnings"] = []
     if git_range:
         planner_cmd = [
             sys.executable, str(SCRIPTS_DIR / "plan_dispatch.py"),
@@ -1262,40 +1299,92 @@ def _orchestrate_step_5(mode, config, state, context, output_dir):
         if config.get("quick"):
             planner_cmd.append("--quick")
 
-        stdout, ok = _run_subprocess(planner_cmd, timeout=60)
+        _stdout, ok = _run_subprocess(planner_cmd, timeout=60)
 
-        plan_path = artifact_path(output_dir, "dispatch_plan")
-        if os.path.isfile(plan_path):
-            try:
-                plan = load_dispatch_plan(plan_path)
-                if ok:
-                    _preserve_initial_dispatch_plan(output_dir, plan)
-                agents = plan["agents"]
-                state["dispatch_plan_summary"] = _dispatch_plan_summary(agents)
-                # Store agent details for human-readable step 5 summary
-                state["dispatch_plan_agents"] = [
-                    {
-                        "name": a["name"],
-                        "focus": a.get("focus", ""),
-                        "status": a.get("status", ""),
-                        "reason": a.get("reason", ""),
-                    }
-                    for a in agents
-                ]
-                # Surface coverage warnings (e.g. unrecognized source language).
-                state["dispatch_plan_warnings"] = plan.get("warnings", [])
-            # A malformed or unreadable plan raises on purpose; only a plan
-            # removed since the existence check reads as no plan.
-            except FileNotFoundError:
-                state["dispatch_plan_summary"] = {}
-                state["dispatch_plan_agents"] = []
-                state["dispatch_plan_warnings"] = []
-    else:
-        state["dispatch_plan_summary"] = {}
-        state["dispatch_plan_agents"] = []
-        state["dispatch_plan_warnings"] = []
+        # A malformed or unreadable plan raises on purpose; only a plan
+        # that is not there reads as no plan.
+        try:
+            loaded = load_dispatch_plan(artifact_path(output_dir, "dispatch_plan"))
+        except FileNotFoundError:
+            loaded = None
+        if loaded is not None:
+            agents = loaded["agents"]
+            state["dispatch_plan_summary"] = _dispatch_plan_summary(agents)
+            # Store agent details for human-readable step 5 summary
+            state["dispatch_plan_agents"] = [
+                {
+                    "name": a["name"],
+                    "focus": a.get("focus", ""),
+                    "status": a.get("status", ""),
+                    "reason": a.get("reason", ""),
+                }
+                for a in agents
+            ]
+            # Surface coverage warnings (e.g. unrecognized source language).
+            state["dispatch_plan_warnings"] = loaded.get("warnings", [])
+            if ok:
+                _preserve_initial_dispatch_plan(output_dir, loaded)
+                plan = loaded
+
+    # Only this attempt's plan may end the run: a plan the planner did not
+    # just write is an earlier attempt's, over a range that may have changed.
+    _settle_reviewability(config, state, context, output_dir, plan)
 
     return context
+
+
+_NOISE_NAMES_SHOWN = 10
+
+
+def _nothing_reviewable_reason(changed_files, total_files):
+    """The run's skip reason, naming what changed when the context says."""
+    if not total_files:
+        return "No changed file is reviewable: the range changes no file."
+    noun = "file" if total_files == 1 else "files"
+    reason = (
+        f"No changed file is reviewable: {total_files} changed {noun}, "
+        "filtered as noise"
+    )
+    if changed_files:
+        shown = ", ".join(changed_files[:_NOISE_NAMES_SHOWN])
+        if len(changed_files) > _NOISE_NAMES_SHOWN:
+            shown += f", … (+{len(changed_files) - _NOISE_NAMES_SHOWN} more)"
+        reason += f" ({shown})"
+    return reason + "."
+
+
+def _settle_reviewability(config, state, context, output_dir, plan):
+    """Record the run's abstention when this attempt's plan has no reviewer.
+
+    `plan` is the plan the planner just wrote, or None. The run abstains
+    only when its `scope_summary.reviewable_files`, the planner's count
+    after noise filtering, is zero AND it dispatches no one: a reviewer
+    that finds its own scope (a repo reviewer with no `applies_to`) still
+    runs on a noise-only range, and `dispatch_adjust.py` refuses to revive
+    a `no_domain_files` skip. An abstaining run ends here: the ledger
+    records `not_applicable` and the router skips dispatch,
+    reconciliation, the record step and the critic. Anything else is an
+    ordinary review.
+    """
+    summary = plan.get("scope_summary") if isinstance(plan, dict) else None
+    reviewable = summary.get("reviewable_files") if isinstance(summary, dict) else None
+    if reviewable != 0 or any(
+        agent["status"] in DISPATCHED_STATUSES for agent in plan["agents"]
+    ):
+        return
+    git = context.get("git", {})
+    changed = [
+        path.strip()
+        for path in git.get("changed_files_csv", "").split(",")
+        if path.strip()
+    ] or list(git.get("changed_files") or [])
+    reason = _nothing_reviewable_reason(
+        changed, summary.get("total_files", len(changed))
+    )
+    findings_save.save_not_applicable(
+        output_dir, str(config.get("pr_number") or ""), reason
+    )
+    state[NOTHING_REVIEWABLE_STATE_KEY] = {"skip_reason": reason}
 
 
 def _orchestrate_step_6(mode, config, state, context, output_dir):

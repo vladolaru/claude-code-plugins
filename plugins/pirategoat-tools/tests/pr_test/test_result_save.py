@@ -6,6 +6,8 @@ import json
 import pytest
 
 from pr_test import result
+from review.findings_save import save_not_applicable
+from review.run_paths import SCRATCH_SUBDIR
 from helpers.pr_test_drafts import (
     DEFECT,
     cli,
@@ -110,6 +112,32 @@ class TestSave:
         assert saved["scenarios"] == [] and saved["attacks"] is None
         assert saved["overall_verdict"] == "COMMENT"
         assert "blocked (no environment proved out)" in saved["verdict_line"]
+
+    def test_a_review_with_nothing_reviewable_is_attached_and_sets_no_floor(
+        self, run_dir, tmp_path
+    ):
+        """A review that published NOT_APPLICABLE carries the pipeline's own
+        abstention ledger. It is attached and named, and the run settles as
+        it would with no review."""
+        review = _review_run(tmp_path, "NOT_APPLICABLE")
+        save_not_applicable(
+            review, "852", "No changed file is reviewable: 1 changed file, "
+            "filtered as noise (package-lock.json).",
+        )
+        bare = tmp_path / "bare"
+        (bare / SCRATCH_SUBDIR).mkdir(parents=True)
+        for directory, attached in ((run_dir, review), (bare, None)):
+            _write(directory, "run", _run(review_run=attached))
+            _write(directory, "stage_testing", _stage_testing("pass", "pass"))
+
+        saved, problems = result.save(run_dir)
+        without_review, bare_problems = result.save(bare)
+
+        assert problems == [] and bare_problems == []
+        assert saved["review_verdict"] == "NOT_APPLICABLE"
+        assert saved["review_findings"] == []
+        assert saved["overall_verdict"] == without_review["overall_verdict"]
+        assert "Review: NOT_APPLICABLE." in saved["verdict_line"]
 
     def test_a_review_of_another_head_is_refused(self, run_dir, tmp_path):
         """The skill attaches a review only when it reviewed the tested head.

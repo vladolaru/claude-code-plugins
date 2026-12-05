@@ -224,6 +224,15 @@ class TestOverallVerdict:
     ):
         assert result.overall_verdict(review, _summary()) == expected
 
+    @pytest.mark.parametrize("failed", [0, 1])
+    def test_a_not_applicable_review_sets_no_floor(self, failed):
+        """A review that read nothing carries no verdict to keep: the run
+        settles exactly as it would with no review attached."""
+        summary = _summary(failed=failed)
+        assert result.overall_verdict("NOT_APPLICABLE", summary) == (
+            result.overall_verdict(None, summary)
+        )
+
     @pytest.mark.parametrize("review", ["APPROVE", None])
     def test_a_confirmed_failed_step_requests_changes(self, review):
         assert result.overall_verdict(review, _summary(failed=1)) == "REQUEST_CHANGES"
@@ -298,6 +307,8 @@ class TestVerdictLine:
          "reproduced 4 defects of this PR (2 medium, 2 low). Overall: COMMENT."),
         (None, _summary(steps={"pass": 1}), "COMMENT",
          "Review: none attached. Runtime: 1 of 1 step passed. Overall: COMMENT."),
+        ("NOT_APPLICABLE", _summary(steps={"pass": 1}), "COMMENT",
+         "Review: NOT_APPLICABLE. Runtime: 1 of 1 step passed. Overall: COMMENT."),
     ])
     def test_shows_what_ran_and_each_part_of_the_verdict(
         self, review, summary, overall, expected
