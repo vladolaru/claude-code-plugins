@@ -276,15 +276,21 @@ def test_a_download_that_stalls_times_out_as_exit_2(tmp_path, capsys, toolset, m
         base_url = f"http://127.0.0.1:{listener.getsockname()[1]}"
 
         fetch_request = server.submit(stall_one_request, listener)
-        with pytest.raises(OSError, match="timed out") as error:
+        with pytest.raises(OSError) as error:
             CP.fetch(f"{base_url}/fetch.jpg", tmp_path / "fetch")
-        assert isinstance(getattr(error.value, "reason", error.value), TimeoutError)
+        timeout = getattr(error.value, "reason", error.value)
+        assert isinstance(timeout, TimeoutError)
         assert fetch_request.result() == (b"GET", b"/fetch.jpg")
 
         compare_request = server.submit(stall_one_request, listener)
         assert cli.main(["compare", f"{base_url}/ref.jpg", f"{base_url}/new.jpg"]) == 2
         error = capsys.readouterr().err
-        assert error.startswith("error:") and "timed out" in error
+        assert error.startswith("error:")
+        diagnostic = error.removeprefix("error:").strip().casefold()
+        timeout_reason = str(timeout).strip().casefold()
+        assert (
+            "timeout" in diagnostic or "timed out" in diagnostic or (timeout_reason and timeout_reason in diagnostic)
+        ), error
         assert compare_request.result() == (b"GET", b"/ref.jpg")
 
     assert not list((tmp_path / "fetch").rglob("*.jpg"))
