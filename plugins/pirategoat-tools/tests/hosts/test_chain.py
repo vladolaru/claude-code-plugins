@@ -59,35 +59,7 @@ def test_explicit_resolver_runs_even_when_ambient_sibling_exists(tmp_path, monke
     assert wp_entries[0].path == str(explicit_host)
 
 
-def test_partial_unresolved_sets_banner(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
-    # Block cache fulfillment from rescuing the unresolved woocommerce entry —
-    # this test verifies the partial-unresolved banner path, not fulfillment.
-    monkeypatch.setattr(
-        "hosts.cache.manager.update_host",
-        lambda name: {"name": name, "action": "cloned", "ok": False, "stderr": "blocked in test"},
-    )
-    wordpress = tmp_path / "wordpress-develop"
-    wordpress.mkdir()
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    (repo / ".wp-env.override.json").write_text(json.dumps({
-        "core": "../wordpress-develop",
-        "plugins": ["woocommerce/woocommerce#9.5"],
-    }))
-    manifest = ResolverChain().run(str(repo))
-    # WordPress resolved, WC unresolved
-    names = {e.name for e in manifest.resolved}
-    assert "wordpress" in names
-    assert manifest.banner is not None
-    assert manifest.banner.reason == "partial_unresolved"
-    assert any(u["name"] == "woocommerce" for u in manifest.unresolved)
-
-
-def test_partial_unresolved_banner_serializes_unresolved_names(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
+def test_partial_unresolved_banner_serializes_unresolved_names(tmp_path, isolated_host_env):
     wordpress = tmp_path / "wordpress-develop"
     wordpress.mkdir()
     repo = tmp_path / "repo"
@@ -107,9 +79,13 @@ def test_partial_unresolved_banner_serializes_unresolved_names(tmp_path, monkeyp
 
     manifest = ResolverChain().run(str(repo))
 
-    assert manifest.banner is not None
+    assert [(entry.name, entry.kind, entry.path) for entry in manifest.resolved] == [
+        ("wordpress", "runtime-host", str(wordpress)),
+    ]
+    assert [item["name"] for item in manifest.unresolved] == [malicious_name]
+    assert manifest.banner.degraded is True
     assert manifest.banner.reason == "partial_unresolved"
-    assert manifest.banner.unresolved[0]["name"] == malicious_name
+    assert manifest.banner.unresolved == manifest.unresolved
     assert "\n" not in manifest.banner.message
     assert json.dumps(malicious_name) in manifest.banner.message
 
@@ -315,61 +291,40 @@ services:
             assert entry.confidence == "high"
         assert manifest.banner is None
 
-    def test_local_dev_with_sibling_mount_keeps_local_wc(self, tmp_path, monkeypatch):
-        """Local dev: docker-compose mounts a local WC sibling. Plugin
-        headers also declare WC. The local mount wins via dedup; cache
-        fulfillment is correctly skipped (no spurious git pull)."""
-        cache_root_dir = tmp_path / "xdg-cache"
-        monkeypatch.setenv("XDG_CACHE_HOME", str(cache_root_dir))
-        monkeypatch.setenv("HOME", str(tmp_path / "home"))
-
+    def test_local_dev_with_sibling_mount_keeps_local_wc(self, tmp_path, monkeypatch, isolated_host_env):
+        """A local mount satisfies the plugin header's WC requirement without refreshing the cache."""
         update_calls = []
         monkeypatch.setattr(
             "hosts.cache.manager.update_host",
             lambda name: update_calls.append(name) or {"ok": True, "action": "fresh"},
         )
 
-        # Sibling WC checkout
-        wc_sibling = tmp_path / "woocommerce-develop" / "plugins" / "woocommerce"
-        wc_sibling.mkdir(parents=True)
+        wc_sibling = tmp_path / "woocommerce"
+        wc_sibling.mkdir()
 
         repo = tmp_path / "woocommerce-payments"
         repo.mkdir()
-        (repo / "docker" / "wordpress").mkdir(parents=True)
         (repo / "docker-compose.yml").write_text("""
 services:
   wordpress:
     volumes:
-      - ./docker/wordpress:/var/www/html
-""")
-        (repo / "docker-compose.override.yml").write_text(f"""
-services:
-  wordpress:
-    volumes:
-      - {wc_sibling}:/var/www/html/wp-content/plugins/woocommerce
+      - ../woocommerce:/var/www/html/wp-content/plugins/woocommerce
 """)
         (repo / "woocommerce-payments.php").write_text("""<?php
 /**
  * Plugin Name: WooPayments
- * Requires at least: 6.0
  * Requires Plugins: woocommerce
  */
 """)
-        # Pre-populate WP cache too (will be used by fulfillment for WP).
-        wp_slot = cache_root_dir / "pirategoat" / "ecosystem" / "wordpress" / "latest"
-        wp_slot.mkdir(parents=True)
-        import time as _time
-        (wp_slot / ".last_invalidated").write_text("")
-        (wp_slot / ".last_updated").write_text(str(int(_time.time())))
-
         manifest = ResolverChain().run(str(repo))
 
-        wc_entry = next(e for e in manifest.resolved if e.name == "woocommerce")
-        # Local docker-compose sibling wins, NOT cache.
-        assert wc_entry.source == "docker-compose"
-        assert wc_entry.path == str(wc_sibling)
-        # No update_host call for woocommerce (pre-filter prevented it).
-        assert "woocommerce" not in update_calls
+        assert [(entry.name, entry.source, entry.path) for entry in manifest.resolved] == [
+            ("woocommerce", "docker-compose", str(wc_sibling)),
+        ]
+        assert manifest.diagnostics["resolver_detail"]["plugin-headers"]["unresolved"] == 1
+        assert manifest.unresolved == []
+        assert manifest.banner is None
+        assert update_calls == []
 
     def test_unfulfillable_declared_dep_surfaces_in_banner(self, tmp_path, monkeypatch):
         """`Requires Plugins: jetpack` — not in _FULFILLABLE_PLUGIN_SLUGS —

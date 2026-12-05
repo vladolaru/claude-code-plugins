@@ -1,5 +1,6 @@
 """Tests for ecosystem-cache resolver."""
 
+from hosts.host_types import HostEntry
 from hosts.resolvers.ecosystem_cache import EcosystemCacheResolver
 
 
@@ -19,21 +20,6 @@ class TestResolveForNames:
         monkeypatch.setattr(ec_mod, "ensure_fresh", stub)
         return calls
 
-    def test_known_name_with_populated_cache_returns_high_confidence(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("HOME", str(tmp_path))
-        monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
-        wp = tmp_path / ".cache" / "pirategoat" / "ecosystem" / "wordpress" / "latest"
-        wp.mkdir(parents=True)
-        ensure_calls = self._stub_ensure_fresh(monkeypatch, action="fresh")
-        result = EcosystemCacheResolver().resolve_for_names({"wordpress"})
-        assert ensure_calls == ["wordpress"]
-        assert len(result.entries) == 1
-        e = result.entries[0]
-        assert e.name == "wordpress"
-        assert e.confidence == "high"
-        assert e.notes.get("fulfillment") is True
-        assert e.notes.get("refresh_action") == "fresh"
-
     def test_known_name_with_empty_cache_returns_unresolved(self, tmp_path, monkeypatch):
         """ensure_fresh runs but cache slot still missing → unresolved."""
         monkeypatch.setenv("HOME", str(tmp_path))
@@ -48,19 +34,24 @@ class TestResolveForNames:
         assert item["name"] == "wordpress"
         assert item["reason"] == "cache_unpopulated"
 
-    def test_filters_to_known_hosts_only(self, tmp_path, monkeypatch):
+    def test_filters_to_known_hosts_only(self, tmp_path, monkeypatch, isolated_host_env):
         """Mix of known + unknown names → ensure_fresh called only for known."""
-        monkeypatch.setenv("HOME", str(tmp_path))
-        monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
-        wp = tmp_path / ".cache" / "pirategoat" / "ecosystem" / "wordpress" / "latest"
+        wp = tmp_path / "xdg" / "pirategoat" / "ecosystem" / "wordpress" / "latest"
         wp.mkdir(parents=True)
         ensure_calls = self._stub_ensure_fresh(monkeypatch)
         result = EcosystemCacheResolver().resolve_for_names(
             {"wordpress", "jetpack", "akismet"}
         )
-        assert ensure_calls == ["wordpress"]  # only known host refreshed
-        names = [e.name for e in result.entries]
-        assert names == ["wordpress"]
+        assert ensure_calls == ["wordpress"]
+        assert result.entries == [HostEntry(
+            name="wordpress", kind="runtime-host", path=str(wp), source="ecosystem-cache",
+            version=None, version_freshness=None, confidence="high",
+            notes={
+                "fulfillment": True, "refresh_action": "fresh", "refresh_ok": True,
+                "commit": None, "commit_date": None,
+            },
+        )]
+        assert result.unresolved == []
 
     def test_a_fulfilled_entry_carries_the_slot_identity(self, tmp_path, monkeypatch):
         import hosts.resolvers.ecosystem_cache as ec_mod
@@ -86,15 +77,3 @@ class TestResolveForNames:
         assert "branch" not in entry.notes  # never projected, never shared
         assert entry.notes["commit_date"] == "2026-09-04T18:35:44Z"
         assert entry.notes["refresh_action"] == "pulled"
-
-    def test_an_unreadable_slot_identity_is_none_not_latest(self, tmp_path, monkeypatch):
-        monkeypatch.setenv("HOME", str(tmp_path))
-        monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
-        (tmp_path / ".cache" / "pirategoat" / "ecosystem" / "wordpress" / "latest").mkdir(parents=True)
-        self._stub_ensure_fresh(monkeypatch)
-
-        entry = EcosystemCacheResolver().resolve_for_names({"wordpress"}).entries[0]
-
-        assert entry.version is None
-        assert entry.version_freshness is None
-        assert entry.notes["commit"] is None
