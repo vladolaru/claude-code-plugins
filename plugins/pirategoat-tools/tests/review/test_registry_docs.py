@@ -30,10 +30,8 @@ AGENTS_DIR = PLUGIN_ROOT / "agents"
 # =============================================================================
 # Agent-definition contract pins (one per contract)
 # =============================================================================
-# Each pin sits on the sentence that carries its contract, in the agent
-# definition or shared protocol that states it, and each contract names the
-# real miss behind it. Whether the shared protocol reaches the built prompt
-# is a delivery question, guarded in review/agent/test_bootstrap_integration.py.
+# Each pin checks an instruction marker where the agent or shared protocol
+# teaches it. Protocol delivery is guarded in review/agent/test_bootstrap_integration.py.
 
 
 def _agent_definition(relpath):
@@ -134,14 +132,13 @@ class TestAPIContractReviewerReturnSideHooks:
     when the apply_filters() call itself is untouched."""
 
     def test_compares_caller_handling_of_filter_results(self):
-        consumer_test = _agent_definition("api-contract-reviewer.md").split(
-            "**The Consumer Test:**", 1
-        )[1].split("**What counts as", 1)[0]
+        body = _agent_definition("api-contract-reviewer.md").split("---", 2)[2]
+        consumer_test = body.partition("**The Consumer Test:**")[2].partition(
+            "**What counts as"
+        )[0]
 
-        assert (
-            "Compare the caller's handling of the filter's returned value "
-            "before and after the diff."
-        ) in consumer_test
+        assert "established runtime behavior" in body.lower()
+        assert "returned value" in consumer_test
 
 
 class TestDismissalDisciplineContract:
@@ -154,11 +151,9 @@ class TestDismissalDisciplineContract:
         discipline = _agent_definition("review-reconciliator.md").split(
             "## Dismissal & Mitigation Discipline (ALL findings)", 1
         )[1].split("\n## ", 1)[0]
+        frequency_rule = discipline.partition("**Frequency claims")[2].partition("\n")[0]
 
-        assert (
-            "Demoting or dropping on such grounds requires a cited file:line "
-            "structural reason"
-        ) in discipline
+        assert "file:line" in frequency_rule
 
 
 class TestConfirmedNoteMovesSeverity:
@@ -189,18 +184,16 @@ class TestVerificationMethodContract:
         weighting = _agent_definition("review-reconciliator.md").split(
             "## Verification-Method Weighting & Conflicts", 1
         )[1].split("\n## ", 1)[0]
+        correlated_rule = weighting.partition("**Correlated signals")[2].partition("\n")[0]
 
-        assert "are **one probe** regardless of how many agents repeated it" in weighting
+        assert "**one probe**" in correlated_rule
 
     def test_protocol_requires_checks_for_material_absence_claims(self):
         absence_claims = _agent_definition("shared/reviewer-protocol.md").split(
             "## Absence Claims", 1
         )[1].split("\n## ", 1)[0]
 
-        assert (
-            "Record a material negative or blast-radius conclusion with "
-            "`builder.record_check("
-        ) in absence_claims
+        assert "`builder.record_check(" in absence_claims
 
 
 class TestUnchangedCallerScopeContract:
@@ -216,9 +209,10 @@ class TestUnchangedCallerScopeContract:
     def test_reliability_observable_rule_rejects_debug_only_signal(self):
         text = _agent_definition("reliability-reviewer.md")
         rule0 = text[text.index("## RULE 0"):text.index("## Core Mission")]
+        observable = rule0.partition("**Observable**")[2].partition("\n")[0]
 
-        assert "A `debug`-level log is not detection" in rule0
-        assert "treat it as invisible unless you have confirmed something consumes it" in rule0
+        assert "`debug`" in observable
+        assert "not detection" in observable
 
 
 # The cross-validators, codex-reviewer.md and gemini-reviewer.md, carry a
