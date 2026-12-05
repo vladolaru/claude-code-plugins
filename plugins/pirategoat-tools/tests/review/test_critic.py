@@ -445,11 +445,17 @@ class TestCriticSave:
         assert f"REJECTED: --adjustments ({adjustments}) must be a JSON object, got null" in out
         assert sorted(p.name for p in tmp_path.iterdir()) == ["a.json", "f.md"]
 
-    def test_critic_save_reports_an_unreadable_adjustments_file(self, tmp_path, capsys):
-        """The JSON reader's diagnostic reaches the save caller with its flag and path."""
+    @pytest.mark.parametrize("is_directory", [False, True], ids=["not-utf8", "directory"])
+    def test_critic_save_reports_an_unreadable_adjustments_file(
+        self, tmp_path, capsys, is_directory
+    ):
+        """Unreadable contents and a directory both reach the save caller as read failures."""
         findings = self._write_findings(tmp_path)
         adjustments = tmp_path / "a.json"
-        adjustments.write_bytes(b"\xff\xfe")
+        if is_directory:
+            adjustments.mkdir()
+        else:
+            adjustments.write_bytes(b"\xff\xfe")
 
         result = critic_module.run_save(
             self._args(tmp_path, "REVISE", findings, adjustments)

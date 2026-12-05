@@ -3006,7 +3006,16 @@ class TestStep11PresentResults:
         assert guidance["blocks_progress"] is True
         assert guidance["handoff"]
         assert "review-report.md" in "\n".join(guidance["handoff"])
-        assert "Prepared state:" in "\n".join(guidance["actions"])
+        actions = guidance["actions"]
+        [rerun_instruction] = [
+            action for action in actions if "re-run step 11" in action
+        ]
+        assert "`pipeline-result.json`" in rerun_instruction
+        assert not any(
+            re.search(r"\bpresent\s+(?:to the user|a formatted summary)\b", action, re.IGNORECASE)
+            for action in actions
+        )
+        assert "Prepared state:" in "\n".join(actions)
         assert "Projection:" not in rendered
         assert "PIPELINE WAITING" in rendered
         assert "--step 11" in rendered
