@@ -27,6 +27,7 @@ VERSION = json.loads(
 )["version"]
 PROFILE = "pirategoat-tools-dev"
 USER_CONFIG = 'model = "the-users-own"\n'
+RELEASE_CONTENT = "released plugin\n"
 
 
 def _harness(root, wrapper=WRAPPER):
@@ -78,6 +79,15 @@ def codex_home(harness):
 @pytest.fixture
 def run_wrapper(harness):
     return harness[1]
+
+
+@pytest.fixture
+def released_file(codex_home):
+    cache = codex_home / "plugins" / "cache"
+    released_file = cache / MARKETPLACE / "pirategoat-tools" / "1.0.0" / "keep.txt"
+    released_file.parent.mkdir(parents=True)
+    released_file.write_text(RELEASE_CONTENT)
+    return released_file
 
 
 @pytest.fixture(scope="module")
@@ -176,9 +186,10 @@ def test_the_copy_is_the_working_tree_under_the_manifests_version(first_run, dev
     assert f"source: {source}" in (copy / ".dev-source").read_text()
 
 
-def test_a_copy_left_by_another_version_or_run_is_replaced(run_wrapper, codex_home):
+def test_a_copy_left_by_another_version_or_run_is_replaced(run_wrapper, codex_home, released_file):
     """Two version directories would give Codex two versions to choose from,
-    and a file the working tree no longer has would still be loaded."""
+    and a file the working tree no longer has would still be loaded.
+    The released install must survive replacing the development copy."""
     older = _copy(codex_home) / "0.0.1"
     older.mkdir(parents=True)
     (older / "left-over.txt").write_text("x")
@@ -190,6 +201,7 @@ def test_a_copy_left_by_another_version_or_run_is_replaced(run_wrapper, codex_ho
 
     assert [path.name for path in _copy(codex_home).iterdir()] == [VERSION]
     assert not removed.exists()
+    assert released_file.read_text() == RELEASE_CONTENT
 
 
 def test_a_second_profile_is_refused_before_anything_is_written(run_wrapper, codex_home):
@@ -201,7 +213,7 @@ def test_a_second_profile_is_refused_before_anything_is_written(run_wrapper, cod
     assert not (codex_home / "plugins").exists()
 
 
-def test_clean_removes_the_copy_and_the_profile_and_nothing_else(run_wrapper, codex_home):
+def test_clean_removes_the_copy_and_the_profile_and_nothing_else(run_wrapper, codex_home, released_file):
     cache = codex_home / "plugins" / "cache"
     dev_cache = cache / f"{MARKETPLACE}-dev"
     installed = dev_cache / "pirategoat-tools" / VERSION
@@ -209,9 +221,6 @@ def test_clean_removes_the_copy_and_the_profile_and_nothing_else(run_wrapper, co
     (installed / ".dev-source").write_text("source: development checkout\n")
     profile = codex_home / f"{PROFILE}.config.toml"
     profile.write_text(f'[plugins."pirategoat-tools@{MARKETPLACE}-dev"]\nenabled = true\n')
-    released_file = cache / MARKETPLACE / "pirategoat-tools" / "1.0.0" / "keep.txt"
-    released_file.parent.mkdir(parents=True)
-    released_file.write_text("released plugin\n")
 
     result, argv = run_wrapper("--clean")
 
@@ -219,7 +228,7 @@ def test_clean_removes_the_copy_and_the_profile_and_nothing_else(run_wrapper, co
     assert argv is None
     assert not dev_cache.exists()
     assert not profile.exists()
-    assert released_file.read_text() == "released plugin\n"
+    assert released_file.read_text() == RELEASE_CONTENT
     assert (codex_home / "config.toml").read_text() == USER_CONFIG
 
 
