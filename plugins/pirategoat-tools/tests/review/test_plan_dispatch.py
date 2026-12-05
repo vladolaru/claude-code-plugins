@@ -53,6 +53,13 @@ DOMAIN_CATALOG = _mod.DOMAIN_CATALOG
 # Fixtures
 # ---------------------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def _isolated_cwd(tmp_path, monkeypatch):
+    """Keep the planner's Git and PR-template reads inside the fixture."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent.resolve()))
+
+
 @pytest.fixture(scope="module")
 def registry():
     """Load the real agent registry."""

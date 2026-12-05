@@ -861,9 +861,8 @@ class TestSynthesisMarkersAreInvisible:
 
     Namespacing makes the first test near-trivial, which is the point —
     the invariant should be cheap to hold. The second test deliberately
-    plants the OLD, reviewer-suffixed names to prove guard 2 still stands
-    alone, so a future revert of the suffix cannot silently take both
-    guards down at once.
+    plants messages under the reviewer marker paths to prove plan
+    membership still holds if synthesis uses the wrong paths.
     """
 
     SYNTHESIS_MARKERS = (
@@ -876,9 +875,7 @@ class TestSynthesisMarkersAreInvisible:
         for name in self.SYNTHESIS_MARKERS:
             synthesis_lifecycle.mark_dispatched(str(tmp_path), name)
 
-    def _plant_with_reviewer_suffix(self, tmp_path):
-        """Synthesis names under the REVIEWER suffix — the pre-namespacing
-        collision, simulated so guard 2 is pinned on its own."""
+    def _plant_reviewer_markers_for_synthesis(self, tmp_path):
         for name in self.SYNTHESIS_MARKERS:
             _start_agent(tmp_path, name)
 
@@ -895,33 +892,14 @@ class TestSynthesisMarkersAreInvisible:
     def test_dispatch_plan_iteration_holds_without_namespacing(
         self, mod, tmp_path
     ):
-        """Guard 2, alone: even under the colliding old names, these
-        agents cannot appear, because they are not in the plan."""
+        """Reviewer markers for agents absent from the plan are ignored."""
         _write_plan(tmp_path, [{"name": "code-reviewer", "status": "DISPATCH"}])
         _start_agent(tmp_path, "code-reviewer")
         _finish_agent(tmp_path, "code-reviewer")
 
         before = mod.check_status(str(tmp_path))
-        self._plant_with_reviewer_suffix(tmp_path)
+        self._plant_reviewer_markers_for_synthesis(tmp_path)
 
+        assert before["dispatched_names"] == ["code-reviewer"]
+        assert before["finished"] == 1
         assert mod.check_status(str(tmp_path)) == before
-
-    def test_counts_unchanged_with_synthesis_markers_present(
-        self, mod, tmp_path
-    ):
-        _write_plan(tmp_path, [
-            {"name": "code-reviewer", "status": "DISPATCH"},
-            {"name": "security-reviewer", "status": "DISPATCH"},
-        ])
-        _start_agent(tmp_path, "code-reviewer")
-        _finish_agent(tmp_path, "code-reviewer")
-        _start_agent(tmp_path, "security-reviewer")
-
-        before = mod.check_status(str(tmp_path))
-        self._plant(tmp_path)
-        after = mod.check_status(str(tmp_path))
-
-        assert after == before
-        assert [agent["name"] for agent in after["agents"]] == [
-            "code-reviewer", "security-reviewer",
-        ]

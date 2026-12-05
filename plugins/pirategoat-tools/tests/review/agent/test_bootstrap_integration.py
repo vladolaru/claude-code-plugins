@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -83,8 +84,16 @@ def list_only_files_in_text(scope_output):
 
 
 @pytest.fixture(scope="module")
-def run_bootstrap(bootstrap_git_repo):
+def run_bootstrap(bootstrap_git_repo, tmp_path_factory):
     """Run the bootstrap CLI against the committed diff in a fixture checkout."""
+    # Null-domain bootstrap tries both PR clients even for a repo with no
+    # remote. Keep real Git on PATH so the rest of the CLI still runs normally.
+    bin_dir = tmp_path_factory.mktemp("bootstrap-bin")
+    git = shutil.which("git")
+    assert git is not None, "Git is required for the bootstrap integration tests"
+    (bin_dir / "git").symlink_to(Path(git).absolute())
+    git_settings = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
     def run(
         *args: str, timeout: int = 60, fixture: str | None = None,
     ) -> subprocess.CompletedProcess:
@@ -92,9 +101,13 @@ def run_bootstrap(bootstrap_git_repo):
         if "--range" not in full_args:
             full_args.extend(["--range", "HEAD~1..HEAD"])
         cmd = [sys.executable, str(BOOTSTRAP_SCRIPT)] + full_args
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            for key, value in git_settings.items():
+                monkeypatch.setenv(key, value)
+            checkout = bootstrap_git_repo(fixture)
         return subprocess.run(
             cmd, capture_output=True, text=True, timeout=timeout,
-            cwd=bootstrap_git_repo(fixture),
+            cwd=checkout, env={**os.environ, **git_settings, "PATH": str(bin_dir)},
         )
 
     return run
@@ -543,6 +556,7 @@ class TestCategoryRepresentatives:
 
     def test_null_domain_agent(self, tmp_path, run_bootstrap):
         """Null-domain agent skips scope discovery (tests-mutation-reviewer)."""
+        write_artifact(tmp_path, "review_context", {"pr": {"number": 42}})
         result = run_bootstrap("--agent", "tests-mutation-reviewer", "--output-dir", str(tmp_path))
         briefing = briefing_text(result)
         assert result.returncode == 0
@@ -556,6 +570,7 @@ class TestCategoryRepresentatives:
         # Personalization still works
         assert "REVIEWER_NAME: tests-mutation" in briefing
         assert "PIRATEGOAT_REVIEWER_NAME=tests-mutation" in briefing
+        assert "PIRATEGOAT_PR_ID=42 " in briefing
 
     def test_secondary_domains_agent(self, tmp_path, run_bootstrap):
         """Agent with secondary_domains gets SECONDARY SCOPE (security-reviewer).

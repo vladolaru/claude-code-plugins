@@ -28,6 +28,13 @@ from review import orchestration as orchestration_mod
 from review.orchestration import _orchestrate_step_11
 
 
+@pytest.fixture(autouse=True)
+def _isolated_cwd(tmp_path, monkeypatch):
+    """Keep the live worktree inspection inside this test's workspace."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent.resolve()))
+
+
 def _publish_step_11(output_dir, state=None):
     """Prepare without a report, then publish the authored report."""
     state = {} if state is None else state
@@ -72,6 +79,9 @@ class TestDerivedVerdict:
         assert result["verdict"] == "REQUEST_CHANGES"
         assert result["verdict_source"] == "findings ledger"
         assert result["status"] == "success"
+        assert result["worktree_hygiene"] is None
+        hygiene = json.loads(_artifact(tmp_path, "worktree_hygiene").read_text())
+        assert hygiene["status"] == "unknown"
 
     def test_casing_and_padding_fail_closed(self, tmp_path):
         """One row of one `validate_findings_document` refusal; the other
@@ -307,17 +317,6 @@ class TestStepElevenReportsUnadjudicatedProposal:
     a REVISE proposal that never was, so a ledger published without the
     critic's adjustments says so out loud."""
 
-    @pytest.fixture(autouse=True)
-    def _isolated_cwd(self, tmp_path, monkeypatch):
-        """Keep finalize's worktree hygiene off the developer's own repo.
-
-        Step 11 inspects the repo it is standing in, and pytest stands in
-        the real checkout. Scoped to this class because only these tests
-        call the step directly; the CLI tests elsewhere in this file run
-        in a subprocess with their own cwd.
-        """
-        monkeypatch.chdir(tmp_path)
-
     @staticmethod
     def _note(verdict):
         return (
@@ -445,10 +444,6 @@ class TestStepElevenRerendersFindingsMarkdown:
     artifact, and the one the step-10 critic fallback and the failure-path
     report fallback both point at.
     """
-
-    @pytest.fixture(autouse=True)
-    def _isolated_cwd(self, tmp_path, monkeypatch):
-        monkeypatch.chdir(tmp_path)
 
     def _step_11(self, output_dir):
         return _publish_step_11(output_dir)

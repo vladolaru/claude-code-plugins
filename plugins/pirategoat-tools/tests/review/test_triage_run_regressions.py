@@ -71,10 +71,23 @@ def fixtures():
 
 
 @pytest.fixture(scope="module")
-def plans(fixtures):
+def replay_plan(tmp_path_factory):
+    workspace = tmp_path_factory.mktemp("triage-replay")
+
+    def run(fixture, **options):
+        with pytest.MonkeyPatch.context() as monkeypatch:
+            monkeypatch.chdir(workspace)
+            monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(workspace.parent.resolve()))
+            return replay(fixture, **options)
+
+    return run
+
+
+@pytest.fixture(scope="module")
+def plans(fixtures, replay_plan):
     return {
         name: {agent: (status, _canonical(reason))
-               for agent, (status, reason) in statuses(replay(fixture)).items()}
+               for agent, (status, reason) in statuses(replay_plan(fixture)).items()}
         for name, fixture in fixtures.items()
     }
 
@@ -236,13 +249,13 @@ class TestAuditedRunContract:
         assert plans[name] == EXPECTED[name]
 
     @pytest.mark.parametrize("name", FIXTURE_NAMES)
-    def test_quick_mode_cohort(self, fixtures, name):
-        plan = statuses(replay(fixtures[name], quick=True))
+    def test_quick_mode_cohort(self, fixtures, replay_plan, name):
+        plan = statuses(replay_plan(fixtures[name], quick=True))
         assert sum(1 for status, _ in plan.values() if status == "DISPATCH") == EXPECTED_QUICK_COUNTS[name]
 
     @pytest.mark.parametrize("name", FIXTURE_NAMES)
-    def test_dispatched_signal_counts(self, fixtures, name):
-        plan = replay(fixtures[name])
+    def test_dispatched_signal_counts(self, fixtures, replay_plan, name):
+        plan = replay_plan(fixtures[name])
         actual = Counter(
             agent["signal"]
             for agent in plan["agents"]

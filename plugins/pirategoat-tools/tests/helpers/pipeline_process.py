@@ -17,7 +17,9 @@ repo. Every caller MUST supply an isolated tmp git repo — see `init_repo`.
 import os
 import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 PIPELINE_SCRIPT_PATH = Path(__file__).resolve().parents[2] / "scripts" / "review" / "pipeline.py"
 
@@ -25,15 +27,16 @@ PIPELINE_SCRIPT_PATH = Path(__file__).resolve().parents[2] / "scripts" / "review
 def run_pipeline(*args, cwd, env=None):
     """Invoke review/pipeline.py as a subprocess, isolated to `cwd`.
 
-    `cwd` is a required keyword argument — see module docstring. `env`
-    folds in the one variation that used to justify separate, per-class
-    `_run` copies (dependency-refresh env overrides) as a keyword
-    parameter of this single helper.
+    By default the CLI reads an empty personal config directory. Tests
+    that exercise settings such as telemetry consent pass an explicit env.
     """
     cmd = [sys.executable, str(PIPELINE_SCRIPT_PATH), *args]
-    return subprocess.run(
-        cmd, capture_output=True, text=True, cwd=str(cwd), env=env,
-    )
+    config_dir = TemporaryDirectory(prefix="pipeline-config-") if env is None else nullcontext()
+    with config_dir as config_home:
+        return subprocess.run(
+            cmd, capture_output=True, text=True, cwd=str(cwd),
+            env=hermetic_env(config_home) if config_home is not None else env,
+        )
 
 
 def init_repo(path, branch=None):
@@ -103,10 +106,6 @@ def add_commit(path, filename="second.txt"):
     return path
 
 
-def hermetic_env(**overrides):
-    """Env dict that never reads the developer's real
-    ~/.config/pirategoat/config.json trust declaration — dependency-refresh
-    tests must not pick up the machine's standing opt-in. Pass keyword
-    overrides to layer on additional env vars a specific test needs.
-    """
-    return {**os.environ, "XDG_CONFIG_HOME": "/nonexistent-xdg", **overrides}
+def hermetic_env(config_home, **overrides):
+    """Use a fixture-owned config directory and optional caller overrides."""
+    return {**os.environ, "XDG_CONFIG_HOME": str(config_home), **overrides}

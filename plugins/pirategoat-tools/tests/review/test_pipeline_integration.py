@@ -883,7 +883,7 @@ class TestTelemetrySharingIntegration:
         call_log = tmp_path / "gh-calls.jsonl"
         bin_dir = install_gh_shim(tmp_path / "bin", call_log, **shim_options)
         env = hermetic_env(
-            XDG_CONFIG_HOME=str(config_home),
+            config_home,
             PIRATEGOAT_TELEMETRY_LOG_DIR=str(tmp_path / "telemetry"),
             PATH=f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         )
@@ -3090,6 +3090,8 @@ class TestFullSequenceIntegration:
         # Step 1: seed
         r = run_pipeline("--step", "1", "--mode", "full", "--output-dir", od, cwd=repo)
         assert r.returncode == 0
+        config = json.loads((Path(od) / "run-config.json").read_text())
+        assert config["refresh_dependencies"] is False
 
         # Pre-write context as if review/context.py succeeded
         ctx = {

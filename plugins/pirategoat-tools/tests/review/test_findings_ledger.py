@@ -22,6 +22,7 @@ from review.review_document import (  # noqa: E402
 )
 from review.review_markdown import render_markdown  # noqa: E402
 from review import run_paths  # noqa: E402
+from review.agent import output as review_output  # noqa: E402
 from helpers import ts_schema  # noqa: E402
 from helpers.review_fixtures import write_reconciliation_context  # noqa: E402
 
@@ -110,9 +111,17 @@ def test_ledger_reads_plugin_version_from_the_bound_run(tmp_path, monkeypatch):
     assert builder.to_dict()["plugin_version"] == "1.114.0"
 
 
-def test_ledger_duration_spans_the_reconciliator_dispatch(tmp_path):
+def test_ledger_duration_spans_the_reconciliator_dispatch(tmp_path, monkeypatch):
     """The marker is keyed on the dispatched agent name, not the actor."""
-    started = datetime.now(timezone.utc) - timedelta(seconds=5)
+    now = datetime(2025, 1, 1, tzinfo=timezone.utc)
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    monkeypatch.setattr(review_output, "datetime", FixedClock)
+    started = now - timedelta(seconds=5, milliseconds=125)
     marker = run_paths.synthesis_started_marker(
         tmp_path, "review-reconciliator"
     )
@@ -123,7 +132,7 @@ def test_ledger_duration_spans_the_reconciliator_dispatch(tmp_path):
         grouped_concern_count=0, verified_concern_count=0,
         false_positive_concern_count=0, out_of_scope_concern_count=0,
     )
-    assert builder.to_dict()["meta"]["review_duration_ms"] >= 5000
+    assert builder.to_dict()["meta"]["review_duration_ms"] == 5_125
 
 
 def test_reconciliation_counts_must_be_non_negative_integers(tmp_path):

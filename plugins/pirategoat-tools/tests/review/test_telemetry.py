@@ -240,7 +240,8 @@ class TestStart:
         assert marker.is_file()
         assert marker.read_text().strip() == path
 
-    def test_start_records_versioned_run_identity(self, telemetry, mod, output_dir):
+    def test_start_records_versioned_run_identity(self, telemetry, mod, output_dir, tmp_path):
+        repo_path = str(tmp_path / "missing-repo")
         path = telemetry.start(
             pr_number="42",
             identifier="42",
@@ -248,7 +249,7 @@ class TestStart:
             session_id="session-123",
             plugin_version="1.108.0",
             mode="pr",
-            repo_path="/repo",
+            repo_path=repo_path,
             git_range="abc..def",
             base_sha="abc",
             head_sha="def",
@@ -268,10 +269,8 @@ class TestStart:
         assert start["pipeline"]["plugin_version"] == "1.108.0"
         assert start["pipeline"]["plugin_commit"] == ""
         assert start["pipeline"]["mode"] == "pr"
-        assert start["pipeline"]["repo_path"] == "/repo"
-        # Passing a non-git-identifiable repo_path (here, a bare path
-        # rather than a checkout with an origin remote) records the
-        # empty identity rather than raising — `repo_identity` is total.
+        assert start["pipeline"]["repo_path"] == repo_path
+        # A missing repository records the empty identity.
         assert start["pipeline"]["repo"] == ""
         assert start["pipeline"]["target"] == "42"
         assert start["pipeline"]["git"] == {
@@ -705,19 +704,20 @@ class TestRunManifest:
         assert manifest["run"]["plugin_commit"] is None
         assert manifest["run"]["mode"] == "pr"
 
-    def test_manifest_carries_the_build_commit_beside_the_version(self, telemetry):
+    def test_manifest_carries_the_build_commit_beside_the_version(self, telemetry, tmp_path):
         """`plugin_version` only moves at release; run 4 stamped 1.119.0
         for the A branch tip and the cohort table could not tell that build
         from the fifty dev-mount runs the next commits would stamp the same."""
+        repo_path = str(tmp_path / "missing-repo")
         telemetry.start(
             run_id="run-1", session_id="session-1", plugin_version="1.119.0",
-            plugin_commit="194489e8", mode="pr", repo_path="/repo",
+            plugin_commit="194489e8", mode="pr", repo_path=repo_path,
         )
         start = _read_events(telemetry.log_path)[0]
         assert start["pipeline"]["plugin_commit"] == "194489e8"
         manifest = _read_manifest(telemetry)
         assert manifest["run"]["plugin_commit"] == "194489e8"
-        assert manifest["run"]["repo_path"] == "/repo"
+        assert manifest["run"]["repo_path"] == repo_path
         assert manifest["run"]["repo"] is None
         assert manifest["run"]["target"] is None
         assert manifest["run"]["started_at"] is not None

@@ -552,6 +552,9 @@ class TestCLIIntegration:
         helpers/pipeline_process.py). The repo lives in a subdirectory,
         never at tmp_path itself, and remains a sibling of tmp_path/out so
         run artifacts cannot dirty the repo."""
+        config_home = tmp_path / "xdg"
+        config_home.mkdir()
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(config_home))
         (tmp_path / "repo").mkdir()
         init_repo(tmp_path / "repo")
         (tmp_path / "out").mkdir()
@@ -561,6 +564,8 @@ class TestCLIIntegration:
         r = run_pipeline("--step", "1", "--mode", "pr",
                        "--output-dir", str(tmp_path / "out"), "--pr-number", "42", cwd=tmp_path / "repo")
         assert r.returncode == 0
+        config = json.loads((tmp_path / "out" / "run-config.json").read_text())
+        assert config["refresh_dependencies"] is False
 
     def test_step_creates_tmp_for_a_bare_caller_supplied_output_dir(self, tmp_path):
         """pirategoat-bot passes `--output-dir` to a directory it made itself
@@ -597,6 +602,7 @@ class TestCLIIntegration:
         config = json.loads(config_path.read_text())
         assert config["mode"] == "pr"
         assert config["pr_number"] == "42"
+        assert config["refresh_dependencies"] is False
         state = json.loads(state_path.read_text())
         assert "run_id" in state
         assert len(state["run_id"]) > 0

@@ -1118,6 +1118,19 @@ class TestReviewSummaryProjection:
 # =============================================================================
 
 
+@pytest.fixture
+def review_clock(monkeypatch):
+    now = datetime(2025, 1, 1, tzinfo=timezone.utc)
+
+    class FixedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    monkeypatch.setattr(review_output, "datetime", FixedClock)
+    return now
+
+
 class TestSaveDraft:
     """save_draft publishes replaceable state and compact feedback."""
 
@@ -1133,7 +1146,7 @@ class TestSaveDraft:
             assert not (reviewer_dir / "review.md").exists()
             assert not list(Path(d).glob("*-review*"))
 
-    def test_json_content_matches_to_dict(self, monkeypatch):
+    def test_json_content_matches_to_dict(self, monkeypatch, review_clock):
         with tempfile.TemporaryDirectory() as d:
             # The dispatch marker bootstrap writes — without it there is no
             # honest clock and the duration is null, which would make this
@@ -1141,8 +1154,7 @@ class TestSaveDraft:
             monkeypatch.setenv("PIRATEGOAT_OUTPUT_DIR", d)
             marker = Path(started_marker_path(d, "security"))
             marker.parent.mkdir(parents=True, exist_ok=True)
-            with open(marker, "w") as f:
-                f.write(datetime.now(timezone.utc).isoformat())
+            marker.write_text((review_clock - timedelta(seconds=2)).isoformat())
             b = ReviewOutputBuilder(pr_id="1", reviewer="security")
             b.add_finding("high", "Title", "f.py", "desc", "rec", line=1)
             _write_required_assignment(d, "security")
@@ -1151,17 +1163,8 @@ class TestSaveDraft:
                 saved = json.load(f)
             live = b.to_dict()
 
-            # review_duration_ms is recomputed from the clock on every
-            # to_dict() call, so it differs whenever save() and this
-            # assertion straddle a millisecond. Assert it independently
-            # and compare the rest exactly. The saved draft additionally
-            # carries the six reviewed-file fields save_draft() stitches on
-            # via reviewed_files_fields() — to_dict() carries content plus
-            # reviewer only.
-            assert isinstance(saved["meta"]["review_duration_ms"], int)
+            assert saved["meta"]["review_duration_ms"] == 2_000
             assert saved["reviewed_file_count"] == 0
-            saved["meta"].pop("review_duration_ms")
-            live["meta"].pop("review_duration_ms")
             saved_content = {
                 key: saved[key] for key in REVIEW_CONTENT_FIELDS | {"reviewer"}
             }
@@ -2307,9 +2310,9 @@ class TestMetaIsNeverFakeZero:
     """
 
     @staticmethod
-    def _stamp(path, moment=None):
+    def _stamp(path, moment):
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text((moment or datetime.now(timezone.utc)).isoformat())
+        path.write_text(moment.isoformat())
 
     def test_duration_is_null_without_a_marker(self, tmp_path, monkeypatch):
         """No marker, no clock. The builder is constructed inside the final
@@ -2321,7 +2324,7 @@ class TestMetaIsNeverFakeZero:
         ] is None
 
     def test_duration_comes_from_the_assignments_agent_marker(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, review_clock
     ):
         """One name, one file: the assignment says which agent this builder
         is, and that agent's marker is opened by name — not guessed at
@@ -2330,13 +2333,13 @@ class TestMetaIsNeverFakeZero:
         _write_required_assignment(tmp_path, "security")
         self._stamp(
             Path(started_marker_path(tmp_path, "security")),
-            datetime.now(timezone.utc) - timedelta(seconds=30),
+            review_clock - timedelta(seconds=30, milliseconds=125),
         )
         b = ReviewOutputBuilder.open(tmp_path, "1", "security")
-        assert 29_000 <= b.to_dict()["meta"]["review_duration_ms"] <= 40_000
+        assert b.to_dict()["meta"]["review_duration_ms"] == 30_125
 
     def test_dispatch_identity_ending_in_reviewer_is_derived_once(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, review_clock
     ):
         monkeypatch.delenv("PIRATEGOAT_OUTPUT_DIR", raising=False)
         reviewer = "repo-foo-reviewer"
@@ -2347,43 +2350,20 @@ class TestMetaIsNeverFakeZero:
         )
         self._stamp(
             Path(started_marker_path(tmp_path, reviewer)),
-            datetime.now(timezone.utc) - timedelta(seconds=30),
+            review_clock - timedelta(seconds=30),
         )
 
         builder = ReviewOutputBuilder.open(tmp_path, "1", reviewer)
 
-        assert 29_000 <= (
-            builder.to_dict()["meta"]["review_duration_ms"]
-        ) <= 40_000
+        assert builder.to_dict()["meta"]["review_duration_ms"] == 30_000
 
-    def test_duration_is_null_without_an_assignment(self, tmp_path, monkeypatch):
+    def test_duration_is_null_without_an_assignment(self, tmp_path, monkeypatch, review_clock):
         """An unbound or unassigned builder has no agent name, so it has no
         marker to name. Absence stays absence."""
         monkeypatch.setenv("PIRATEGOAT_OUTPUT_DIR", str(tmp_path))
-        self._stamp(Path(started_marker_path(tmp_path, "security")))
+        self._stamp(Path(started_marker_path(tmp_path, "security")), review_clock)
         b = ReviewOutputBuilder(pr_id="1", reviewer="security")
         assert b.to_dict()["meta"]["review_duration_ms"] is None
-
-    def test_ledger_duration_comes_from_the_synthesis_marker(
-        self, tmp_path, monkeypatch
-    ):
-        """The ledger has no assignment; it names its own synthesis marker."""
-        import review.findings_ledger as _ledger
-
-        monkeypatch.delenv("PIRATEGOAT_OUTPUT_DIR", raising=False)
-        self._stamp(
-            run_paths.synthesis_started_marker(
-                tmp_path, _ledger.LEDGER_AGENT_NAME
-            ),
-            datetime.now(timezone.utc) - timedelta(seconds=211),
-        )
-        builder = _ledger.FindingsLedgerBuilder("1", str(tmp_path))
-        builder.set_reconciliation(
-            grouped_concern_count=0, verified_concern_count=0,
-            false_positive_concern_count=0, out_of_scope_concern_count=0,
-        )
-        duration = builder.to_dict()["meta"]["review_duration_ms"]
-        assert 211_000 <= duration <= 225_000
 
     @pytest.mark.parametrize("stamp", ["", "not-a-timestamp", "   "])
     def test_unparsable_marker_yields_null_not_zero(
@@ -2398,7 +2378,7 @@ class TestMetaIsNeverFakeZero:
         ] is None
 
     def test_marker_stamped_in_the_future_yields_null(
-        self, tmp_path, monkeypatch
+        self, tmp_path, monkeypatch, review_clock
     ):
         """A negative interval is impossible under any real ordering; a
         wrong number is worse than a missing one."""
@@ -2406,7 +2386,7 @@ class TestMetaIsNeverFakeZero:
         _write_required_assignment(tmp_path, "security")
         self._stamp(
             Path(started_marker_path(tmp_path, "security")),
-            datetime.now(timezone.utc) + timedelta(minutes=5),
+            review_clock + timedelta(minutes=5),
         )
         b = ReviewOutputBuilder.open(tmp_path, "1", "security")
         assert b.to_dict()["meta"][
