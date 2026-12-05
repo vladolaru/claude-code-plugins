@@ -6,6 +6,7 @@ import socket
 import struct
 import subprocess
 import threading
+import urllib.error
 
 import pytest
 
@@ -172,6 +173,18 @@ def test_cli_maps_failures_to_exit_2(tmp_path, capsys, toolset, monkeypatch):
             thread.join()
     error = capsys.readouterr().err
     assert error.startswith("error:") and os.strerror(errno.ECONNRESET) in error
+
+    # A bound port that is not listening can time out on macOS. Supply the actual urllib refusal shape.
+    refusal = os.strerror(errno.ECONNREFUSED)
+
+    def refuse_connection(request, timeout):
+        assert request == url
+        raise urllib.error.URLError(ConnectionRefusedError(errno.ECONNREFUSED, refusal))
+
+    monkeypatch.setattr(CP.urllib.request, "urlopen", refuse_connection)
+    assert cli.main(["compare", url, url]) == 2
+    error = capsys.readouterr().err
+    assert error.startswith("error:") and refusal in error
 
 
 def test_git_spec_cannot_inject_options(tmp_path):

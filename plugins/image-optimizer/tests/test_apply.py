@@ -134,7 +134,7 @@ def test_remeasure_mismatch_fails_loudly_and_leaves_the_target_alone(factory, to
     logs = []
     keep(out, "photo.jpg")
     assert AP.apply(out, tools=tools, log=logs.append) == 1
-    assert any(f"MISMATCH {src}: ssim recorded 0.5 now " in line for line in logs), logs
+    assert any(f"MISMATCH {src}:" in line and "ssim recorded 0.5 now " in line for line in logs), logs
     assert src.read_bytes() == before and src.stat().st_mtime_ns == mtime
     assert pick.read_bytes() == candidate
     assert staged_files(src.parent) == []
@@ -154,7 +154,7 @@ def test_a_pick_tampered_with_after_candidates_is_not_written(factory, toolset, 
     logs = []
     keep(out, "photo.jpg")
     assert AP.apply(out, tools=tools, log=logs.append) == 1
-    assert any(f"MISMATCH {src}: ssim recorded " in line for line in logs), logs
+    assert any(f"MISMATCH {src}:" in line and "ssim recorded " in line for line in logs), logs
     assert src.read_bytes() == before and src.stat().st_mtime_ns == mtime
     assert pick.read_bytes() == tampered
     assert staged_files(src.parent) == []

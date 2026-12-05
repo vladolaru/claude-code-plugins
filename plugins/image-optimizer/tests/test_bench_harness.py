@@ -133,8 +133,9 @@ def test_run_checks_every_job_s_tools_before_writing_anything(factory, tmp_path,
     env = T.Env(path=str(bin_dir), bundle=None, kegs=())
     ensure = T.ensure
 
-    def ensure_in_test_env(*args, **kwargs):
-        return ensure(*args, **kwargs, env=env)
+    def ensure_in_test_env(job, profile, formats, target="keep", allow_missing=()):
+        assert not allow_missing, f"benchmark preflight waived {allow_missing}"
+        return ensure(job, profile, formats, target, allow_missing, env=env)
 
     monkeypatch.setattr(harness.T, "ensure", ensure_in_test_env)
     jobs = [harness.Job("lossless", ("photo-small",), "lossless"),
