@@ -108,6 +108,7 @@ class TestGradeOnlyMode:
         result = _run_eval("--grade-only", str(run_dir), cwd=tmp_path)
 
         assert result.returncode == 0, result.stderr
+        assert "Traceback" not in result.stderr, result.stderr
         rows = [line.split()[:2] for line in result.stdout.splitlines()]
         assert ["security", "PASS"] in rows, result.stdout
         assert ["performance", "FAIL"] in rows, result.stdout
@@ -194,19 +195,18 @@ class TestCliModes:
         monkeypatch.chdir(tmp_path)
         monkeypatch.setattr(_eval_mod, "SCENARIOS", {"sample": scenario})
         monkeypatch.setattr(_eval_mod, "run_dispatch_scenario", unexpected_dispatch)
-        monkeypatch.setattr(
-            sys, "argv",
-            [
-                str(EVAL_SCRIPT), "--dispatch", "--scenario", "sample",
-                "--agent", agent, "--report-out", "",
-            ],
-        )
 
-        with pytest.raises(SystemExit) as exc:
-            _eval_mod.main()
+        dispatch_args = ["--dispatch", "--scenario", "sample", "--agent", agent]
+        for mode_args in ([], dispatch_args):
+            monkeypatch.setattr(
+                sys, "argv", [str(EVAL_SCRIPT), *mode_args, "--report-out", ""],
+            )
 
-        assert exc.value.code == 2
-        assert "--report-out path must not be empty" in capsys.readouterr().err
+            with pytest.raises(SystemExit) as exc:
+                _eval_mod.main()
+
+            assert exc.value.code == 2, mode_args
+            assert "--report-out path must not be empty" in capsys.readouterr().err
 
 
 class TestDispatchReportMetadata:
