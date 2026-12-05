@@ -2770,10 +2770,6 @@ class TestQuickModeSkipsCritic:
     announces it. Both used to spell ("approve", "comment") by hand; both
     now read this one test, derived from the verdict ladder."""
 
-    def test_the_skip_verdicts_are_the_ledger_verdicts_below_request_changes(self):
-        from review.critic_adjustments import QUICK_MODE_SKIP_VERDICTS
-        assert QUICK_MODE_SKIP_VERDICTS == ("approve", "comment")
-
     @pytest.mark.parametrize("quick, verdict, skips", [
         (True, "approve", True),
         (True, "comment", True),

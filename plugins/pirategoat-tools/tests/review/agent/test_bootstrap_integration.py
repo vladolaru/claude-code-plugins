@@ -1002,8 +1002,9 @@ class TestHostContextUsageFollowsTheHosts:
             json.dumps({"host_context": self.MANIFEST})
         )
         prompt = _main_in_process("code-reviewer", tmp_path, monkeypatch, capsys)
-        assert prompt.index("## Host Context\n") < prompt.index("## Host Context Usage")
-        usage = prompt.split("## Host Context Usage", 1)[1]
+        hosts, usage = prompt.split("## Host Context Usage", 1)
+        host_context = hosts.split("## Host Context\n", 1)[1]
+        assert 'name="wordpress" [runtime-host]: path="/x/wp"' in host_context
         assert "downstream" in usage
 
 

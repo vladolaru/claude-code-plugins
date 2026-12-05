@@ -136,12 +136,6 @@ class TestStateManagement:
         assert loaded["mode"] == "pr"
         assert loaded["pr_number"] == "42"
 
-    def test_write_and_read_state(self, mod, tmp_path):
-        state = {"current_step": 1, "completed_steps": [], "resolved_params": {}}
-        mod.write_state(str(tmp_path), state)
-        loaded = mod.read_state(str(tmp_path))
-        assert loaded["completed_steps"] == []
-
     @pytest.mark.parametrize(
         "payload", ['["a"]', '"scalar"', "7"], ids=["array", "string", "int"]
     )
@@ -560,13 +554,6 @@ class TestCLIIntegration:
         (tmp_path / "out").mkdir()
         monkeypatch.chdir(tmp_path / "repo")
 
-    def test_step_1_pr_mode_exits_0(self, tmp_path):
-        r = run_pipeline("--step", "1", "--mode", "pr",
-                       "--output-dir", str(tmp_path / "out"), "--pr-number", "42", cwd=tmp_path / "repo")
-        assert r.returncode == 0
-        config = json.loads((tmp_path / "out" / "run-config.json").read_text())
-        assert config["refresh_dependencies"] is False
-
     def test_step_creates_tmp_for_a_bare_caller_supplied_output_dir(self, tmp_path):
         """pirategoat-bot passes `--output-dir` to a directory it made itself
         with a bare `mkdir` — it never calls `run_paths.allocate_run_dir`,
@@ -579,6 +566,8 @@ class TestCLIIntegration:
                        "--output-dir", str(tmp_path / "out"), "--pr-number", "42", cwd=tmp_path / "repo")
         assert r.returncode == 0
         assert (tmp_path / "out" / "tmp").is_dir()
+        config = json.loads((tmp_path / "out" / "run-config.json").read_text())
+        assert config["refresh_dependencies"] is False
 
     def test_invalid_step_exits_1(self, tmp_path):
         r = run_pipeline("--step", "99", "--mode", "pr",

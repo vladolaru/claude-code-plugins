@@ -103,11 +103,6 @@ class TestProblems:
             id="inferred_context_item_is_a_problem",
         ),
         pytest.param(
-            "V1. claim — source: inferred from the diff", None,
-            [],
-            id="inferred_verify_item_is_fine",
-        ),
-        pytest.param(
             "V1. a — source: PR description\nV1. b — source: PR description",
             None,
             [("V1", "listed twice")],

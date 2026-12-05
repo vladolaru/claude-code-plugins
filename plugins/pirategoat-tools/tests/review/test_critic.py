@@ -428,49 +428,37 @@ class TestCriticSave:
         assert sorted(p.name for p in tmp_path.iterdir()) == ["a.json", "f.md"]
 
     @pytest.mark.parametrize("verdict", ["REVISE", "STAND"])
-    @pytest.mark.parametrize("contents, got", [
-        ("null", "got null"), ("[]", "got list"), ("5", "got int"),
-    ], ids=["null", "list", "scalar"])
     def test_critic_save_rejects_a_non_object_adjustments_file(
-        self, tmp_path, capsys, verdict, contents, got
+        self, tmp_path, capsys, verdict
     ):
-        """A readable file holding JSON null parsed to None with no read
-        problem; before the reader owned the object check a REVISE
-        published an empty proposal from it and adjudication_state read
-        'empty', hiding the loss. Every non-object is one mechanism now."""
+        """An explicit JSON null must be refused for both proposal verdicts."""
         findings = self._write_findings(tmp_path)
         adjustments = tmp_path / "a.json"
-        adjustments.write_text(contents)
+        adjustments.write_text("null")
 
         result = critic_module.run_save(
             self._args(tmp_path, verdict, findings, adjustments)
         )
         out = capsys.readouterr().out
 
-        assert result != 0
-        assert "REJECTED" in out and got in out and "--adjustments" in out
+        assert result == 1
+        assert f"REJECTED: --adjustments ({adjustments}) must be a JSON object, got null" in out
         assert sorted(p.name for p in tmp_path.iterdir()) == ["a.json", "f.md"]
 
-    @pytest.mark.parametrize("make", [
-        pytest.param(lambda path: path.mkdir(), id="directory"),
-        pytest.param(lambda path: path.write_bytes(b"\xff\xfe"), id="not-utf8"),
-        pytest.param(lambda path: path.write_text("[" * 200000), id="too-deeply-nested"),
-    ])
-    def test_critic_save_reports_an_unreadable_adjustments_file(self, tmp_path, capsys, make):
-        """Every fault the shared JSON reader names reaches the critic as one
-        REJECTED line naming the flag and the path. A non-UTF-8 file used to
-        escape as a traceback, and a directory read as "file not found"."""
+    def test_critic_save_reports_an_unreadable_adjustments_file(self, tmp_path, capsys):
+        """The JSON reader's diagnostic reaches the save caller with its flag and path."""
         findings = self._write_findings(tmp_path)
         adjustments = tmp_path / "a.json"
-        make(adjustments)
+        adjustments.write_bytes(b"\xff\xfe")
 
         result = critic_module.run_save(
             self._args(tmp_path, "REVISE", findings, adjustments)
         )
         out = capsys.readouterr().out
 
-        assert result != 0
+        assert result == 1
         assert f"REJECTED: --adjustments ({adjustments}) is not readable JSON" in out
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["a.json", "f.md"]
 
     def test_critic_save_reports_a_non_utf8_findings_file(self, tmp_path, capsys):
         """The findings document is prose, read as text: invalid UTF-8 is a

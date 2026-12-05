@@ -3031,6 +3031,18 @@ class TestStep11PresentResults:
 
         assert guidance.get("blocks_progress") is False
         assert guidance["handoff"] is None
+        actions = guidance["actions"]
+        published = actions.index("Published output files:")
+        published_paths = set()
+        for action in actions[published + 1:]:
+            if not action.startswith("- `"):
+                break
+            published_paths.add(action.split("`", 2)[1])
+        assert {
+            str(tmp_path / "review-report.md"),
+            str(tmp_path / "pipeline-result.json"),
+        } <= published_paths
+        assert not any("formatted summary" in action for action in actions)
         assert "Published: status=success  verdict=APPROVE" in rendered
         assert "PIPELINE WAITING" not in rendered
         assert "PIPELINE COMPLETE" in rendered
@@ -3086,17 +3098,6 @@ class TestStep11PresentResults:
         assert guidance["blocks_progress"] is True
         assert "Prepared state:" in text
         assert "Published:" not in text
-
-    def test_non_interactive_confirms_files_only(self, mod, tmp_path):
-        """Non-interactive mode lists output files, no user presentation."""
-        config = {"mode": "pr", "interactive": False}
-        state = {"completed_steps": []}
-        ctx = {}
-        g = mod.get_step_guidance(11, "pr", state, ctx, config=config)
-        text = "\n".join(g["actions"])
-        assert "review-report.md" in text
-        assert "pipeline-result.json" in text
-        assert "Present to the user" not in text
 
     def test_zero_written_markdown_includes_a_regeneration_command(
         self, mod, tmp_path
@@ -3462,21 +3463,18 @@ class TestDegradedPaths:
     """Degraded-path scenarios and pipeline-result.json contract (rule 31)."""
 
     def test_scenario_c_critic_failed(self, mod, tmp_path):
-        """Step 11 should show critic_verdict as unavailable when critic failed.
-
-        `state["critic_verdict"]` is the sole signal for this — there is
-        no separate `degradation["critic_failed"]` flag in production
-        (grep confirms nothing under scripts/ ever sets it); a missing,
-        unparseable, or SKIPPED critic verdict all collapse into
-        "unavailable" via `critic_verdict_for_state()` before step 11
-        even reaches this briefing.
-        """
-        state = {"completed_steps": [], "critic_verdict": "unavailable"}
-        ctx = {}
-        config = {"mode": "pr", "interactive": True}
-        g = mod.get_step_guidance(11, "pr", state, ctx, config=config)
-        text = "\n".join(g["actions"])
-        assert "unavailable" in text.lower()
+        """A settled ledger is still the report's source when critique fails."""
+        state = {
+            "completed_steps": [], "critic_verdict": "unavailable",
+            "ledger_status": "ok", "publication_pending": True,
+        }
+        guidance = mod.get_step_guidance(
+            11, "pr", state, {}, config={"interactive": True}, output_dir=str(tmp_path),
+        )
+        [critic_action] = [
+            action for action in guidance["actions"] if "Critic verdict unavailable" in action
+        ]
+        assert "settled record" in critic_action
 
 
 class TestStep10QuickMode:

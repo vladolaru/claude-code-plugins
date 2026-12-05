@@ -429,6 +429,11 @@ def test_context_cli_passes_repo_path_to_host_discovery(tmp_path):
 
     repo = tmp_path / "some-repo"
     repo.mkdir()
+    upstream = tmp_path / "woocommerce"
+    upstream.mkdir()
+    (repo / ".wp-env.json").write_text(json.dumps({
+        "mappings": {"wp-content/plugins/woocommerce": "../woocommerce"},
+    }))
     outdir = tmp_path / "out"
     outdir.mkdir()
     (outdir / "review-context.json").write_text(json.dumps({
@@ -442,11 +447,14 @@ def test_context_cli_passes_repo_path_to_host_discovery(tmp_path):
         [sys.executable, "-m", "review.context",
          "--branch", "--output-dir", str(outdir),
          "--repo-path", str(repo)],
-        capture_output=True, text=True, env=env, timeout=30,
+        cwd=outdir, capture_output=True, text=True, env=env, timeout=30,
     )
     assert result.returncode == 0, result.stderr
     ctx = json.loads((outdir / "review-context.json").read_text())
-    assert "host_context" in ctx
+    [resolved] = ctx["host_context"]["resolved"]
+    assert resolved["name"] == "woocommerce"
+    assert resolved["path"] == str(upstream.resolve())
+    assert resolved["source"] == "wp-env"
     assert ctx["host_context"]["banner"] is None
 
 

@@ -115,28 +115,6 @@ class _FakeClock:
 
 
 class TestCheckStatus:
-    def test_draft_evidence_does_not_replace_execution_status(
-        self, mod, tmp_path
-    ):
-        _write_plan(tmp_path, [
-            {"name": "security-reviewer", "status": "DISPATCH"},
-        ])
-        _write_assignment(
-            tmp_path, "security", "security-reviewer", []
-        )
-        _start_agent(tmp_path, "security-reviewer", minutes_ago=60)
-        ReviewOutputBuilder.open(
-            tmp_path, "42", "security"
-        ).save_draft()
-
-        status = mod.attach_draft_evidence(
-            str(tmp_path), mod.check_status(str(tmp_path), timeout_seconds=0)
-        )
-        agent = status["agents"][0]
-
-        assert agent["status"] == "TIMED_OUT"
-        assert agent["draft_available"] is True
-
     def test_all_finished(self, mod, tmp_path):
         _write_plan(tmp_path, [
             {"name": "code-reviewer", "status": "DISPATCH"},

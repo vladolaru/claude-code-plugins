@@ -1,6 +1,7 @@
 """Tests for the dependency-refresh validating save channel."""
 
 import json
+import os
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -279,14 +280,18 @@ class TestSaveReport:
         report_path = tmp_path / "request.json"
         _write_request(report_path, _request())
 
-        def fail_write(*_args, **_kwargs):
-            raise OSError("disk unavailable")
+        def fail_replace(source, destination):
+            if Path(destination) == canonical:
+                raise OSError("disk unavailable")
+            real_replace(source, destination)
 
-        monkeypatch.setattr(dependency_refresh, "atomic_write_json", fail_write)
+        real_replace = os.replace
+        monkeypatch.setattr(os, "replace", fail_replace)
 
         with pytest.raises(OSError, match="disk unavailable"):
             dependency_refresh.save_report(output_dir, report_path, git_repo)
         assert canonical.read_bytes() == b'{"existing":true}\n'
+        assert list(canonical.parent.iterdir()) == [canonical]
 
     def test_a_second_save_keeps_the_report_it_replaces(self, git_repo, tmp_path):
         """Run B (2026-09-14) saved a false `failed`, then a `completed`

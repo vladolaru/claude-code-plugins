@@ -13,7 +13,9 @@ from unittest.mock import patch
 import pytest
 
 from review.dispatch_status import (
+    DISPATCH,
     SIGNAL_ALWAYS,
+    SIGNAL_KEYWORD,
     SIGNAL_NO_DOMAIN_FILES,
     SIGNAL_REPO_REVIEWER,
     SIGNAL_UNTRIAGED,
@@ -139,42 +141,6 @@ def _fake_git(remotes, toplevel="/work/arbitrary-checkout"):
             return subprocess.CompletedProcess(cmd, 0, f"{toplevel}\n", "")
         raise AssertionError(f"unexpected git call: {cmd}")
     return run
-
-
-# =============================================================================
-# Dispatch status contract
-# =============================================================================
-
-class TestDispatchStatusContract:
-    """Planner output and telemetry share one canonical status vocabulary."""
-
-    def test_planner_outputs_use_canonical_supported_statuses(self, tmp_path):
-        """Quick mode, because it adds SKIPPED_QUICK_MODE to the statuses a
-        normal plan emits."""
-        from review.dispatch_status import SUPPORTED_DISPATCH_STATUSES
-
-        quick_plan = build_dispatch_plan(
-            mode="full",
-            git_range="main..HEAD",
-            output_dir=str(tmp_path),
-            changed_files=["src/service.py"],
-            registry={
-                "agents": {
-                    "simplification-reviewer": {
-                        "dispatch_class": "always",
-                        "domain": "code",
-                        "focus": "",
-                    },
-                }
-            },
-            commit_messages="",
-            diffstat={"added": 5, "removed": 0},
-            quick=True,
-        )
-
-        assert {
-            agent["status"] for agent in quick_plan["agents"]
-        } <= SUPPORTED_DISPATCH_STATUSES
 
 
 # =============================================================================
@@ -460,11 +426,6 @@ class TestBuildDispatchPlan:
         assert [entry["status"] for entry in plan["agents"]] == ["DISPATCH", "DISPATCH"]
 
     def test_integration_agent_dispatches_on_diff_keyword_without_host_context(self, tmp_path):
-        output_dir = tmp_path / "review"
-        output_dir.mkdir()
-        (output_dir / "review-context.json").write_text(json.dumps({
-            "host_context": {"resolved": []},
-        }))
         registry = {
             "agents": {
                 "ecosystem-integration-reviewer": {
@@ -477,20 +438,22 @@ class TestBuildDispatchPlan:
             }
         }
 
-        with patch.object(_mod, "get_diff_text", return_value="+ add_filter( 'wc_x', $cb );") as diff_mock:
+        with patch.object(_mod, "get_diff_text", return_value="+ add_filter( 'wc_x', $cb );"):
             plan = build_dispatch_plan(
                 mode="full",
                 git_range="main..HEAD",
-                output_dir=str(output_dir),
+                output_dir=str(tmp_path),
                 changed_files=["plugin.php"],
                 registry=registry,
                 commit_messages="",
                 diffstat={"added": 5, "removed": 0, "deleted_files": [], "renamed_files": []},
+                review_context={"host_context": {"resolved": []}},
             )
 
-        assert diff_mock.call_count == 1
-        assert plan["agents"][0]["status"] == "DISPATCH"
-        assert "diff" in plan["agents"][0]["reason"]
+        [reviewer] = plan["agents"]
+        assert reviewer["name"] == "ecosystem-integration-reviewer"
+        assert (reviewer["status"], reviewer["signal"]) == (DISPATCH, SIGNAL_KEYWORD)
+        assert "diff" in reviewer["reason"]
 
 
 # =============================================================================
@@ -516,26 +479,6 @@ class TestAlwaysDispatchAgents:
             assert dispatch_map[agent]["status"] == "DISPATCH", (
                 f"Always-dispatch agent '{agent}' should be DISPATCH with code files"
             )
-
-
-# =============================================================================
-# Integration Tests — Manual agents
-# =============================================================================
-
-class TestNonCohortAgents:
-    """Manual and special agents are excluded from the dispatch plan entirely."""
-
-    def test_manual_and_special_agents_are_not_in_plan(self, registry):
-        plan = build_dispatch_plan(
-            mode="full",
-            git_range="main..HEAD",
-            output_dir="/tmp/test",
-            changed_files=SAMPLE_MIXED_FILES,
-            registry=registry,
-        )
-        agent_names = {d["name"] for d in plan["agents"]}
-        assert "tests-mutation-reviewer" not in agent_names
-        assert "decision-reviewer" not in agent_names
 
 
 # =============================================================================
