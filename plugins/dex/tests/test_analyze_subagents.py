@@ -557,13 +557,22 @@ class TestIntegration:
         return result
 
     def test_exit_2_no_data(self, cli_project):
-        """A project with no sessions should exit 2 with the no-data diagnostic."""
+        """Report exit 2 for an empty project and exit 1 for an unresolved one."""
         home, project_dir, _project_traces = cli_project
 
         result = self._run_script("--project-dir", str(project_dir), home=home, expect_exit=2)
 
         assert result.stdout == ""
         assert result.stderr == "No sub-agent data found.\n"
+
+        unresolved_project = project_dir.with_name("unresolved-project")
+        result = self._run_script("--project-dir", str(unresolved_project), home=home, expect_exit=1)
+
+        assert result.stdout == ""
+        assert result.stderr == (
+            f"Error: Could not resolve project dir '{unresolved_project}' "
+            "to a Claude projects directory\n"
+        )
 
     def test_exit_0_with_fixtures(self, cli_project):
         """Discover the session and analyze both user traces through the CLI."""
@@ -584,6 +593,7 @@ class TestIntegration:
             f"Session: {session_id}",
             "Agents analyzed: 2",
         ]
+        assert "filtered" not in result.stdout
         assert "--- Agent bash-heavy (Search, haiku) ---" in output
         assert "--- Agent basic (Explore, sonnet) ---" in output
         assert "  Bash: 6" in output
