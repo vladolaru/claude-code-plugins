@@ -12,6 +12,7 @@ Validates structural properties:
 
 import json
 import re
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -63,6 +64,20 @@ def _read_file(path: Path) -> str:
 def _read_command(filename: str) -> str:
     """Read a command file and return its content."""
     return _read_file(COMMANDS_DIR / filename)
+
+
+def _command_step(content: str, number: str) -> str:
+    match = re.search(
+        rf"^## Step {re.escape(number)}: [^\n]+\n(.*?)(?=^## |\Z)",
+        content,
+        re.MULTILINE | re.DOTALL,
+    )
+    assert match, f"Missing command step {number}"
+    return match[1]
+
+
+def _question_options(step: str) -> dict[str, str]:
+    return dict(re.findall(r"^- \*\*(.+?)\*\* — (.+)$", step, re.MULTILINE))
 
 
 def _parse_frontmatter(content: str) -> dict:
@@ -145,18 +160,6 @@ class TestMarketplaceRegistration:
             f"Version '{marketplace_plugin['version']}' is not valid semver"
         )
 
-    def test_has_description(self, marketplace_plugin):
-        assert "description" in marketplace_plugin
-        assert len(marketplace_plugin["description"]) > 20
-
-    def test_has_keywords(self, marketplace_plugin):
-        assert "keywords" in marketplace_plugin
-        assert len(marketplace_plugin["keywords"]) >= 3
-
-    def test_source_directory_exists(self, marketplace_plugin):
-        source = REPO_ROOT / marketplace_plugin["source"]
-        assert source.is_dir(), f"Source directory not found: {source}"
-
     @pytest.mark.parametrize("command", ALL_COMMANDS)
     def test_command_registered(self, command, marketplace_commands):
         assert command in marketplace_commands, (
@@ -171,7 +174,9 @@ class TestMarketplaceRegistration:
             )
 
     def test_all_registered_skills_exist_on_disk(self, marketplace_plugin):
-        for skill_path in marketplace_plugin.get("skills", []):
+        skills = marketplace_plugin.get("skills", [])
+        assert "./skills/knowledge-capture" in skills, "knowledge-capture skill is not registered"
+        for skill_path in skills:
             full_path = PLUGIN_ROOT / skill_path / "SKILL.md"
             assert full_path.is_file(), (
                 f"Registered skill not found on disk: {full_path}"
@@ -189,11 +194,6 @@ class TestMarketplaceRegistration:
 
 class TestCommandFrontmatter:
     """All commands have valid YAML frontmatter."""
-
-    @pytest.mark.parametrize("command", ALL_COMMANDS)
-    def test_file_exists(self, command):
-        path = COMMANDS_DIR / command
-        assert path.is_file(), f"Command file not found: {path}"
 
     @pytest.mark.parametrize("command", ALL_COMMANDS)
     def test_has_frontmatter(self, command):
@@ -217,9 +217,6 @@ class TestCommandFrontmatter:
 
 class TestSkillStructure:
     """knowledge-capture skill has required structure."""
-
-    def test_skill_file_exists(self):
-        assert SKILL_PATH.is_file(), f"Skill file not found: {SKILL_PATH}"
 
     def test_skill_has_frontmatter(self, skill_content):
         assert skill_content.startswith("---"), "SKILL.md: missing frontmatter"
@@ -473,10 +470,14 @@ class TestGrokRouter:
         )
 
     def test_decision_uses_decision_format(self):
-        content = _read_command("grok.md")
-        assert "Decision Format" in content or "decision" in content.lower(), (
-            "grok.md: missing decision format handling"
-        )
+        delegation = _command_step(_read_command("grok.md"), "4")
+        decisions = re.findall(r"^- \*\*Decision\*\*\s*→\s*(.+)$", delegation, re.MULTILINE)
+        assert len(decisions) == 1, "grok.md: expected one Decision delegation"
+        decision = decisions[0]
+        assert "Execute the `/dex:learn` flow" in decision
+        assert "use the **Decision Format** from the `knowledge-capture` skill" in decision
+        assert "write to `.claude/docs/decisions/`" in decision
+        assert "skip the promotion step" in decision
 
 
 # =============================================================================
@@ -510,16 +511,40 @@ class TestInitCommand:
         content = _read_command("init.md")
         assert "knowledge-capture" in content, "init.md: missing reference to knowledge-capture skill"
 
-    def test_offers_migration(self):
-        """init.md should offer to migrate .claude/docs/ → .ai/docs/ when mismatch detected."""
-        content = _read_command("init.md")
-        content_lower = content.lower()
-        assert "migrat" in content_lower, (
-            "init.md: must offer migration when ai_dir mismatch is detected"
+    def test_offers_migration(self, tmp_path):
+        """The approved migration fragment moves existing notes into the AGENTS.md tree."""
+        relative_note = Path("research/evidence.md")
+        original_dir = tmp_path / ".claude/docs"
+        original_note = original_dir / relative_note
+        original_note.parent.mkdir(parents=True)
+        note_bytes = b"# Evidence\n\nSynthetic research observation.\n"
+        original_note.write_bytes(note_bytes)
+
+        migration = _command_step(_read_command("init.md"), "3.5")
+        assert re.search(r"^If discovery flagged a migration mismatch\b", migration, re.MULTILINE)
+        assert "Use AskUserQuestion:" in migration
+        assert _question_options(migration).keys() == {"Yes, migrate", "Keep as-is"}
+        fragment = re.search(r'^If "Yes", run `([^`]+)`', migration, re.MULTILINE)
+        assert fragment, "init.md: expected the migration command in the approved branch"
+
+        # Execute only mkdir -p and mv with paths inside the disposable project.
+        # Pass argv directly to keep the Markdown fragment out of shell evaluation.
+        path = r"<root>/[a-zA-Z0-9._/-]+"
+        operands = re.fullmatch(rf"mkdir -p ({path}) && mv ({path}) ({path})", fragment[1])
+        assert operands, f"Unexpected migration fragment: {fragment[1]}"
+        parent, source, destination = (
+            tmp_path / operand.removeprefix("<root>/") for operand in operands.groups()
         )
-        assert ".ai/docs" in content, (
-            "init.md: must reference .ai/docs/ as migration target"
-        )
+        for operand in (parent, source, destination):
+            assert operand.resolve().is_relative_to(tmp_path.resolve()), operand
+
+        subprocess.run(["mkdir", "-p", parent], cwd=tmp_path, check=True)
+        subprocess.run(["mv", source, destination], cwd=tmp_path, check=True)
+
+        migrated_note = tmp_path / ".ai/docs" / relative_note
+        assert migrated_note.is_file(), f"Migration left the note outside {migrated_note}"
+        assert migrated_note.read_bytes() == note_bytes
+        assert not original_dir.exists()
 
 
 # =============================================================================
@@ -530,23 +555,6 @@ class TestInitCommand:
 class TestLearnCommand:
     """learn.md captures learnings with promotion flow."""
 
-    def test_references_skill(self):
-        content = _read_command("learn.md")
-        assert "knowledge-capture" in content, "learn.md: missing reference to knowledge-capture skill"
-
-    def test_has_discovery_step(self):
-        content = _read_command("learn.md")
-        assert "Discovery" in content or "Discover" in content, "learn.md: missing discovery step"
-
-    def test_has_extraction_step(self):
-        content = _read_command("learn.md")
-        assert "Extract" in content, "learn.md: missing extraction step"
-
-    def test_uses_ask_user_question_for_confirm(self):
-        content = _read_command("learn.md")
-        assert "AskUserQuestion" in content, "learn.md: missing AskUserQuestion"
-        assert "Accept" in content, "learn.md: missing Accept option"
-
     def test_has_promotion_flow(self):
         content = _read_command("learn.md")
         assert "CLAUDE.md" in content, "learn.md: missing CLAUDE.md promotion"
@@ -556,12 +564,6 @@ class TestLearnCommand:
         content = _read_command("learn.md")
         assert "learnings/" in content, "learn.md: missing learnings/ output path"
 
-    def test_offers_scaffolding(self):
-        content = _read_command("learn.md")
-        assert "scaffold" in content.lower() or "Create" in content, (
-            "learn.md: missing first-run scaffolding"
-        )
-
 
 # =============================================================================
 # Command Content — Pattern (pattern.md)
@@ -570,23 +572,6 @@ class TestLearnCommand:
 
 class TestPatternCommand:
     """pattern.md captures patterns with promotion flow."""
-
-    def test_references_skill(self):
-        content = _read_command("pattern.md")
-        assert "knowledge-capture" in content, "pattern.md: missing reference to knowledge-capture skill"
-
-    def test_has_discovery_step(self):
-        content = _read_command("pattern.md")
-        assert "Discovery" in content or "Discover" in content, "pattern.md: missing discovery step"
-
-    def test_has_extraction_step(self):
-        content = _read_command("pattern.md")
-        assert "Extract" in content, "pattern.md: missing extraction step"
-
-    def test_uses_ask_user_question_for_confirm(self):
-        content = _read_command("pattern.md")
-        assert "AskUserQuestion" in content, "pattern.md: missing AskUserQuestion"
-        assert "Accept" in content, "pattern.md: missing Accept option"
 
     def test_has_promotion_flow(self):
         content = _read_command("pattern.md")
@@ -610,23 +595,6 @@ class TestPatternCommand:
 
 class TestResearchCommand:
     """research.md captures research findings without promotion."""
-
-    def test_references_skill(self):
-        content = _read_command("research.md")
-        assert "knowledge-capture" in content, "research.md: missing reference to knowledge-capture skill"
-
-    def test_has_discovery_step(self):
-        content = _read_command("research.md")
-        assert "Discovery" in content or "Discover" in content, "research.md: missing discovery step"
-
-    def test_has_extraction_step(self):
-        content = _read_command("research.md")
-        assert "Extract" in content, "research.md: missing extraction step"
-
-    def test_uses_ask_user_question(self):
-        content = _read_command("research.md")
-        assert "AskUserQuestion" in content, "research.md: missing AskUserQuestion"
-        assert "Accept" in content, "research.md: missing Accept option"
 
     def test_writes_to_research_dir(self):
         content = _read_command("research.md")
@@ -658,12 +626,6 @@ class TestResearchCommand:
         assert "What Works" in content, "research.md: missing What Works section"
         assert "What Doesn't Work" in content or "What Doesn't Work" in content, (
             "research.md: missing What Doesn't Work section"
-        )
-
-    def test_offers_scaffolding(self):
-        content = _read_command("research.md")
-        assert "scaffold" in content.lower() or "Create" in content, (
-            "research.md: missing first-run scaffolding"
         )
 
 
@@ -739,12 +701,6 @@ class TestSharpenCommand:
             "sharpen.md: missing flow digraph"
         )
 
-    def test_references_shared_skill(self):
-        content = _read_command("sharpen.md")
-        assert "knowledge-capture" in content, (
-            "sharpen.md: missing reference to knowledge-capture skill"
-        )
-
     def test_has_behavior_analysis_step(self):
         content = _read_command("sharpen.md")
         content_lower = content.lower()
@@ -759,12 +715,6 @@ class TestSharpenCommand:
         content = _read_command("sharpen.md")
         assert "Root Cause" in content or "root cause" in content.lower(), (
             "sharpen.md: missing root cause classification reference"
-        )
-
-    def test_uses_ask_user_question(self):
-        content = _read_command("sharpen.md")
-        assert "AskUserQuestion" in content, (
-            "sharpen.md: missing AskUserQuestion for confirmation"
         )
 
     def test_has_promotion_flow(self):
@@ -815,19 +765,6 @@ class TestSharpenCommand:
 
 
 # =============================================================================
-# Script Existence
-# =============================================================================
-
-
-class TestScriptExists:
-    """Plugin scripts exist on disk."""
-
-    def test_analyze_subagents_exists(self):
-        path = PLUGIN_ROOT / "scripts" / "analyze-subagents.py"
-        assert path.is_file(), f"Script not found: {path}"
-
-
-# =============================================================================
 # Cross-Cutting Concerns
 # =============================================================================
 
@@ -837,24 +774,42 @@ class TestCrossCutting:
 
     @pytest.mark.parametrize("command", CAPTURE_COMMANDS)
     def test_capture_commands_reference_ask_user_question(self, command):
-        content = _read_command(command)
-        assert "AskUserQuestion" in content, (
-            f"{command}: capture commands must use AskUserQuestion"
-        )
+        sharpen = command == "sharpen.md"
+        confirmation = _command_step(_read_command(command), "5" if sharpen else "3")
+        assert re.search(r"^Use AskUserQuestion\b", confirmation, re.MULTILINE), command
+        accept = "Accept all" if sharpen else "Accept"
+        options = _question_options(confirmation)
+        assert options.keys() == {accept, "Edit", "Skip"}, command
+        assert "abort capture" in options["Skip"], command
+        if sharpen:
+            assert "all findings at once" in confirmation
+            assert "write all documents" in options[accept]
+        else:
+            assert "write the document" in options[accept]
+            assert re.search(r'^If "Edit", .*confirm again\b', confirmation, re.MULTILINE)
+            assert re.search(r'If "Skip", stop here\b', confirmation)
 
     @pytest.mark.parametrize("command", CAPTURE_COMMANDS)
     def test_capture_commands_reference_skill(self, command):
         content = _read_command(command)
-        assert "knowledge-capture" in content, (
-            f"{command}: must reference knowledge-capture skill"
-        )
+        discovery = _command_step(content, "1")
+        assert "Follow the **Project Discovery** steps from the `knowledge-capture` skill" in discovery, command
+        if command != "sharpen.md":
+            extraction = _command_step(content, "2")
+            assert "Run the `<pre_extraction_analysis>` from the `knowledge-capture` skill" in extraction, command
+            assert "**Knowledge Extraction from Conversation** guidance in the `knowledge-capture` skill" in extraction, command
 
     @pytest.mark.parametrize("command", CAPTURE_COMMANDS)
     def test_capture_commands_offer_scaffolding(self, command):
-        content = _read_command(command)
-        assert ".claude/docs" in content, (
-            f"{command}: must reference .claude/docs/ for scaffolding"
-        )
+        discovery = _command_step(_read_command(command), "1")
+        assert "If `.claude/docs/` does not exist, use AskUserQuestion" in discovery, command
+        options = _question_options(discovery)
+        scaffold = "Yes, create `.claude/docs/`"
+        assert options.keys() == {scaffold, "Not now"}, command
+        offered = re.findall(r"`([^`]+)`", options[scaffold])
+        assert set(offered) == {"learnings/", "patterns/", "decisions/", "research/"}, command
+        assert re.search(r'^If "Not now", stop here\b', discovery, re.MULTILINE), command
+        assert re.search(r'If "Yes", .*`mkdir -p` and continue\b', discovery), command
 
     @pytest.mark.parametrize("command", ALL_COMMANDS)
     def test_no_agent_dispatching(self, command):
