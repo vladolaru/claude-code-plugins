@@ -16,7 +16,7 @@ import pytest
 from analysis import review_metrics as _mod
 from analysis.review_metrics import cli, contracts, load, measure, render, sanitize
 from helpers.pipeline_process import init_bare_repo
-from review import run_paths, telemetry_share
+from review import pipeline_contract, run_paths, telemetry_share
 
 TESTS_DIR = Path(__file__).resolve().parent.parent
 PLUGIN_ROOT = TESTS_DIR.parent
@@ -235,6 +235,7 @@ def test_metrics_uses_canonical_telemetry_contract():
         contracts._AVAILABILITY_FAMILIES
         == contracts._PIPELINE_FAMILIES + contracts._TRANSCRIPT_FAMILIES
     )
+    assert contracts._HAS_REVIEWABLE_FILES == pipeline_contract.HAS_REVIEWABLE_FILES
 
 
 def test_usage_fields_extend_transcript_producer_fields():
@@ -3100,10 +3101,15 @@ class TestMeasureRun:
             "disabled": 1,
         }
 
-    def test_critic_routed_around_for_nothing_reviewable_is_disabled(self, tmp_path):
+    def test_critic_routed_around_for_nothing_reviewable_is_disabled(
+        self, tmp_path, monkeypatch
+    ):
+        # A renamed condition must move the measurement with it, so the
+        # metric reads the producer's constant, never a copy of its spelling.
+        monkeypatch.setattr(measure, "_HAS_REVIEWABLE_FILES", "renamed_condition")
         manifest = _manifest()
         manifest["skipped_steps"] = [
-            {"step": 10, "title": "Decision Critic", "condition": "has_reviewable_files"},
+            {"step": 10, "title": "Decision Critic", "condition": "renamed_condition"},
         ]
         manifest["outcome"]["critic_verdict"] = "unavailable"
 
@@ -3114,7 +3120,8 @@ class TestMeasureRun:
     def test_a_routing_record_cannot_disable_a_real_critic_verdict(self, tmp_path):
         manifest = _manifest()
         manifest["skipped_steps"] = [
-            {"step": 10, "title": "Decision Critic", "condition": "has_reviewable_files"},
+            {"step": 10, "title": "Decision Critic",
+             "condition": pipeline_contract.HAS_REVIEWABLE_FILES},
         ]
         manifest["outcome"]["critic_verdict"] = "STAND"
 

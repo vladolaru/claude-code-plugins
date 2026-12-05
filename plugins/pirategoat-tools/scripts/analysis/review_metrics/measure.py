@@ -14,6 +14,7 @@ from .contracts import (
     DEFAULT_REGISTRY,
     _AVAILABILITY_FAMILIES,
     _CRITIC_VERDICTS,
+    _HAS_REVIEWABLE_FILES,
     _SYNTHESIS_DECISION_CRITIC,
     _SYNTHESIS_RECONCILIATOR,
     _TRANSCRIPT_FAMILIES,
@@ -927,15 +928,16 @@ def _pipeline_metric_availability(
             )
     critic_verdict = outcome.get("critic_verdict") if isinstance(outcome, dict) else None
     # A run with nothing reviewable never reaches step 10: the router
-    # records the skip with its condition. Only an absent verdict may be
-    # read that way, so a routing record cannot hide a real critic result.
+    # records the skip with its condition. Only the "unavailable" sentinel
+    # (no critic verdict recorded) may be read that way, so a routing record
+    # cannot hide a real critic result.
     skipped_steps = manifest.get("skipped_steps")
     critic_routed_around = critic_verdict == "unavailable" and isinstance(
         skipped_steps, list
     ) and any(
         isinstance(entry, dict)
         and entry.get("step") == 10
-        and entry.get("condition") == "has_reviewable_files"
+        and entry.get("condition") == _HAS_REVIEWABLE_FILES
         for entry in skipped_steps
     )
     if critic_skipped or critic_routed_around:

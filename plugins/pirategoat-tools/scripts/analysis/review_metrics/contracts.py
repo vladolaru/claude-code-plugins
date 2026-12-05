@@ -94,6 +94,13 @@ _REVIEWER_NAMES_CONTRACT = _load_exact_path_module(
     _REVIEW_DIR / "reviewer_names.py",
     "reviewer names contract unavailable",
 )
+# Loaded under the `review.` package like the sharing contract, so the
+# module's relative import of run_paths resolves to the adjacent producer.
+_PIPELINE_CONTRACT = _load_exact_path_module(
+    "review.pipeline_contract_contract",
+    _REVIEW_DIR / "pipeline_contract.py",
+    "review pipeline contract unavailable",
+)
 FULL_SHA_RE = _GIT_PATHS_CONTRACT.FULL_SHA_RE
 DEFAULT_LOG_DIR = Path(_TELEMETRY_CONTRACT.LOG_DIR)
 DEFAULT_SESSIONS_ROOT = Path("~/.claude/projects").expanduser()
@@ -301,6 +308,9 @@ _SYNTHESIS_ROW_KEYS = _SYNTHESIS_CONTRACT.ROW_KEYS
 _SYNTHESIS_RECONCILIATOR = _SYNTHESIS_CONTRACT.RECONCILIATOR
 _SYNTHESIS_DECISION_CRITIC = _SYNTHESIS_CONTRACT.DECISION_CRITIC
 _RETAINED_CRITIC_VALUES = _CRITIC_VERDICTS | {"unavailable"}
+# The routing condition a run with nothing reviewable records when it skips
+# the critic's step (pipeline.py's skipped_steps entries).
+_HAS_REVIEWABLE_FILES = _PIPELINE_CONTRACT.HAS_REVIEWABLE_FILES
 _TABLE_CELL_LIMIT = 120
 _MAX_WALL_TIME_MS = 365 * 24 * 60 * 60 * 1000
 _ANSI_ESCAPE_RE = re.compile(
