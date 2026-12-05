@@ -13,7 +13,6 @@ import json
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -23,7 +22,7 @@ PLUGIN_ROOT = TESTS_DIR.parent
 ANALYZER = PLUGIN_ROOT / "scripts" / "analysis" / "codex_session_analyzer.py"
 METRICS = PLUGIN_ROOT / "scripts" / "analysis" / "codex_session_metrics.py"
 
-STALE_OFFSET = 3600  # comfortably outside the active-rollout window
+CLOSED_ROLLOUT_MTIME = 1_700_000_000  # safely older than the active-rollout window
 
 
 def _load(path, name):
@@ -112,7 +111,7 @@ def sessions_dir(tmp_path):
     )
 
     # Distinct mtimes: equal ones make "newest first" ordering arbitrary.
-    stale = time.time() - STALE_OFFSET
+    stale = CLOSED_ROLLOUT_MTIME
     os.utime(child, (stale, stale))
     os.utime(root, (stale + 60, stale + 60))
     return tmp_path
@@ -173,7 +172,7 @@ def test_analyzer_prefers_a_root_over_a_newer_subagent(sessions_dir, monkeypatch
         "\n".join([_meta("newer-child", agent_path="/root/reviewer_2", role="explorer"), _tokens(10)]) + "\n"
     )
     # Newer than the root, but still old enough to count as a finished session.
-    newer = time.time() - STALE_OFFSET + 120
+    newer = CLOSED_ROLLOUT_MTIME + 120
     os.utime(newer_child, (newer, newer))
 
     monkeypatch.setattr(
@@ -355,7 +354,7 @@ def test_analyzer_text_truncates_long_command_lines(sessions_dir, monkeypatch, c
         )
         + "\n"
     )
-    stale = time.time() - STALE_OFFSET + 120
+    stale = CLOSED_ROLLOUT_MTIME + 120
     os.utime(noisy, (stale, stale))
 
     monkeypatch.setattr(
@@ -388,7 +387,7 @@ def test_analyzer_json_keeps_the_full_command(sessions_dir, monkeypatch, capsys)
     noisy.write_text(
         "\n".join([_meta("noisy2"), _command(exit_code=1, command=["/bin/zsh", "-lc", script])]) + "\n"
     )
-    stale = time.time() - STALE_OFFSET + 120
+    stale = CLOSED_ROLLOUT_MTIME + 120
     os.utime(noisy, (stale, stale))
 
     monkeypatch.setattr(
@@ -450,7 +449,7 @@ def _root_meta(thread_id, session_id):
 def test_analyzer_presents_a_resumed_session_as_one_session(sessions_dir, monkeypatch, capsys):
     """A resume continues the session; it must not appear as a separate root."""
     day_dir = sessions_dir / "2026" / "08" / "22"
-    base = time.time() - STALE_OFFSET - 500
+    base = CLOSED_ROLLOUT_MTIME - 500
     for name, tid, offset in [("orig", "sess-x", 0), ("res1", "rx1", 100), ("res2", "rx2", 200)]:
         path = day_dir / f"rollout-2026-08-22T10-00-1{offset//100}-{tid}.jsonl"
         path.write_text("\n".join([_root_meta(tid, "sess-x"), _command(), _tokens(50)]) + "\n")
@@ -482,7 +481,7 @@ def test_analyzer_presents_a_resumed_session_as_one_session(sessions_dir, monkey
 def test_analyzer_does_not_sum_resume_tokens_into_the_session(sessions_dir, monkeypatch, capsys):
     """A resume replays prior context, so its tokens are re-sent, not new work."""
     day_dir = sessions_dir / "2026" / "08" / "22"
-    base = time.time() - STALE_OFFSET - 500
+    base = CLOSED_ROLLOUT_MTIME - 500
     orig = day_dir / "rollout-2026-08-22T10-00-08-sess-y.jsonl"
     orig.write_text("\n".join([_root_meta("sess-y", "sess-y"), _tokens(100)]) + "\n")
     os.utime(orig, (base, base))
@@ -520,7 +519,7 @@ def test_metrics_reports_skip_notes(sessions_dir, monkeypatch, capsys):
     day_dir = sessions_dir / "2026" / "08" / "22"
     stray = day_dir / "rollout-2026-08-22T10-00-06-stray2.jsonl"
     stray.write_text("\n".join([_stray_meta("stray2", "other-session-2"), _tokens(5)]) + "\n")
-    stale = time.time() - STALE_OFFSET
+    stale = CLOSED_ROLLOUT_MTIME
     os.utime(stray, (stale, stale))
 
     monkeypatch.setattr(
@@ -541,7 +540,7 @@ def test_analyzer_caps_the_failed_command_list(sessions_dir, monkeypatch, capsys
     lines += [_command(exit_code=1, command=f"cmd-{i}") for i in range(25)]
     path = day_dir / "rollout-2026-08-22T10-00-07-many-failures.jsonl"
     path.write_text("\n".join(lines) + "\n")
-    stale = time.time() - STALE_OFFSET
+    stale = CLOSED_ROLLOUT_MTIME
     os.utime(path, (stale, stale))
 
     monkeypatch.setattr(
@@ -631,7 +630,7 @@ def test_metrics_reports_a_single_session_by_id(sessions_dir, monkeypatch, capsy
 def test_analyzer_caps_subagents_scanned(sessions_dir, monkeypatch, capsys):
     """A real session has 621 subagents totalling 11 GB — 85s to scan them all."""
     day_dir = sessions_dir / "2026" / "08" / "22"
-    stale = time.time() - STALE_OFFSET
+    stale = CLOSED_ROLLOUT_MTIME
     for i in range(5):
         tid = f"kid-{i}"
         path = day_dir / f"rollout-2026-08-22T10-01-0{i}-{tid}.jsonl"
