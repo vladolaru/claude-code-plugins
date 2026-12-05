@@ -1,5 +1,9 @@
+import errno
 import functools
 import http.server
+import os
+import socket
+import struct
 import subprocess
 import threading
 
@@ -146,8 +150,28 @@ def test_cli_maps_failures_to_exit_2(tmp_path, capsys, toolset, monkeypatch):
     monkeypatch.chdir(repo)
     assert cli.main(["compare", "git:HEAD:p.jpg", "git:HEAD:p.jpg"]) == 2
     assert "error:" in capsys.readouterr().err
-    assert cli.main(["compare", "http://127.0.0.1:9/a.jpg", "http://127.0.0.1:9/a.jpg"]) == 2
-    assert "error:" in capsys.readouterr().err
+
+    class ResetServer(http.server.HTTPServer):
+        def shutdown_request(self, request):
+            self.close_request(request)  # close without a graceful TCP shutdown
+
+    class ResetDownload(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            # An abortive close sends a TCP reset before the client receives any HTTP response.
+            self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    with ResetServer(("127.0.0.1", 0), ResetDownload) as server:
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/a.jpg"
+            assert cli.main(["compare", url, url]) == 2
+        finally:
+            server.shutdown()
+            thread.join()
+    error = capsys.readouterr().err
+    assert error.startswith("error:") and os.strerror(errno.ECONNRESET) in error
 
 
 def test_git_spec_cannot_inject_options(tmp_path):

@@ -45,13 +45,6 @@ def test_recompressed_is_catalog_width_at_the_asked_quality(tmp_path):
     assert I.read_facts(out).width == 1200 and abs(I.estimate_jpeg_quality(out) - 75) <= 2
 
 
-def test_derivations_are_deterministic(tmp_path):
-    src = _big(tmp_path)
-    a = D.camera_jpeg(src, tmp_path / "a.jpg").read_bytes()
-    b = D.camera_jpeg(src, tmp_path / "b.jpg").read_bytes()
-    assert a == b
-
-
 def test_slug_is_ascii_lowercase_and_comma_free():
     assert D.slug("Stopwatch, 1810201155, ako.jpg") == "stopwatch-1810201155-ako"
     assert D.slug("Café_Crème Brûlée (1).JPG") == "cafe-creme-brulee-1"

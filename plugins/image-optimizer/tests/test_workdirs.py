@@ -34,16 +34,17 @@ def test_a_task_name_without_letters_or_digits_is_refused(monkeypatch, tmp_path)
 
 
 def test_workdir_falls_back_to_tmpdir_when_the_cache_is_not_writable(monkeypatch, tmp_path):
-    ro = tmp_path / "ro"
-    ro.mkdir()
-    ro.chmod(0o500)
-    monkeypatch.setenv("IMGOPT_CACHE", str(ro / "c"))
-    monkeypatch.setenv("TMPDIR", str(tmp_path / "t"))
-    (tmp_path / "t").mkdir()
-    try:
-        assert W.workdir("task") == tmp_path / "t" / "image-optimization" / "task"
-    finally:
-        ro.chmod(0o700)
+    cache = tmp_path / "cache"
+    cache.touch()  # a file cannot contain a working folder, regardless of permissions
+    fallback = tmp_path / "fallback"
+    fallback.mkdir()
+    monkeypatch.setenv("IMGOPT_CACHE", str(cache))
+    monkeypatch.setenv("TMPDIR", str(fallback))
+
+    folder = W.workdir("task")
+
+    assert folder == fallback / "image-optimization" / "task"
+    assert (folder / WORKDIR_MARKER).is_file()
 
 
 @pytest.mark.parametrize("keep_picks", [False, True])
