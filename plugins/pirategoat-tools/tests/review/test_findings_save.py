@@ -33,6 +33,7 @@ from review import run_paths
 from review.findings_save import run_save
 from review.reconciliation_context import RECONCILIATION_CONTEXT_SCHEMA
 from review.reconciliation_notes import add_note
+from review.verdict_rules import summary_for
 
 CONTEXT_FILENAME = run_paths.artifact_path(
     "", "reconciliation_context"
@@ -669,54 +670,49 @@ def test_save_leaves_an_undegraded_host_banner_off_the_ledger(tmp_path):
     assert "host_context_banner" not in saved
 
 
-def test_save_rejects_advisory_finding_without_advisory_source(
-    tmp_path, capsys
+@pytest.mark.parametrize(
+    ("cited_reviewers", "expected_channel", "deciding_source"),
+    [
+        (["code-review"], "blocking", "code-review:f1"),
+        (["style-review", "code-review"], "blocking", "code-review:f1"),
+        (["style-review"], "advisory", "style-review:f1"),
+    ],
+    ids=["unrelated-advisory", "merged-channels", "advisory-only"],
+)
+def test_save_preserves_the_channel_of_cited_findings(
+    tmp_path, capsys, cited_reviewers, expected_channel, deciding_source
 ):
     reviews = {
-        "security-review": {
-            "verdict": "request_changes",
-            "findings": [{"id": "f1", "severity": "high"}],
-            "checks": [],
-        },
+        "code-review": _review(1, severity="critical", verdict="block"),
+        "style-review": _review(1, severity="critical", verdict="approve"),
     }
+    reviews["style-review"]["findings"][0]["channel"] = "advisory"
     _write_context(tmp_path, reviews)
-    doc = _valid_findings(context=reviews)
-    doc["findings"][0]["channel"] = "advisory"
+    finding = _valid_findings(context=reviews)["findings"][0]
+    finding["sources"] = [{"reviewer": stem, "id": "f1"} for stem in cited_reviewers]
+    finding["severity"] = "critical"
+    doc = _valid_findings(context=reviews, findings=[finding])
     staged = tmp_path / "staged.json"
-    staged.write_text(json.dumps(doc))
 
-    assert run_save(_args(tmp_path, staged)) == 1
-    assert "advisory" in capsys.readouterr().out
+    def save_with_channel(channel):
+        if channel == "advisory":
+            finding["channel"] = channel
+        else:
+            finding.pop("channel", None)
+        doc.update(summary_for([finding]))
+        staged.write_text(json.dumps(doc))
+        return run_save(_args(tmp_path, staged))
 
+    wrong_channel = "advisory" if expected_channel == "blocking" else "blocking"
+    assert save_with_channel(wrong_channel) == 1
+    assert deciding_source in capsys.readouterr().out
+    ledger = tmp_path / "review-findings.json"
+    assert not ledger.exists()
 
-def test_save_accepts_an_advisory_finding_a_source_review_carried(tmp_path):
-    reviews = {
-        "security-review": {
-            "verdict": "comment",
-            "findings": [{"id": "f1", "severity": "high", "channel": "advisory"}],
-            "checks": [],
-        },
-    }
-    _write_context(tmp_path, reviews)
-    doc = _valid_findings(
-        context=reviews,
-        verdict="approve",
-        summary={
-            "total_findings": 1,
-            "by_severity": {
-                "critical": 0, "high": 1, "medium": 0, "low": 0, "info": 0,
-            },
-            "suppressed_advisory_finding_count": 1,
-            "verdict_without_advisory": "request_changes",
-        },
-    )
-    doc["findings"][0]["channel"] = "advisory"
-    staged = tmp_path / "staged.json"
-    staged.write_text(json.dumps(doc))
-
-    assert run_save(_args(tmp_path, staged)) == 0
-    saved = json.loads((tmp_path / "review-findings.json").read_text())
-    assert saved["findings"][0]["channel"] == "advisory"
+    assert save_with_channel(expected_channel) == 0
+    saved = json.loads(ledger.read_text())
+    assert saved["findings"][0].get("channel", "blocking") == expected_channel
+    assert saved["verdict"] == ("block" if expected_channel == "blocking" else "approve")
 
 
 def test_save_rejects_a_run_with_no_reconciliation_context(tmp_path, capsys):
