@@ -84,11 +84,35 @@ def run_wrapper(harness):
 def dev_checkout(tmp_path_factory):
     """Mirror the wrapper and generator inputs without writing into the worktree."""
     checkout = tmp_path_factory.mktemp("dev-checkout")
-    for relative in ("plugins", "scripts", ".claude-plugin", ".agents/plugins"):
-        shutil.copytree(
-            REPO_ROOT / relative, checkout / relative,
-            ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache", ".DS_Store"),
+    marketplace = Path(".claude-plugin/marketplace.json")
+    inputs = [
+        WRAPPER.relative_to(REPO_ROOT),
+        Path("scripts/generate_codex_compat.py"),
+        Path(".agents/plugins/marketplace.json"),
+        Path("plugins/pirategoat-tools/scripts/review/pipeline.py"),
+        marketplace,
+    ]
+    for plugin in json.loads((REPO_ROOT / marketplace).read_text())["plugins"]:
+        inputs.extend(
+            Path(plugin["source"]) / relative
+            for relative in (
+                ".codex-plugin/plugin.json", "commands", "skills", "codex-skills", "hooks/hooks.json",
+            )
         )
+    for relative in inputs:
+        source = REPO_ROOT / relative
+        destination = checkout / relative
+        if source.is_symlink() or source.is_file():
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, destination, follow_symlinks=False)
+        elif source.is_dir():
+            shutil.copytree(
+                source, destination, symlinks=True,
+                ignore=shutil.ignore_patterns(
+                    "__pycache__", ".pytest_cache", ".DS_Store", ".venv", "node_modules", ".git",
+                ),
+            )
+
     cache = checkout / "plugins" / "pirategoat-tools" / "scripts" / "__pycache__"
     cache.mkdir()
     (cache / "dev-wrapper-probe.pyc").write_bytes(b"cache entry")

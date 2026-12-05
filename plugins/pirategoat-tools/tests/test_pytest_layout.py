@@ -87,4 +87,6 @@ class TestFocusedCollection:
         assert result.returncode == 0, (
             f"focused collection of {relative} failed:\n{result.stdout}\n{result.stderr}"
         )
-        assert f"{relative}::test_plugin_header_and_enclosing_repository" in result.stdout.splitlines()
+        assert any(line.startswith(f"{relative}::") for line in result.stdout.splitlines()), (
+            f"no tests collected from {relative}:\n{result.stdout}\n{result.stderr}"
+        )

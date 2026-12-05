@@ -165,14 +165,26 @@ class TestDependencyRefreshFlagDocumented:
     ])
     def test_command_documents_refresh_deps(self, command):
         text = read_command(command)
-        arguments, _, step_one = text.partition("**Run Step 1:**")
-        guidance = next(
-            (line for line in arguments.splitlines()
-             if line.startswith("**Detect dependency refresh mode:**")), ""
+        invocation = next(
+            (block for block in re.finditer(r"```bash\n(.*?)\n```", text, re.DOTALL)
+             if "review/pipeline.py" in block[1]),
+            None,
         )
-        assert "`--refresh-deps`" in guidance
-        invocation = step_one.split("```bash\n", 1)[1].split("```", 1)[0]
-        assert "[--refresh-deps]" in invocation
+        assert invocation is not None, f"{command}: missing pipeline invocation"
+        assert "[--refresh-deps]" in invocation[1]
+
+        # Examples also mention the flag. The prose before them tells the
+        # orchestrator when to pass it to the pipeline.
+        guidance = (
+            paragraph.split("\n- ", 1)[0]
+            for paragraph in text[:invocation.start()].split("\n\n")
+        )
+        assert any(
+            "`pipeline.py`" in paragraph
+            and "`--refresh-deps`" in paragraph
+            and re.search(r"\bonly\b[^.!?]*\buser asked\b", paragraph)
+            for paragraph in guidance
+        ), f"{command}: missing opt-in guidance for --refresh-deps"
 
 
 class TestDurableReviewRunDirectories:
@@ -316,10 +328,15 @@ class TestRuntimeVerificationCommands:
     def test_pr_test_hands_the_pr_to_the_skill_as_given(self):
         # Reducing a URL to its number would test this repository's PR of
         # that number when the URL names another repository.
-        arguments = read_command("pr-test.md").split("## Arguments", 1)[1].split("## Run", 1)[0]
-        forwarding = next(line for line in arguments.splitlines() if line.startswith("- What remains"))
-        assert "Pass it to the skill as given" in forwarding
-        assert "Extract the number" not in arguments
+        content = read_command("pr-test.md")
+        arguments = content.split("## Arguments", 1)[1].split("## Run", 1)[0]
+        rules = re.split(r"(?m)^[ \t]*- ", arguments)[1:]
+        assert any(
+            "PR URL" in rule and "PR number" in rule
+            and "Pass it to the skill as given" in " ".join(rule.split())
+            for rule in rules
+        )
+        assert "extract the number" not in content.lower()
 
     def test_the_chain_tests_the_commit_that_was_reviewed(self):
         content = read_command("pr-review-and-test.md")

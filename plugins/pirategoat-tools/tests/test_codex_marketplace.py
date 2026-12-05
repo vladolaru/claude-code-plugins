@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -120,21 +121,25 @@ def test_command_referenced_shared_skills_are_surfaced_to_codex():
 def test_surfaced_skill_includes_reference_assets():
     """A surfaced skill's sibling assets (files it reads via $SKILL_DIR) are
     copied alongside SKILL.md, so Codex reads don't fail on missing files."""
-    refs = (
-        REPO_ROOT / "plugins" / "prompt-engineer" / "codex-skills"
-        / "prompt-engineer" / "references"
-    )
-    assert refs.is_dir()
-    surfaced = {p.name for p in refs.glob("*.md")}
-    canonical = {
-        p.name
-        for p in (
-            REPO_ROOT / "plugins" / "prompt-engineer" / "skills"
-            / "prompt-engineer" / "references"
-        ).glob("*.md")
-    }
-    assert canonical
+    plugin = REPO_ROOT / "plugins" / "prompt-engineer"
+    skill = plugin / "codex-skills" / "prompt-engineer"
+
+    def markdown_files(directory):
+        return {
+            path.relative_to(directory).as_posix()
+            for path in directory.rglob("*.md")
+            if path.is_file()
+        }
+
+    surfaced = markdown_files(skill / "references")
+    canonical = markdown_files(plugin / "skills" / "prompt-engineer" / "references")
     assert surfaced == canonical
+
+    declared = set(re.findall(
+        r"\$SKILL_DIR/references/([\w./-]+)", (skill / "SKILL.md").read_text(),
+    ))
+    assert declared, "the surfaced skill should declare its reference reads"
+    assert declared <= surfaced, f"unresolved reference reads: {sorted(declared - surfaced)}"
 
 
 def test_unreferenced_shared_skills_are_not_surfaced_to_codex():

@@ -67,7 +67,7 @@ def test_the_scan_reports_shadowing_outside_local_dependencies(tmp_path):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
 
-    assert _shadowing_modules(tmp_path) == [
+    assert sorted(_shadowing_modules(tmp_path)) == [
         "plugins/example/scripts/types.py",
         "scripts/email",
     ]
