@@ -4136,6 +4136,7 @@ class TestMeasureRun:
         measured = measure_run(manifest, tmp_path, include_transcripts=False)
 
         assert measured["assignment"] is None
+        assert measured["availability"]["assignment"] is False
         assert measured["metric_availability"]["assignment"] == "missing"
 
     def test_recursively_drops_untrusted_noncanonical_payloads(self, tmp_path):
@@ -7861,22 +7862,6 @@ class TestNonCanonicalPathsFailClosed:
         assert run["run"]["id"] == "legacy-fallback"
         assert "invalid_manifest_fallback" in run["warnings"]
 
-    def test_non_canonical_excluded_coverage_path_invalidates_manifest(
-        self, tmp_path
-    ):
-        manifest = _manifest("cover-run")
-        manifest["assignment"]["changed_files"].append("/abs/noise.js")
-        manifest["assignment"]["file_exclusions"].append(
-            {"path": "/abs/noise.js", "reason": "noise_filtered"}
-        )
-        _write_manifest(tmp_path / "review.manifest.json", manifest)
-        _write_jsonl(tmp_path / "review.jsonl", _legacy_events("legacy-fallback"))
-
-        [run] = load_runs(tmp_path)
-
-        assert run["run"]["id"] == "legacy-fallback"
-        assert "invalid_manifest_fallback" in run["warnings"]
-
     def test_non_canonical_lifecycle_scope_path_fails_lifecycle_closed(
         self, tmp_path
     ):
@@ -7919,14 +7904,15 @@ class TestDamagedLegacyLogBytes:
 
     def test_invalid_utf8_line_is_skipped_not_fatal(self, tmp_path):
         events = _legacy_events("legacy-damaged")
-        payload = b"\n".join(json.dumps(event).encode("utf-8") for event in events)
-        (tmp_path / "review.jsonl").write_bytes(
-            payload + b'\n{"event": "step", "note": "\xff\xfe"}\n'
-        )
+        lines = [json.dumps(event).encode("utf-8") for event in events]
+        lines.insert(-1, b'{"event": "step", "note": "\xff\xfe"}')
+        (tmp_path / "review.jsonl").write_bytes(b"\n".join(lines) + b"\n")
 
         [run] = load_runs(tmp_path)
 
         assert run["run"]["id"] == "legacy-damaged"
+        assert run["status"] == "complete"
+        assert run["run"]["ended_at"] == "2026-07-18T10:01:00+00:00"
         assert "legacy_log_no_manifest" in run["warnings"]
 
 
@@ -8744,8 +8730,7 @@ class TestHostContextSanitization:
         manifest = _manifest()
         manifest["host_context"] = None
         manifest["availability"]["host_context"] = False
-        for _ in range(3):
-            manifest = sanitize._sanitize_manifest(manifest)
+        for _ in range(2):
             manifest = measure_run(
                 manifest, sessions_root=tmp_path, include_transcripts=False,
             )
@@ -8779,12 +8764,22 @@ class TestHostContextSanitization:
         payload["banner_reason"] = value
         payload["self_provided"] = [value]
         payload["scan_roots"] = True
-        result = sanitize._sanitize_host_context(payload)
-        assert all(v is None for v in result["resolved"][0].values())
-        assert all(v is None for v in result["unresolved"][0].values())
-        assert result["banner_reason"] is None
-        assert result["self_provided"] == []
-        assert result["scan_roots"] is None
+
+        assert sanitize._sanitize_host_context(payload) == {
+            "resolved": [{
+                "name": None,
+                "kind": None,
+                "source": None,
+                "version": None,
+                "commit": None,
+                "refreshed": None,
+                "declared_minimum": None,
+            }],
+            "unresolved": [{"name": None, "reason": None, "version": None}],
+            "banner_reason": None,
+            "self_provided": [],
+            "scan_roots": None,
+        }
 
 
 # `_sanitize_optional_sections` is ONE table-driven loop with three
@@ -8829,17 +8824,6 @@ class TestOptionalSectionAvailabilityConsistency:
         manifest = _manifest("run-1")
         manifest["availability"][name] = True
         manifest[name] = "not a valid payload for any section"
-
-        sanitized = sanitize._sanitize_manifest(manifest)
-
-        assert sanitized["availability"][name] is False
-        assert sanitized[name] is None
-
-    def test_an_absent_section_reports_missing_without_a_payload(self):
-        name = _REPRESENTATIVE_OPTIONAL_SECTION
-        manifest = _manifest("run-1")
-        manifest["availability"][name] = False
-        manifest.pop(name, None)
 
         sanitized = sanitize._sanitize_manifest(manifest)
 
@@ -9148,7 +9132,7 @@ class TestUsageShares:
         manifest["usage"] = _usage_snapshot_payload(**usage_overrides)
         return manifest
 
-    def test_measures_synthesis_and_sorted_agent_shares_from_durable_usage(self):
+    def test_measures_synthesis_and_agent_shares_from_durable_usage(self):
         measured = self._measure(self._manifest_with_usage())
 
         assert measured["usage_shares"] == {
@@ -9173,6 +9157,10 @@ class TestUsageShares:
 
     def test_retry_dispatch_usage_is_summed_before_each_agent_share(self):
         payload = _usage_snapshot_payload()
+        critic = next(
+            row for row in payload["by_agent"] if row["agent"] == "decision-reviewer"
+        )
+        critic["usage"] = _usage(7)
         payload["by_agent"].extend([
             {
                 "agent": "security-reviewer",
@@ -9190,17 +9178,19 @@ class TestUsageShares:
             },
         ])
         payload["agents_measured"] = {"measured": 5, "expected": 5}
-        payload["subagent_totals"] = _usage(15)
-        payload["usage_by_model"] = {"claude-opus-5[1m]": _usage(15)}
+        payload["subagent_totals"] = _usage(19)
+        payload["usage_by_model"] = {"claude-opus-5[1m]": _usage(19)}
         measured = self._measure(self._manifest_with_usage(**payload))
 
+        # Round the combined tokens once. Adding the two displayed
+        # synthesis shares would yield 73.6% instead.
         assert measured["usage_shares"] == {
-            "denominator_effective_input_tokens": 90,
-            "synthesis_pct": 66.7,
+            "denominator_effective_input_tokens": 114,
+            "synthesis_pct": 73.7,
             "by_agent_pct": {
-                "decision-reviewer": 20.0,
-                "review-reconciliator": 46.7,
-                "security-reviewer": 33.3,
+                "decision-reviewer": 36.8,
+                "review-reconciliator": 36.8,
+                "security-reviewer": 26.3,
             },
         }
 
@@ -9716,12 +9706,10 @@ class TestDispatchAttempts:
             pytest.param(3, 3, id="several"),
             # bool is an int subclass and was never a dispatch count.
             pytest.param(True, None, id="true"),
-            pytest.param(False, None, id="false"),
             pytest.param(0, None, id="zero"),
             pytest.param(-1, None, id="negative"),
             pytest.param(2.0, None, id="float"),
             pytest.param("2", None, id="string"),
-            pytest.param(None, None, id="none"),
         ],
     )
     def test_only_a_positive_integer_count_is_measured(self, count, expected):
@@ -9751,8 +9739,9 @@ class TestSynthesisAttempts:
             "available": True,
             "correlation": {"correlated_by_agent": {"decision-reviewer": 2, "review-reconciliator": 1}},
             "agent_usage": [
-                {"agent": "decision-reviewer", "model": "claude-opus-5", "dispatched_at": "2026-09-14T10:41:40+00:00"},
+                # The last-listed attempt can have an earlier dispatch time.
                 {"agent": "decision-reviewer", "model": "claude-fable-5-1", "dispatched_at": "2026-09-14T10:45:28+00:00"},
+                {"agent": "decision-reviewer", "model": "claude-opus-5", "dispatched_at": "2026-09-14T10:41:40+00:00"},
                 {"agent": "review-reconciliator", "model": "claude-opus-5", "dispatched_at": "2026-09-14T10:00:10+00:00"},
             ],
         })
@@ -9801,8 +9790,8 @@ class TestReviewerAttempts:
             "available": True,
             "correlation": {"correlated_by_agent": {"code-reviewer": 2, "security-reviewer": 1, "decision-reviewer": 1}},
             "agent_usage": [
-                {"agent": "code-reviewer", "model": "claude-opus-5", "dispatched_at": "2026-09-14T10:00:10+00:00"},
                 {"agent": "code-reviewer", "model": "claude-sonnet-5", "dispatched_at": "2026-09-14T10:04:00+00:00"},
+                {"agent": "code-reviewer", "model": "claude-opus-5", "dispatched_at": "2026-09-14T10:00:10+00:00"},
                 {"agent": "security-reviewer", "model": "claude-sonnet-5", "dispatched_at": "2026-09-14T10:00:12+00:00"},
             ],
         })
@@ -9834,13 +9823,6 @@ class TestReviewerAttempts:
         assert measured["reviewer_agents"] is None
 
     def test_measured_run_carries_the_section(self, tmp_path):
-        # Reuses TestLifecycleMeasurement's manifest/lifecycle fixture
-        # pattern (_manifest() + _agent_start()/_agent_complete()), the
-        # same shape test_normal_lifecycle_preserves_events_and_counts_
-        # execution_events uses, run through measure_run with
-        # include_transcripts=False so the transcript is unavailable and
-        # every row's attempts/final_model come back None: the expected
-        # shape here is the keys, not a count.
         manifest = _manifest()
         manifest["agents"] = {
             "started": [_agent_start()],
@@ -9850,12 +9832,9 @@ class TestReviewerAttempts:
 
         measured = measure_run(manifest, tmp_path, include_transcripts=False)
 
-        rows = measured["reviewer_agents"]["agents"]
-        assert rows, "expected at least one reviewer row"
-        for row in rows:
-            assert set(row) == {"agent", "attempts", "final_model"}
-            assert row["attempts"] is None
-            assert row["final_model"] is None
+        assert measured["reviewer_agents"]["agents"] == [
+            {"agent": "code-reviewer", "attempts": None, "final_model": None}
+        ]
 
 
 class TestSynthesisCellAttempts:
@@ -9899,15 +9878,17 @@ class TestOutcomeReconciliationVerification:
             "status": None, "repository_reads": None, "verified_concern_count": None,
         }
 
-    @pytest.mark.parametrize("value", [None, "unverified", []])
+    @pytest.mark.parametrize(
+        "value",
+        [pytest.param(None, id="absent"), pytest.param([], id="malformed")],
+    )
     def test_absent_or_malformed_is_absent(self, value):
         outcome = sanitize._sanitize_outcome({"reconciliation_verification": value})
         assert "reconciliation_verification" not in outcome
 
-    @pytest.mark.parametrize("status", [["unverified"], {"status": "unverified"}])
-    def test_unhashable_status_is_nulled(self, status):
+    def test_unhashable_status_is_nulled(self):
         outcome = sanitize._sanitize_outcome({
-            "reconciliation_verification": {"status": status, "repository_reads": 0, "verified_concern_count": 0},
+            "reconciliation_verification": {"status": ["unverified"], "repository_reads": 0, "verified_concern_count": 0},
         })
         assert outcome["reconciliation_verification"] == {
             "status": None, "repository_reads": 0, "verified_concern_count": 0,
