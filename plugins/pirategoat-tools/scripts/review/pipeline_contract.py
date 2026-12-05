@@ -70,17 +70,24 @@ def _stop_operation(config):
 # Step Sequence
 # ---------------------------------------------------------------------------
 
+# Step 5's settlement of a run whose planner found no reviewable file.
+# Orchestration writes the state key; the router reads it through the
+# condition, so steps 6, 8, 9 and 10 (dispatch, reconciliation, record,
+# critic) are routed around and the run publishes its abstention.
+HAS_REVIEWABLE_FILES = "has_reviewable_files"
+NOTHING_REVIEWABLE_STATE_KEY = "nothing_reviewable"
+
 STEP_SEQUENCE = [
     {"step": 1,  "title": "Parse Input",            "phase": "SETUP",      "condition": "always"},
     {"step": 2,  "title": "Repo Setup",              "phase": "SETUP",      "condition": "needs_workspace_setup"},
     {"step": 3,  "title": "Gather Context",           "phase": "SETUP",      "condition": "always"},
     {"step": 4,  "title": "Fetch Issue Context",      "phase": "SETUP",      "condition": "has_unfetched_issues"},
     {"step": 5,  "title": "Dispatch Plan + Triage",   "phase": "EXECUTION",  "condition": "always"},
-    {"step": 6,  "title": "Dispatch Agents",          "phase": "EXECUTION",  "condition": "always"},
+    {"step": 6,  "title": "Dispatch Agents",          "phase": "EXECUTION",  "condition": HAS_REVIEWABLE_FILES},
     {"step": 7,  "title": "Save Review Baseline",     "phase": "EXECUTION",  "condition": "always"},
-    {"step": 8,  "title": "Reconcile + Verify",       "phase": "SYNTHESIS",  "condition": "always"},
-    {"step": 9,  "title": "Review Record",            "phase": "SYNTHESIS",  "condition": "always"},
-    {"step": 10, "title": "Decision Critic",          "phase": "VALIDATION", "condition": "always"},
+    {"step": 8,  "title": "Reconcile + Verify",       "phase": "SYNTHESIS",  "condition": HAS_REVIEWABLE_FILES},
+    {"step": 9,  "title": "Review Record",            "phase": "SYNTHESIS",  "condition": HAS_REVIEWABLE_FILES},
+    {"step": 10, "title": "Decision Critic",          "phase": "VALIDATION", "condition": HAS_REVIEWABLE_FILES},
     {"step": 11, "title": "Author Report + Present Results", "phase": "OUTPUT", "condition": "always"},
     {"step": 12, "title": "Cleanup",                  "phase": "OUTPUT",     "condition": "interactive"},
 ]

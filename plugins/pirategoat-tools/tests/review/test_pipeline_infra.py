@@ -90,6 +90,23 @@ class TestRouting:
         for step in expect_inactive:
             assert step not in active
 
+    def test_nothing_reviewable_routes_around_review_and_synthesis(self, mod):
+        """Steps 6, 8, 9 and 10 only run when something is reviewable;
+        the baseline, the report and cleanup still run."""
+        config = self._make_config("pr")
+        state = self._make_state(
+            "pr", nothing_reviewable={"skip_reason": "No changed file is reviewable."}
+        )
+        active = mod.get_active_steps("pr", config, state, {"git": {"merge_base": "abc"}})
+        assert {6, 8, 9, 10}.isdisjoint(active)
+        assert {5, 7, 11, 12} <= active
+
+    def test_reviewable_runs_keep_every_review_step(self, mod):
+        config = self._make_config("pr")
+        state = self._make_state("pr")
+        active = mod.get_active_steps("pr", config, state, {"git": {"merge_base": "abc"}})
+        assert {6, 8, 9, 10} <= active
+
     def test_step_7_runs_for_all_modes(self, mod):
         """Step 7 (Save Review Baseline) runs for ALL modes."""
         for mode in ("pr", "full", "incremental"):

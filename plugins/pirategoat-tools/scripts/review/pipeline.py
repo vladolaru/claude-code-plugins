@@ -84,7 +84,9 @@ try:
         CONTEXT_GATHER_TIMEOUT,
         DEFAULT_AGENT_TIMEOUT,
         HOST_CLAUDE,
+        HAS_REVIEWABLE_FILES,
         HOST_CODEX,
+        NOTHING_REVIEWABLE_STATE_KEY,
         PLUGIN_ROOT,
         SCRIPTS_DIR,
         STEP_SEQUENCE,
@@ -161,7 +163,9 @@ except ImportError:
         CONTEXT_GATHER_TIMEOUT,
         DEFAULT_AGENT_TIMEOUT,
         HOST_CLAUDE,
+        HAS_REVIEWABLE_FILES,
         HOST_CODEX,
+        NOTHING_REVIEWABLE_STATE_KEY,
         PLUGIN_ROOT,
         SCRIPTS_DIR,
         STEP_SEQUENCE,
@@ -210,6 +214,9 @@ def _eval_condition(condition, mode, config, state, context):
 
     if condition == "interactive":
         return config.get("interactive", True)
+
+    if condition == HAS_REVIEWABLE_FILES:
+        return not state.get(NOTHING_REVIEWABLE_STATE_KEY)
 
     return False
 

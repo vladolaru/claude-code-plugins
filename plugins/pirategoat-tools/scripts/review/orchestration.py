@@ -23,6 +23,7 @@ try:
     from .pipeline_contract import (
         AGENT_WAIT_GRACE_SECONDS,
         CONTEXT_GATHER_TIMEOUT,
+        NOTHING_REVIEWABLE_STATE_KEY,
         REVIEW_RECORD_MD,
         SCRIPTS_DIR,
         _git_output,
@@ -57,6 +58,7 @@ try:
     from .briefings import _render_file_review_section
     from .reconciliation_context import strip_severity_floor_markers
     from . import critic_adjustments
+    from . import findings_save
     from . import manifest_sections
     from . import synthesis_lifecycle
     from .review_markdown import (
@@ -64,7 +66,7 @@ try:
         render_markdown,
         render_review_body,
     )
-    from .verdict_rules import publish_verdict
+    from .verdict_rules import NOT_APPLICABLE_VERDICT, publish_verdict
     from .workspace_setup import SETUP_TIMEOUT_SECONDS
 except ImportError:
     _scripts_parent = str(Path(__file__).resolve().parent.parent)
@@ -73,6 +75,7 @@ except ImportError:
     from review.pipeline_contract import (
         AGENT_WAIT_GRACE_SECONDS,
         CONTEXT_GATHER_TIMEOUT,
+        NOTHING_REVIEWABLE_STATE_KEY,
         REVIEW_RECORD_MD,
         SCRIPTS_DIR,
         _git_output,
@@ -107,6 +110,7 @@ except ImportError:
     from review.briefings import _render_file_review_section
     from review.reconciliation_context import strip_severity_floor_markers
     from review import critic_adjustments
+    from review import findings_save
     from review import manifest_sections
     from review import synthesis_lifecycle
     from review.review_markdown import (
@@ -114,7 +118,7 @@ except ImportError:
         render_markdown,
         render_review_body,
     )
-    from review.verdict_rules import publish_verdict
+    from review.verdict_rules import NOT_APPLICABLE_VERDICT, publish_verdict
     from review.workspace_setup import SETUP_TIMEOUT_SECONDS
 
 from git_paths import decode_git_c_quoted_path
@@ -1284,18 +1288,96 @@ def _orchestrate_step_5(mode, config, state, context, output_dir):
                 ]
                 # Surface coverage warnings (e.g. unrecognized source language).
                 state["dispatch_plan_warnings"] = plan.get("warnings", [])
+                _settle_reviewability(config, state, context, output_dir, plan)
             # A malformed or unreadable plan raises on purpose; only a plan
             # removed since the existence check reads as no plan.
             except FileNotFoundError:
                 state["dispatch_plan_summary"] = {}
                 state["dispatch_plan_agents"] = []
                 state["dispatch_plan_warnings"] = []
+                _settle_reviewability(config, state, context, output_dir, None)
+        else:
+            # The planner left no plan: no count, so no early exit, and no
+            # earlier attempt's abstention survives into this run.
+            _settle_reviewability(config, state, context, output_dir, None)
     else:
         state["dispatch_plan_summary"] = {}
         state["dispatch_plan_agents"] = []
         state["dispatch_plan_warnings"] = []
+        _settle_reviewability(config, state, context, output_dir, None)
 
     return context
+
+
+_NOISE_NAMES_SHOWN = 10
+
+
+def _nothing_reviewable_reason(changed_files, total_files):
+    """The run's skip reason, naming what changed when the context says."""
+    if not total_files:
+        return "No changed file is reviewable: the range changes no file."
+    noun = "file" if total_files == 1 else "files"
+    reason = (
+        f"No changed file is reviewable: {total_files} changed {noun}, "
+        "filtered as noise"
+    )
+    if changed_files:
+        shown = ", ".join(changed_files[:_NOISE_NAMES_SHOWN])
+        if len(changed_files) > _NOISE_NAMES_SHOWN:
+            shown += f", … (+{len(changed_files) - _NOISE_NAMES_SHOWN} more)"
+        reason += f" ({shown})"
+    return reason + "."
+
+
+def _retire_not_applicable_ledger(output_dir):
+    """Remove an earlier attempt's abstention, and nothing else.
+
+    A step-5 rerun that now finds reviewable files must not leave the
+    previous attempt's not_applicable ledger for step 11 to publish. A
+    reconciliator's ledger is never step 5's to delete.
+    """
+    path = artifact_path(output_dir, "review_findings_json")
+    read = critic_adjustments.read_findings_file(path)
+    if (
+        read.status == critic_adjustments.FINDINGS_READ_OK
+        and read.findings["verdict"] == NOT_APPLICABLE_VERDICT
+    ):
+        with atomic_io.output_dir_lock(output_dir):
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+
+
+def _settle_reviewability(config, state, context, output_dir, plan):
+    """Record the run's abstention when the planner found nothing reviewable.
+
+    `scope_summary.reviewable_files` is the planner's deterministic count
+    after noise filtering. Zero means no reviewer has anything to read and
+    `dispatch_adjust.py` refuses to revive a `no_domain_files` skip, so
+    the run ends here: the ledger records `not_applicable` and the router
+    skips dispatch, reconciliation, the record step and the critic. Any
+    other count, or no plan at all, is an ordinary review.
+    """
+    summary = plan.get("scope_summary") if isinstance(plan, dict) else None
+    reviewable = summary.get("reviewable_files") if isinstance(summary, dict) else None
+    if reviewable != 0:
+        state.pop(NOTHING_REVIEWABLE_STATE_KEY, None)
+        _retire_not_applicable_ledger(output_dir)
+        return
+    git = context.get("git", {})
+    changed = [
+        path.strip()
+        for path in git.get("changed_files_csv", "").split(",")
+        if path.strip()
+    ] or list(git.get("changed_files") or [])
+    reason = _nothing_reviewable_reason(
+        changed, summary.get("total_files", len(changed))
+    )
+    findings_save.save_not_applicable(
+        output_dir, str(config.get("pr_number") or ""), reason
+    )
+    state[NOTHING_REVIEWABLE_STATE_KEY] = {"skip_reason": reason}
 
 
 def _orchestrate_step_6(mode, config, state, context, output_dir):
