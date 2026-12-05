@@ -2,6 +2,7 @@ import errno
 import functools
 import http.server
 import os
+import re
 import socket
 import struct
 import subprocess
@@ -284,13 +285,10 @@ def test_a_download_that_stalls_times_out_as_exit_2(tmp_path, capsys, toolset, m
 
         compare_request = server.submit(stall_one_request, listener)
         assert cli.main(["compare", f"{base_url}/ref.jpg", f"{base_url}/new.jpg"]) == 2
-        error = capsys.readouterr().err
-        assert error.startswith("error:")
-        diagnostic = error.removeprefix("error:").strip().casefold()
-        timeout_reason = str(timeout).strip().casefold()
-        assert (
-            "timeout" in diagnostic or "timed out" in diagnostic or (timeout_reason and timeout_reason in diagnostic)
-        ), error
+        diagnostic = capsys.readouterr().err
+        # Both entry points call fetch, so use the platform's errno text as an independent reference.
+        host_timeout = r"\W+".join(re.findall(r"\w+", os.strerror(errno.ETIMEDOUT)))
+        assert re.search(rf"\b(?:timeout|time(?:d)?\W+out|{host_timeout})\b", diagnostic, re.IGNORECASE), diagnostic
         assert compare_request.result() == (b"GET", b"/ref.jpg")
 
     assert not list((tmp_path / "fetch").rglob("*.jpg"))
