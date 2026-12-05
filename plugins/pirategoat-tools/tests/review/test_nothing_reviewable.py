@@ -11,10 +11,10 @@ import sys
 
 import pytest
 
-from helpers.critic_seeds import _publish_verdict, _write_findings
+from helpers.critic_seeds import _write_findings
 from helpers.pipeline_process import add_commit, init_repo
 from helpers.review_fixtures import artifact_file as _artifact
-from review import critic_adjustments, findings_save, run_paths, synthesis_lifecycle
+from review import critic_adjustments, findings_save, run_paths
 from review import orchestration as orchestration_mod
 
 REASON = (
@@ -137,23 +137,8 @@ def isolated_cwd(tmp_path, monkeypatch):
 
 
 class TestStepElevenPublishesTheAbstention:
-    @pytest.mark.parametrize("earlier_critic", [
-        None,
-        pytest.param("ESCALATE", id="an-earlier-attempts-escalate"),
-        pytest.param("dispatched", id="an-earlier-attempts-silent-critic"),
-    ])
-    def test_not_applicable_is_a_successful_run(
-        self, tmp_path, isolated_cwd, earlier_critic
-    ):
-        """An abstention had nothing for a critic to stress-test, so files an
-        earlier attempt's critic left neither override nor degrade it."""
+    def test_not_applicable_is_a_successful_run(self, tmp_path, isolated_cwd):
         out = str(tmp_path)
-        if earlier_critic == "ESCALATE":
-            _publish_verdict(tmp_path, "ESCALATE")
-        elif earlier_critic == "dispatched":
-            synthesis_lifecycle.mark_dispatched(
-                out, synthesis_lifecycle.DECISION_CRITIC
-            )
         findings_save.save_not_applicable(out, "852", REASON)
         state = {"nothing_reviewable": {"skip_reason": REASON}}
         report = run_paths.artifact_path(out, "review_report")
@@ -336,7 +321,7 @@ class TestRoutingAroundTheSkippedSteps:
         assert exit_info.value.code == 1
         err = capsys.readouterr().err
         assert "nothing reviewable" in err
-        assert f"--step {next_step}" in err
+        assert f"--step {next_step} --output-dir {out}" in err
         assert not _artifact(out, "reconciliation_context").exists()
         ledger = json.loads(_artifact(out, "review_findings_json").read_text())
         assert ledger["verdict"] == "not_applicable"
@@ -352,6 +337,27 @@ class TestRoutingAroundTheSkippedSteps:
             _run_step(pipeline_mod, monkeypatch, 8, out)
 
         assert "--step 11" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("step", [1, 5])
+    def test_no_step_before_dispatch_runs_once_reviewers_were_dispatched(
+        self, pipeline_mod, tmp_path, monkeypatch, capsys, step
+    ):
+        """Reviewers, the reconciliation and the critic are bound to the plan
+        step 5 made, so re-planning under them is refused, never cleaned up
+        after; step 1 is refused before it resets the state."""
+        out = tmp_path / "out"
+        out.mkdir()
+        monkeypatch.chdir(tmp_path)
+        pipeline_mod.write_config(str(out), {"mode": "full"})
+        pipeline_mod.write_state(str(out), {"completed_steps": [1, 3, 5, 6]})
+        before = _artifact(out, "pipeline_state").read_text()
+
+        with pytest.raises(SystemExit) as exit_info:
+            _run_step(pipeline_mod, monkeypatch, step, out)
+
+        assert exit_info.value.code == 1
+        assert "fresh review run" in capsys.readouterr().err
+        assert _artifact(out, "pipeline_state").read_text() == before
 
 
 class TestStepSevenAfterAnAbstention:

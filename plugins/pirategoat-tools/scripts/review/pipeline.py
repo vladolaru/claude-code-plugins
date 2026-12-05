@@ -26,6 +26,7 @@ import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import uuid
@@ -264,23 +265,39 @@ def compute_next_step(current_step, active_steps):
     }
 
 
-def routed_around_refusal(step, mode, config, state, context):
+def step_refusal(step, mode, config, state, context, output_dir):
     """Why `step` must not run in this run, or None when it may.
 
-    Steps gated on HAS_REVIEWABLE_FILES (dispatch, reconciliation, the
-    review record and the critic) have no input once step 5 records that
-    nothing is reviewable, and running one anyway would dispatch the
-    reconciliator over an empty run and overwrite the abstention. The
-    router never prints them, so this only catches a step invoked by hand;
-    the message names the step the run actually continues with: the next
-    active step after the last one completed.
+    The router only goes forward, so both refusals catch a step invoked by
+    hand.
+
+    A step before dispatch (1 to 5) once step 6 has dispatched reviewers:
+    their reviews, the reconciliation context and the critic are all bound
+    to the plan step 5 made, so re-planning under them is unsound for any
+    run. A changed range is a fresh review run in its own directory. Before
+    dispatch, steps 1 to 5 may be retried.
+
+    A step gated on HAS_REVIEWABLE_FILES (dispatch, reconciliation, the
+    review record and the critic) once step 5 records that nothing is
+    reviewable: it has no input, and running it anyway would dispatch the
+    reconciliator over an empty run and overwrite the abstention. That
+    message names the step the run continues with, the next active step
+    after the last one completed, as a runnable command.
     """
     step_def = _STEP_MAP[step]
+    completed = [s for s in state.get("completed_steps", []) if isinstance(s, int)]
+    if step < 6 and 6 in completed:
+        return (
+            f"Step {step} ({step_def['title']}) does not run: step 6 already "
+            "dispatched reviewers, and their reviews, the reconciliation and "
+            "the critic are bound to this run's dispatch plan. To review "
+            "again, start a fresh review run: invoking the review command "
+            "again allocates a new run directory."
+        )
     if step_def["condition"] != HAS_REVIEWABLE_FILES or _eval_condition(
         HAS_REVIEWABLE_FILES, mode, config, state, context
     ):
         return None
-    completed = [s for s in state.get("completed_steps", []) if isinstance(s, int)]
     next_info = compute_next_step(
         max(completed, default=step), get_active_steps(mode, config, state, context)
     )
@@ -294,7 +311,7 @@ def routed_around_refusal(step, mode, config, state, context):
     return (
         f"{refusal} Continue with step {next_info['step']} "
         f"({next_info['title']}): python3 {SCRIPTS_DIR / 'pipeline.py'} "
-        f"--step {next_info['step']} --output-dir <OUTPUT_DIR>"
+        f"--step {next_info['step']} --output-dir {shlex.quote(str(output_dir))}"
     )
 
 
@@ -733,11 +750,23 @@ def main():
     os.makedirs(scratch_dir(output_dir), exist_ok=True)
     context = read_review_context(output_dir)
 
+    # Read the run as it stands and validate the call before anything is
+    # written: step 1 resets the state a refusal reads. Mode: config wins,
+    # then CLI, then an error below.
+    config = read_config(output_dir)
+    mode = config.get("mode") or args.mode
+    state = read_state(output_dir)
+    if step not in _STEP_MAP:
+        print(f"ERROR: Invalid step {step}. Valid steps: 1-12", file=sys.stderr)
+        sys.exit(1)
+    refusal = step_refusal(step, mode, config, state, context, output_dir)
+    if refusal:
+        print(f"ERROR: {refusal}", file=sys.stderr)
+        sys.exit(1)
+
     # --- Step 1: Special handling (seed config) ---
     if step == 1:
-        # Resolve mode: config wins, then CLI, then error
-        existing_config = read_config(output_dir)
-        mode = existing_config.get("mode") or args.mode
+        existing_config = config
         if not mode:
             print("ERROR: --mode is required on the first call", file=sys.stderr)
             sys.exit(2)
@@ -920,15 +949,11 @@ def main():
                 pass
 
     else:
-        # Steps 2+: read existing config and state
-        config = read_config(output_dir)
-        mode = config.get("mode") or args.mode
+        # Steps 2+: continue from the config and state read above
         if not mode:
             print("ERROR: No mode found in caller configuration and --mode not provided",
                   file=sys.stderr)
             sys.exit(2)
-
-        state = read_state(output_dir)
 
         # Persist workspace params if provided
         if args.original_branch:
@@ -937,15 +962,6 @@ def main():
             state["workspace"]["stash_ref"] = args.stash_ref
 
         # Telemetry: log step (deferred until after orchestration, see below)
-
-    # Validate step number
-    if step not in _STEP_MAP:
-        print(f"ERROR: Invalid step {step}. Valid steps: 1-12", file=sys.stderr)
-        sys.exit(1)
-    refusal = routed_around_refusal(step, mode, config, state, context)
-    if refusal:
-        print(f"ERROR: {refusal}", file=sys.stderr)
-        sys.exit(1)
 
     # --- Step-specific orchestration ---
     # A dispatch plan that fails validation is operator-actionable (step 5 invites
