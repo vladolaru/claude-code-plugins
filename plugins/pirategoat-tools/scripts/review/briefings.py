@@ -11,6 +11,7 @@ try:
     from .pipeline_contract import (
         DEFAULT_AGENT_TIMEOUT,
         HOST_CODEX,
+        NOTHING_REVIEWABLE_STATE_KEY,
         REVIEW_RECORD_MD,
         SCRIPTS_DIR,
         _STEP_MAP,
@@ -34,7 +35,7 @@ try:
     from .review_document import RECOMMENDATION_PRIORITIES
     from .run_paths import artifact_path, scratch_dir
     from .telemetry_share import CONSENT_DISCLOSURE, REMOTE_REPO
-    from .verdict_rules import VALID_SEVERITIES
+    from .verdict_rules import PUBLISHED_NOT_APPLICABLE, VALID_SEVERITIES
     from .protocol_sections import empirical_probe_rules
 except ImportError:
     _scripts_parent = str(Path(__file__).resolve().parent.parent)
@@ -44,6 +45,7 @@ except ImportError:
     from review.pipeline_contract import (
         DEFAULT_AGENT_TIMEOUT,
         HOST_CODEX,
+        NOTHING_REVIEWABLE_STATE_KEY,
         REVIEW_RECORD_MD,
         SCRIPTS_DIR,
         _STEP_MAP,
@@ -67,7 +69,7 @@ except ImportError:
     from review.review_document import RECOMMENDATION_PRIORITIES
     from review.run_paths import artifact_path, scratch_dir
     from review.telemetry_share import CONSENT_DISCLOSURE, REMOTE_REPO
-    from review.verdict_rules import VALID_SEVERITIES
+    from review.verdict_rules import PUBLISHED_NOT_APPLICABLE, VALID_SEVERITIES
     from review.protocol_sections import empirical_probe_rules
 
 
@@ -947,6 +949,27 @@ def _step_4_fetch_issues(mode, state, context, config, output_dir):
 def _step_5_dispatch_plan(mode, state, context, config, output_dir):
     """Present the planner baseline for main-orchestrator adjustment."""
     od = output_dir or "<OUTPUT_DIR>"
+
+    nothing = state.get(NOTHING_REVIEWABLE_STATE_KEY)
+    if nothing:
+        return {
+            "phase": "EXECUTION",
+            "title": "Dispatch Plan + Triage",
+            "situation": [
+                _PHASE_TRANSITIONS["EXECUTION"],
+                "",
+                f"**Nothing to review.** {nothing['skip_reason']}",
+            ],
+            "actions": [
+                "No reviewer is dispatched and there is nothing to triage. "
+                "The pipeline recorded this run's verdict as `not_applicable` "
+                f"in `{_artifact_display(od, 'review_findings_json')}`; "
+                "dispatch, reconciliation, the review record step and the "
+                "decision critic do not run.",
+                "Continue with the next step printed below.",
+            ],
+            "handoff": None,
+        }
 
     situation = []
     actions = []
@@ -2531,6 +2554,18 @@ def _report_authoring_actions(mode, state, context, config, output_dir):
     stale prose and requiring regeneration before publication.
     """
     od = output_dir or "<OUTPUT_DIR>"
+    if state.get("verdict") == PUBLISHED_NOT_APPLICABLE:
+        nothing = state.get(NOTHING_REVIEWABLE_STATE_KEY) or {}
+        return [
+            f"Write `{_artifact_display(od, 'review_report')}` as a short "
+            "note, not a review: say that nothing was reviewed and why "
+            f"({nothing.get('skip_reason', 'no changed file is reviewable')}), "
+            f"and that the verdict is {PUBLISHED_NOT_APPLICABLE} — neither "
+            "an approval nor a request for changes. Do not describe the "
+            "change as safe or correct; no reviewer read it. If a human "
+            "should look at the filtered files (a dependency bump can carry "
+            "a security fix or a supply-chain risk), say so in one sentence.",
+        ]
     degradation = state.get("degradation", {})
     handoff_status = state.get("report_handoff_status")
     regenerate = handoff_status in {
@@ -2756,6 +2791,9 @@ def _step_11_present_results(mode, state, context, config, output_dir):
     od = output_dir or "<OUTPUT_DIR>"
     is_interactive = config.get("interactive", True)
     critic_verdict = state.get("critic_verdict")
+    if state.get("verdict") == PUBLISHED_NOT_APPLICABLE:
+        # No critic ran for an abstention; "unavailable" is not a degradation.
+        critic_verdict = None
     publication_pending = state.get("publication_pending") is not False
     handoff_status = state.get("report_handoff_status")
 

@@ -508,6 +508,12 @@ def _render_record_verdict_line(findings: dict, state: dict) -> str:
     rendered "none recorded" and "unrecognized at the published layer" are
     gone: they described states the reader had already rejected.
     """
+    if findings["verdict"] == NOT_APPLICABLE_VERDICT:
+        return (
+            f"**Verdict — not applicable ({publish_verdict(NOT_APPLICABLE_VERDICT)} "
+            f"at the published layer).** {findings['skip_reason']} No reviewer "
+            "ran, so this run neither approves the change nor asks for changes."
+        )
     ledger = findings["verdict"]
     line = (
         f"**Verdict — from the findings ledger: `{ledger}` "

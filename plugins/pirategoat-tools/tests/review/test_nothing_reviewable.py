@@ -8,6 +8,8 @@ steps 6, 8, 9 and 10, and step 11 publishes NOT_APPLICABLE as a success.
 import json
 import sys
 
+import pytest
+
 from helpers.critic_seeds import _write_findings
 from helpers.pipeline_process import add_commit, init_repo
 from helpers.review_fixtures import artifact_file as _artifact
@@ -88,3 +90,68 @@ class TestStepFiveSettlesReviewability:
         state = {}
         orchestration_mod._settle_reviewability({}, state, {}, str(tmp_path), None)
         assert "nothing_reviewable" not in state
+
+
+@pytest.fixture
+def isolated_cwd(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent.resolve()))
+
+
+class TestStepElevenPublishesTheAbstention:
+    def test_not_applicable_is_a_successful_run(self, tmp_path, isolated_cwd):
+        out = str(tmp_path)
+        findings_save.save_not_applicable(out, "852", REASON)
+        state = {"nothing_reviewable": {"skip_reason": REASON}}
+        report = run_paths.artifact_path(out, "review_report")
+
+        orchestration_mod._orchestrate_step_11("pr", {}, state, {}, out)
+        report.write_text("# Nothing reviewed\n")
+        orchestration_mod._orchestrate_step_11("pr", {}, state, {}, out)
+
+        result = json.loads(run_paths.artifact_path(out, "pipeline_result").read_text())
+        assert result["verdict"] == "NOT_APPLICABLE"
+        assert result["verdict_source"] == "findings ledger"
+        assert result["status"] == "success"
+        assert result["degradation_notes"] == []
+
+    def test_the_record_says_nothing_was_reviewed(self, tmp_path):
+        out = str(tmp_path)
+        findings_save.save_not_applicable(out, "852", REASON)
+        read = critic_adjustments.read_findings_file(
+            run_paths.artifact_path(out, "review_findings_json")
+        )
+
+        line = orchestration_mod._render_record_verdict_line(read.findings, {})
+
+        assert "NOT_APPLICABLE" in line and REASON in line
+        assert "ESCALATE" not in line
+
+
+class TestBriefings:
+    def test_step_5_says_there_is_nothing_to_triage(self, pipeline_mod, tmp_path):
+        state = {
+            "nothing_reviewable": {"skip_reason": REASON},
+            "dispatch_plan_summary": {"dispatched": 0, "skipped": 31},
+            "dispatch_plan_agents": [],
+        }
+        guidance = pipeline_mod._step_5_dispatch_plan("pr", state, {}, {}, str(tmp_path))
+        text = "\n".join(guidance["situation"] + guidance["actions"])
+        assert "**Nothing to review.**" in text
+        assert REASON in text
+
+    def test_step_11_asks_for_a_nothing_reviewed_report(self, pipeline_mod, tmp_path):
+        state = {
+            "verdict": "NOT_APPLICABLE",
+            "nothing_reviewable": {"skip_reason": REASON},
+            "publication_pending": True,
+            "ledger_status": "ok",
+            "critic_verdict": "unavailable",
+        }
+        guidance = pipeline_mod._step_11_present_results(
+            "pr", state, {}, {"interactive": True}, str(tmp_path)
+        )
+        text = "\n".join(guidance["actions"])
+        assert "NOT_APPLICABLE" in text and REASON in text
+        assert "APPROVE, REQUEST_CHANGES, or COMMENT" not in text
+        assert "Critic verdict unavailable" not in text
