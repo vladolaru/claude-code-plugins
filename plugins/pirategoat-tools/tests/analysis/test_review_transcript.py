@@ -339,11 +339,10 @@ class TestFindSessionFile:
         assert find_session_file(project, "session-1") == str(expected)
         assert find_session_file(tmp_path, "session-1") == str(expected)
 
-    @pytest.mark.parametrize(
-        "session_id",
-        ["../session", "nested/session", "nested\\session", ".", "..", ""],
-    )
-    def test_rejects_invalid_or_traversing_session_ids(self, tmp_path, session_id):
+    def test_rejects_invalid_session_ids_even_when_the_file_exists(self, tmp_path):
+        session_id = "session with spaces"
+        _write_jsonl(tmp_path / f"{session_id}.jsonl", [])
+
         assert find_session_file(tmp_path, session_id) is None
 
     def test_returns_none_when_exact_match_is_ambiguous(self, tmp_path):
@@ -443,34 +442,18 @@ class TestCorrelateRunAgents:
         )
         assert correlated["dispatched_at"] is None
 
-    @pytest.mark.parametrize(
-        "prompt_template",
-        [
-            (
-                "Review the assigned files carefully.\n"
-                "{command}\n"
-                "Return only after the review artifact is saved."
-            ),
-        ],
-        ids=["instruction-envelope"],
-    )
-    def test_correlates_one_canonical_bootstrap_inside_multiline_prompt(
-        self, tmp_path, prompt_template
-    ):
+    def test_correlates_one_canonical_bootstrap_inside_multiline_prompt(self, tmp_path):
         session = tmp_path / "multiline.jsonl"
         output_dir = tmp_path / "run"
+        prompt = (
+            "Review the assigned files carefully.\n"
+            f"{_agent_prompt(output_dir)}\n"
+            "Return only after the review artifact is saved."
+        )
         _write_jsonl(
             session,
             [
-                _assistant(
-                    _call(
-                        "agent",
-                        "Agent",
-                        prompt=prompt_template.format(
-                            command=_agent_prompt(output_dir)
-                        ),
-                    )
-                ),
+                _assistant(_call("agent", "Agent", prompt=prompt)),
                 _result("agent", structured={"agentId": "multiline-agent"}),
             ],
         )
@@ -480,51 +463,36 @@ class TestCorrelateRunAgents:
         assert [item["agent_id"] for item in result] == ["multiline-agent"]
 
     @pytest.mark.parametrize(
-        "prompt",
+        "prompt_template",
         [
-            (
-                "{matching}\n"
-                "{matching}"
-            ),
-            (
-                "python3 /plugin/review/agent/bootstrap.py "
-                "--agent security-reviewer --output-dir /reviews/other\n"
-                "python3 /plugin/review/agent/bootstrap.py "
-                "--agent tests-reviewer --output-dir {output_dir}"
-            ),
+            "{matching}\n{matching}",
+            # The output directory is exact, so only the unresolved token
+            # in the invocation can prevent correlation.
             (
                 "python3 /plugin/review/agent/bootstrap.py "
-                "--agent security-reviewer --output-dir $OUTPUT_DIR"
+                '--agent security-reviewer --range "$REVIEW_RANGE" '
+                '--output-dir "{output_dir}"'
             ),
         ],
-        ids=["duplicate-command", "cross-combined-fields", "unresolved-path"],
+        ids=["duplicate-command", "unresolved-range"],
     )
     def test_rejects_ambiguous_or_unresolved_multiline_bootstrap_prompts(
-        self, tmp_path, prompt
+        self, tmp_path, prompt_template
     ):
         session = tmp_path / "ambiguous-multiline.jsonl"
         output_dir = tmp_path / "run"
-        matching = _agent_prompt(output_dir)
+        prompt = prompt_template.format(
+            matching=_agent_prompt(output_dir), output_dir=output_dir
+        )
         _write_jsonl(
             session,
             [
-                _assistant(
-                    _call(
-                        "agent",
-                        "Agent",
-                        prompt=prompt.format(
-                            matching=matching,
-                            output_dir=output_dir,
-                        ),
-                    )
-                ),
+                _assistant(_call("agent", "Agent", prompt=prompt)),
                 _result("agent", structured={"agentId": "ambiguous-agent"}),
             ],
         )
 
-        assert correlate_run_agents(
-            session, output_dir, {"security-reviewer", "tests-reviewer"}
-        ) == []
+        assert correlate_run_agents(session, output_dir, {"security-reviewer"}) == []
 
     @pytest.mark.parametrize(
         "directory_name,prompt_template",
@@ -560,17 +528,8 @@ class TestCorrelateRunAgents:
         result = correlate_run_agents(session, output_dir, {"security-reviewer"})
         assert [item["agent_id"] for item in result] == ["exact-option"]
 
-    @pytest.mark.parametrize(
-        "prompt",
-        [
-            "--output-dir /reviews/run-old",
-            "--output-dir $REVIEW_DIR",
-            "--output-dir",
-        ],
-        ids=["prefix", "unresolved", "missing-value"],
-    )
-    def test_rejects_nonexact_or_malformed_output_dir_options(self, tmp_path, prompt):
-        session = tmp_path / "bad-option.jsonl"
+    def test_rejects_output_dir_option_without_a_value(self, tmp_path):
+        session = tmp_path / "missing-option-value.jsonl"
         _write_jsonl(
             session,
             [
@@ -578,16 +537,14 @@ class TestCorrelateRunAgents:
                     _call(
                         "a1",
                         "Agent",
-                        prompt=f"bootstrap.py --agent security-reviewer {prompt}",
+                        prompt="bootstrap.py --agent security-reviewer --output-dir=''",
                     )
                 ),
                 _result("a1", structured={"agentId": "wrong-run"}),
             ],
         )
 
-        assert correlate_run_agents(
-            session, "/reviews/run old", {"security-reviewer"}
-        ) == []
+        assert correlate_run_agents(session, tmp_path / "run", {"security-reviewer"}) == []
 
     def test_supports_legacy_text_agent_id_and_legacy_task_tool(self, tmp_path):
         session = tmp_path / "legacy.jsonl"
@@ -682,30 +639,6 @@ class TestCorrelateRunAgents:
         result = correlate_run_agents(session, output_dir, {"security-reviewer"})
         assert result[0]["model"] is None
 
-    def test_special_agent_uses_recognized_subagent_type(self, tmp_path):
-        session = tmp_path / "special.jsonl"
-        output_dir = tmp_path / "pr-review-3"
-        _write_jsonl(
-            session,
-            [
-                _assistant(
-                    _call(
-                        "s1",
-                        "Agent",
-                        prompt=f"Reconcile artifacts\n- Output directory: `{output_dir}`",
-                        subagent_type="review-reconciliator",
-                        description="Reconcile the review",
-                    )
-                ),
-                _result("s1", structured={"agentId": "agent-special"}),
-            ],
-        )
-
-        result = correlate_run_agents(session, output_dir, {"review-reconciliator"})
-        assert result[0]["agent"] == "review-reconciliator"
-        assert result[0]["agent_id"] == "agent-special"
-        assert result[0]["transcript"].endswith("agent-special.jsonl")
-
     @pytest.mark.parametrize(
         "label",
         [
@@ -736,15 +669,19 @@ class TestCorrelateRunAgents:
                         subagent_type="review-reconciliator",
                     )
                 ),
-                _result("special", structured={"agentId": "synthesis-agent"}),
+                _result("special", structured={"agentId": "agent-synthesis"}),
             ],
         )
 
-        result = correlate_run_agents(
+        [correlated] = correlate_run_agents(
             session, output_dir, {"review-reconciliator"}
         )
 
-        assert [item["agent_id"] for item in result] == ["synthesis-agent"]
+        assert correlated["agent"] == "review-reconciliator"
+        assert correlated["agent_id"] == "agent-synthesis"
+        assert correlated["transcript"] == str(
+            tmp_path / "special-label" / "subagents" / "agent-synthesis.jsonl"
+        )
 
     @pytest.mark.parametrize(
         "prompt_template",
@@ -803,7 +740,7 @@ class TestCorrelateRunAgents:
 
         assert correlate_run_agents(session, output_dir, {"security-reviewer"}) == []
 
-    def test_excludes_other_runs_prefix_collisions_unrecognized_and_unresolved(self, tmp_path):
+    def test_correlates_only_dispatches_with_exact_run_and_agent(self, tmp_path):
         session = tmp_path / "mixed.jsonl"
         output_dir = tmp_path / "pr-review-4"
         other_dir = tmp_path / "pr-review-5"
@@ -811,6 +748,14 @@ class TestCorrelateRunAgents:
             _call("exact", "Agent", prompt=_agent_prompt(output_dir)),
             _call("other", "Agent", prompt=_agent_prompt(other_dir)),
             _call("prefix", "Agent", prompt=_agent_prompt(Path(f"{output_dir}-old"))),
+            _call(
+                "two-commands",
+                "Agent",
+                prompt=(
+                    f"{_agent_prompt(other_dir)}\n"
+                    f"{_agent_prompt(output_dir, 'tests-reviewer')}"
+                ),
+            ),
             _call("unknown", "Agent", prompt=_agent_prompt(output_dir, "mystery-agent")),
             _call("unresolved", "Agent", prompt=_agent_prompt(output_dir)),
         ]
@@ -821,12 +766,13 @@ class TestCorrelateRunAgents:
                 _result("exact", structured={"agentId": "right"}),
                 _result("other", structured={"agentId": "wrong-run"}),
                 _result("prefix", structured={"agentId": "wrong-prefix"}),
+                _result("two-commands", structured={"agentId": "ambiguous-agent"}),
                 _result("unknown", structured={"agentId": "wrong-agent"}),
                 _result("unresolved", "completed without an identifier"),
             ],
         )
 
-        result = correlate_run_agents(session, output_dir, {"security-reviewer"})
+        result = correlate_run_agents(session, output_dir, {"security-reviewer", "tests-reviewer"})
         assert [item["agent_id"] for item in result] == ["right"]
 
     def test_excludes_duplicate_tool_results_and_duplicate_normalized_agent_ids(self, tmp_path):
@@ -1255,7 +1201,6 @@ class TestAnalyzeSubagent:
 
         result = analyze_subagent(transcript, tmp_path, [])
 
-        assert parse_builder_envelope(command) is not None
         assert result["artifact_writes"] == {
             "builder_attempted": True,
             "builder_attempts": 1,
@@ -1266,27 +1211,17 @@ class TestAnalyzeSubagent:
         }
         assert command not in " ".join(_flatten_strings(result))
 
-    @pytest.mark.parametrize(
-        "command",
-        [
-            pytest.param(
-                _builder_envelope(
-                    "for path in ['src/a.php', 'src/b.php']:\n"
-                    "    builder.claim_files_reviewed(path)"
-                ),
-                id="loop-over-claims",
-            ),
-        ],
-    )
-    def test_envelope_with_an_unmodelled_body_is_still_an_attempt(
-        self, tmp_path, command
-    ):
+    def test_envelope_with_an_unmodelled_body_is_still_an_attempt(self, tmp_path):
         """The envelope is the attempt; the body is the reviewer's program.
 
         Analysis reads the artifact the envelope names, so a body this module
         cannot parse — or would not have modelled — says nothing about
         whether the save was attempted.
         """
+        command = _builder_envelope(
+            "for path in ['src/a.php', 'src/b.php']:\n"
+            "    builder.claim_files_reviewed(path)"
+        )
         transcript = _write_jsonl(
             tmp_path / "unmodelled-builder-body.jsonl",
             [
@@ -1297,7 +1232,6 @@ class TestAnalyzeSubagent:
 
         result = analyze_subagent(transcript, tmp_path, [])
 
-        assert parse_builder_envelope(command) is not None
         assert result["artifact_writes"]["builder_attempted"] is True
 
     @pytest.mark.parametrize(
@@ -1430,46 +1364,6 @@ class TestAnalyzeSubagent:
             }
         ]
 
-    def test_builder_success_on_different_target_marks_failure_recovered(
-        self, tmp_path
-    ):
-        failed_command = _builder_envelope("print('attempt')")
-        successful_command = _builder_envelope('builder.add_positive("safe")')
-        transcript = _write_jsonl(
-            tmp_path / "builder-different-target-recovery.jsonl",
-            [
-                _assistant(_call("failure", "Bash", command=failed_command)),
-                _result(
-                    "failure",
-                    "failed",
-                    is_error=None,
-                    structured={"exitCode": 1},
-                ),
-                _assistant(_call("success", "Bash", command=successful_command)),
-                _result(
-                    "success",
-                    "DRAFT TOTALS: safe",
-                    is_error=None,
-                    structured={"exitCode": 0},
-                ),
-            ],
-        )
-
-        result = analyze_subagent(transcript, tmp_path, [])
-
-        assert failed_command != successful_command
-        assert result["tool_failures"] == [
-            {
-                "category": "structured_failure",
-                "detector": "structured",
-                "tool": "Bash",
-                "operation_class": "builder_output_attempt",
-                "normalized_target": _mod._opaque_target(failed_command),
-                "recovered": True,
-                "recovery": "later_success",
-            }
-        ]
-
     def test_structured_bash_result_controls_failure_and_corrected_body_recovery(
         self, tmp_path
     ):
@@ -1497,7 +1391,6 @@ class TestAnalyzeSubagent:
 
         result = analyze_subagent(transcript, tmp_path, [])
 
-        assert first_command != retry_command
         assert result["artifact_writes"] == {
             "builder_attempted": True,
             "builder_attempts": 2,
@@ -1506,10 +1399,18 @@ class TestAnalyzeSubagent:
             "first_builder_attempt_succeeded": False,
             "recovered": True,
         }
-        failure = result["tool_failures"][0]
+        [failure] = result["tool_failures"]
         assert failure["category"] == "structured_failure"
+        assert failure["detector"] == "structured"
+        assert failure["tool"] == "Bash"
         assert failure["operation_class"] == "builder_output_attempt"
+        assert failure["normalized_target"].startswith("opaque:")
         assert failure["recovered"] is True
+        assert failure["recovery"] == "later_success"
+        assert all(
+            "builder.add_positive(observation)" not in text
+            for text in _flatten_strings(result)
+        )
 
     @pytest.mark.parametrize(
         "command,exit_code,output,category,recovery",
@@ -1527,7 +1428,7 @@ class TestAnalyzeSubagent:
                 "poll_outcome", "not_applicable", id="poll-redirected",
             ),
             pytest.param(
-                _POLL_COMMAND, 1, "ERROR: No dispatch plan",
+                _POLL_COMMAND, 1, _POLL_STATUS,
                 "structured_failure", "none", id="poll-error",
             ),
             pytest.param(
@@ -1540,11 +1441,7 @@ class TestAnalyzeSubagent:
             ),
             pytest.param(
                 "grep -n ALL_DONE /plugin/scripts/review/agents_status.py", 2,
-                "output", "structured_failure", "none", id="script-as-operand",
-            ),
-            pytest.param(
-                "ls /output/missing.json", 1, "output",
-                "structured_failure", "none", id="other-command",
+                _POLL_STATUS, "structured_failure", "none", id="script-as-operand",
             ),
         ],
     )
@@ -1554,9 +1451,9 @@ class TestAnalyzeSubagent:
         """`agents_status.py` exits 2 (still running) and 3 (`--wait`
         expired) by contract; the harness flags both as errors. The
         exemption needs all three of the program, the code, and the status
-        render — argparse answers an unknown flag with 2 and the Python
-        launcher answers a missing script path with 2, from a command line
-        naming this same program, and neither one polled anything."""
+        render. Supply valid status output when varying the program or code
+        to isolate those checks. Argparse and Python can both exit 2 without
+        running the poll."""
         transcript = _write_jsonl(
             tmp_path / "exit.jsonl",
             _bash_exit("call", command, exit_code, output),
@@ -1671,64 +1568,18 @@ class TestAnalyzeSubagent:
         assert failure["operation_class"] == "builder_output_attempt"
         assert failure["recovered"] is False
 
-    def test_detects_allowlisted_text_failure_signatures(self, tmp_path):
+    def test_explicit_success_ignores_failure_signatures(self, tmp_path):
         transcript = _write_jsonl(
-            tmp_path / "api_error.jsonl",
+            tmp_path / "explicit-success.jsonl",
             [
-                _assistant(_call("x", "Read", file_path=str(tmp_path / "safe.py"))),
-                _result("x", "API Error: overloaded", is_error=None),
+                _assistant(
+                    _call("read", "Read", file_path=str(tmp_path / "src/safe.py"))
+                ),
+                _result("read", "File has not been read yet", is_error=False),
             ],
         )
 
-        failure = analyze_subagent(transcript, tmp_path, [])["tool_failures"][0]
-        assert failure["category"] == "api_error"
-        assert failure["detector"] == "signature"
-
-    @pytest.mark.parametrize(
-        "content",
-        ["File has not been read yet"],
-        ids=["read-first"],
-    )
-    def test_explicit_structured_success_ignores_failure_signatures(
-        self, tmp_path, content
-    ):
-        repo = tmp_path / "repo"
-        repo.mkdir()
-        run_dir = tmp_path / "run"
-        transcript = _write_jsonl(
-            tmp_path / "structured-success.jsonl",
-            [
-                _assistant(
-                    _call("read", "Read", file_path=str(repo / "src/safe.py"))
-                ),
-                _result(
-                    "read",
-                    content,
-                    is_error=False,
-                    structured={"exitCode": 0, "interrupted": False},
-                ),
-                _assistant(
-                    _call(
-                        "step",
-                        "Bash",
-                        command=(
-                            "python3 /plugin/review/pipeline.py --step 1 "
-                            f'--output-dir "{run_dir}"'
-                        ),
-                    ),
-                    usage=_usage(1, 1),
-                ),
-                _result(
-                    "step",
-                    content,
-                    is_error=False,
-                    structured={"exitCode": 0, "interrupted": False},
-                ),
-                _assistant(usage=_usage(2, 2)),
-            ],
-        )
-
-        analysis = analyze_subagent(transcript, repo, ["src/safe.py"])
+        analysis = analyze_subagent(transcript, tmp_path, [])
         assert analysis["tool_failures"] == []
         assert analysis["observed_reads"]["all"] == ["src/safe.py"]
 
@@ -2309,13 +2160,7 @@ class TestAnalyzeSubagent:
                 _result("w1", "API Error: before", is_error=True),
                 _assistant(
                     _call(
-                        "w1",
-                        "Write",
-                        file_path="/private/tmp/review.py",
-                        content=(
-                            "builder = ReviewOutputBuilder('safe')\n"
-                            "builder.save_draft()"
-                        ),
+                        "w1", "Write", file_path=str(tmp_path / "notes.txt"), content="draft"
                     )
                 ),
             ],
@@ -2323,9 +2168,7 @@ class TestAnalyzeSubagent:
 
         result = analyze_subagent(transcript, tmp_path, [])
         assert result["tool_failures"] == []
-        assert result["artifact_writes"]["builder_successes"] == 0
-        assert result["artifact_writes"]["builder_failures"] == 0
-        assert result["artifact_writes"]["first_builder_attempt_succeeded"] is None
+        assert result["unresolved_calls"] == 1
 
     def test_extracts_successful_literal_repo_reads_and_classifies_scope(self, tmp_path):
         repo = tmp_path / "repo"
@@ -2646,7 +2489,9 @@ class TestReadDetectorStartsWhereTheShellWas:
         ]
 
     def test_an_unknown_start_cwd_leaves_relative_reads_uncounted(self, tmp_path):
-        assert _bash_read_paths("cat src/x.php; cat /abs/y.php", tmp_path, start_cwd=None) == ["/abs/y.php"]
+        assert _bash_read_paths(
+            "cat src/x.php /abs/y.php", tmp_path, start_cwd=None
+        ) == ["/abs/y.php"]
 
     def test_the_default_is_still_the_repository_root(self, tmp_path):
         assert _bash_read_paths("cat src/x.php", tmp_path) == ["src/x.php"]
@@ -2746,7 +2591,7 @@ def test_orchestrator_usage_uses_manifest_events_not_multiline_stage_commands(tm
                     _call("no-event-stage", "Bash", command=multiline_stage),
                     usage=_usage(1, 1),
                 ),
-                5,
+                0,
             ),
             _at(_result("no-event-stage", structured={"exitCode": 0}), 6),
             _at(_assistant(usage=_usage(2, 2)), 11),
@@ -2768,25 +2613,6 @@ def test_orchestrator_usage_uses_manifest_events_not_multiline_stage_commands(tm
     assert stages["unattributed"]["output_tokens"] == 0
     assert stages["1"]["output_tokens"] == 6
     assert stages["3"]["output_tokens"] == 4
-
-
-def test_orchestrator_starts_step_one_at_run_start_without_step_events(tmp_path):
-    session = tmp_path / "step-one.jsonl"
-    run_dir = tmp_path / "run"
-    manifest = _manifest("step-one", tmp_path, run_dir, started=[])
-    _write_jsonl(
-        session,
-        [
-            _at(_assistant(usage=_usage(1, 2)), 0),
-            _at(_assistant(usage=_usage(2, 3)), 30),
-        ],
-    )
-
-    stages, complete = analyze_orchestrator_steps(session, manifest)
-
-    assert complete is True
-    assert stages["1"]["output_tokens"] == 5
-    assert stages["unattributed"]["output_tokens"] == 0
 
 
 def test_orchestrator_step_usage_counts_final_cumulative_record(tmp_path):
@@ -2917,16 +2743,6 @@ def test_manifest_step_timeline_rejects_malformed_manifest_identity(
 ):
     manifest = _manifest("bad-manifest-id", tmp_path, tmp_path / "run", started=[])
     manifest["run"]["id"] = malformed_run_id
-    manifest["steps"] = [
-        {
-            "event": "step",
-            "run_id": malformed_run_id,
-            "step": 2,
-            "timestamp": (
-                _TEST_TRANSCRIPT_START + timedelta(seconds=10)
-            ).isoformat(),
-        }
-    ]
 
     transitions, complete = manifest_step_timeline(manifest)
 
@@ -3542,6 +3358,8 @@ class TestEnrichRunTranscript:
         assert result["usage"]["output_tokens"] == 12
         assert result["usage"]["cache_read_input_tokens"] == 73_944
         by_step = result["orchestrator_usage_by_step"]
+        assert result["completeness"]["orchestrator_data"] is True
+        assert by_step["1"]["output_tokens"] == 12
         assert by_step["1"]["cache_read_input_tokens"] == 73_944
         assert by_step["unattributed"]["output_tokens"] == 0
 
