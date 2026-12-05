@@ -2558,9 +2558,10 @@ def _report_authoring_actions(mode, state, context, config, output_dir):
         nothing = state.get(NOTHING_REVIEWABLE_STATE_KEY) or {}
         return [
             f"Write `{_artifact_display(od, 'review_report')}` as a short "
-            "note, not a review: say that nothing was reviewed and why "
-            f"({nothing.get('skip_reason', 'no changed file is reviewable')}), "
-            f"and that the verdict is {PUBLISHED_NOT_APPLICABLE} — neither "
+            "note, not a review. Say that nothing was reviewed and why; "
+            "the pipeline's reason is: "
+            f"{nothing.get('skip_reason', 'no changed file is reviewable.')} "
+            f"State that the verdict is {PUBLISHED_NOT_APPLICABLE}, neither "
             "an approval nor a request for changes. Do not describe the "
             "change as safe or correct; no reviewer read it. If a human "
             "should look at the filtered files (a dependency bump can carry "
@@ -2791,11 +2792,17 @@ def _step_11_present_results(mode, state, context, config, output_dir):
     od = output_dir or "<OUTPUT_DIR>"
     is_interactive = config.get("interactive", True)
     critic_verdict = state.get("critic_verdict")
-    if state.get("verdict") == PUBLISHED_NOT_APPLICABLE:
+    abstained = state.get("verdict") == PUBLISHED_NOT_APPLICABLE
+    if abstained:
         # No critic ran for an abstention; "unavailable" is not a degradation.
         critic_verdict = None
     publication_pending = state.get("publication_pending") is not False
     handoff_status = state.get("report_handoff_status")
+    recap_label = (
+        "short recap (nothing reviewed, why, and the verdict)"
+        if abstained
+        else "formatted recap (verdict + key findings)"
+    )
 
     situation = [_PHASE_TRANSITIONS["OUTPUT"]]
     if publication_pending:
@@ -2828,14 +2835,20 @@ def _step_11_present_results(mode, state, context, config, output_dir):
         ]
 
     if not publication_pending and is_interactive:
-        actions.append("Then present a formatted summary of the report you "
-                       "just wrote, with verdict and key findings.")
+        if abstained:
+            actions.append("Then post a short recap of the report you just "
+                           "wrote: nothing was reviewed, why, and that the "
+                           f"verdict is {PUBLISHED_NOT_APPLICABLE}.")
+        else:
+            actions.append("Then present a formatted summary of the report you "
+                           "just wrote, with verdict and key findings.")
 
         if critic_verdict == "unavailable":
             actions.append("⚠️ Critic verdict unavailable — present review as-is.")
 
-        actions.append("To drill down on a specific topic, re-invoke the reconciliator "
-                       "in focused mode.")
+        if not abstained:
+            actions.append("To drill down on a specific topic, re-invoke the "
+                           "reconciliator in focused mode.")
 
         if mode == "incremental":
             actions.append("Baseline saved. Next `/code-review` reviews only new commits.")
@@ -2869,9 +2882,12 @@ def _step_11_present_results(mode, state, context, config, output_dir):
         if mode == "incremental":
             actions.append("Baseline saved. Next run reviews only new commits.")
 
-    actions.append(_derived_markdown_status_line(
-        state, od, key="reviewer_markdown", label="Reviewer Markdown",
-    ))
+    # An abstention dispatched no reviewer, so there is no per-reviewer
+    # Markdown to render and nothing for a recovery command to rebuild.
+    if not abstained:
+        actions.append(_derived_markdown_status_line(
+            state, od, key="reviewer_markdown", label="Reviewer Markdown",
+        ))
     ledger_status = state.get("ledger_status")
     if ledger_status in ("ok", "absent"):
         actions.append(_derived_markdown_status_line(
@@ -2919,8 +2935,8 @@ def _step_11_present_results(mode, state, context, config, output_dir):
             else (
                 [
                     "Before calling step 12, confirm you have already sent "
-                    "the formatted recap (verdict + key findings, read "
-                    f"from `{_artifact_display(od, 'review_report')}`) as a chat message to "
+                    f"the {recap_label}, read "
+                    f"from `{_artifact_display(od, 'review_report')}`, as a chat message to "
                     "the user in this turn. Having written or read the "
                     "report file does not satisfy this — the recap must "
                     "actually be posted. If you have not posted it yet, "

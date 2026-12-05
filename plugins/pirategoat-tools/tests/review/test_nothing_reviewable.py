@@ -155,3 +155,31 @@ class TestBriefings:
         assert "NOT_APPLICABLE" in text and REASON in text
         assert "APPROVE, REQUEST_CHANGES, or COMMENT" not in text
         assert "Critic verdict unavailable" not in text
+
+
+class TestStepElevenGuidanceReadsCleanForAnAbstention:
+    """Both passes of an interactive NOT_APPLICABLE run, as the orchestrator sees them."""
+
+    @pytest.mark.parametrize("pass_number", [1, 2])
+    def test_no_warning_or_findings_language(
+        self, pipeline_mod, tmp_path, isolated_cwd, pass_number
+    ):
+        out = str(tmp_path)
+        findings_save.save_not_applicable(out, "852", REASON)
+        state = {"nothing_reviewable": {"skip_reason": REASON}}
+        report = run_paths.artifact_path(out, "review_report")
+
+        orchestration_mod._orchestrate_step_11("pr", {}, state, {}, out)
+        if pass_number == 2:
+            report.write_text("# Nothing reviewed\n")
+            orchestration_mod._orchestrate_step_11("pr", {}, state, {}, out)
+        guidance = pipeline_mod._step_11_present_results(
+            "pr", state, {}, {"interactive": True}, out
+        )
+
+        text = "\n".join(guidance["actions"] + (guidance["handoff"] or []))
+        assert "NOT_APPLICABLE" in text
+        assert "reconciliator" not in text
+        assert "⚠️" not in text
+        assert "key findings" not in text
+        assert "(No changed file" not in text
