@@ -1358,6 +1358,12 @@ class ReviewTelemetry:
                 for a in agents.values()
                 if "error" not in a
             )
+        elif dispatch and summary["agents_dispatched"] == 0:
+            # No reviewer was dispatched (a run with nothing reviewable), so
+            # their outcome is a measured zero. Dispatched reviewers with no
+            # final review stay absent: that count was never measured.
+            summary["agents_completed"] = 0
+            summary["total_agent_findings"] = 0
 
         findings = extracts["findings"]
         if findings:
