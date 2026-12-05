@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import hashlib
 import importlib.util
 import inspect
 import json
@@ -528,7 +529,14 @@ class TestCorrelateRunAgents:
         result = correlate_run_agents(session, output_dir, {"security-reviewer"})
         assert [item["agent_id"] for item in result] == ["exact-option"]
 
-    def test_rejects_output_dir_option_without_a_value(self, tmp_path):
+    @pytest.mark.parametrize(
+        "option",
+        [
+            pytest.param("--output-dir", id="trailing-flag"),
+            pytest.param("--output-dir=''", id="empty-assignment"),
+        ],
+    )
+    def test_rejects_output_dir_option_without_a_value(self, tmp_path, option):
         session = tmp_path / "missing-option-value.jsonl"
         _write_jsonl(
             session,
@@ -537,7 +545,7 @@ class TestCorrelateRunAgents:
                     _call(
                         "a1",
                         "Agent",
-                        prompt="bootstrap.py --agent security-reviewer --output-dir=''",
+                        prompt=f"bootstrap.py --agent security-reviewer {option}",
                     )
                 ),
                 _result("a1", structured={"agentId": "wrong-run"}),
@@ -1404,7 +1412,8 @@ class TestAnalyzeSubagent:
         assert failure["detector"] == "structured"
         assert failure["tool"] == "Bash"
         assert failure["operation_class"] == "builder_output_attempt"
-        assert failure["normalized_target"].startswith("opaque:")
+        expected_digest = hashlib.sha256(first_command.encode("utf-8")).hexdigest()[:16]
+        assert failure["normalized_target"] == f"opaque:{expected_digest}"
         assert failure["recovered"] is True
         assert failure["recovery"] == "later_success"
         assert all(
