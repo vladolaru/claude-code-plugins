@@ -23,7 +23,9 @@ The public test entrypoints are:
 - `test_meta.py`
 - `benchmark_hook.py`
 
-Test class implementations currently live in `_legacy_safety_hook_tests.py` and are re-exported by those entrypoints. Add new classes there, then re-export them from the matching split suite.
+The split test files define their test classes directly. Shared pytest fixtures and subprocess helpers live in `conftest.py`.
+
+Run all of `test_scenarios.py` to validate the corpus. When the same tool request requires an exact block in both JSON files, the blocked-scenario test runs it once.
 
 ## Safety Rule
 
@@ -64,9 +66,8 @@ python3 plugins/yoloing-safe/tests/benchmark_hook.py --iterations 200
 
 ### New detection function
 
-1. Add a `Test{PascalCaseRuleId}` class to `_legacy_safety_hook_tests.py`.
-2. Re-export it from the matching split suite.
-3. Include `test_detected` and `test_not_detected` coverage.
+1. Add a `Test{PascalCaseRuleId}` class to the matching `test_rules_*.py` file.
+2. Include `test_detected` and `test_not_detected` coverage.
 
 ### New evasion technique
 
@@ -86,6 +87,8 @@ Add an entry to `scenarios/evasion.json` with:
 ### Updating the benchmark workload
 
 Edit `scenarios/benchmark.json`. Each scenario has `weight`, `tool_name`, `tool_input`, and `label`.
+
+The standalone report uses the weights. The pytest regression check samples every scenario and checks both the overall median and the median for each tool. It repeats scenarios for tools with fewer than three samples.
 
 ### Validating structural sync
 
