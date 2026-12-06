@@ -138,6 +138,7 @@ For each verified concern:
    - Never move a severity or the verdict on counts alone — movement requires evidence you verified by reading code or running a directed tool
    - A single agent's critical finding with strong code evidence → still critical
    - Conflicting severities across agents → use the evidence to judge, don't just average
+   - For a finding from simplification-reviewer, avoidable code is the defect. Its severity moves on evidence you verified about what the simpler form costs or breaks, never because the current code works or the finding "is not a defect"
    - If `change_purpose` was provided, weight severity by relevance to the change's goal (e.g., validation issues on the code path the change specifically modifies are higher severity than issues on tangentially touched code)
 
 2. **Write a clear title and description.** The output reads like one expert reviewer wrote it:

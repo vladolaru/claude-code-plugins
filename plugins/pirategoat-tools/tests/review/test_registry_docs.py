@@ -343,6 +343,40 @@ def test_model_tier_doc_vocabulary_covers_registry():
     )
 
 
+def test_definition_model_matches_registry_model_tier():
+    """The host routes on a definition's `model:` frontmatter; telemetry
+    records the registry's `model_tier`. A definition with no `model:`
+    line inherits the caller's model."""
+    registry = json.loads(REGISTRY.read_text(encoding="utf-8"))["agents"]
+    mismatched = {}
+    for name, config in registry.items():
+        if not (AGENTS_DIR / f"{name}.md").exists():
+            continue
+        match = re.search(r"^model:\s*(\S+)", _agent_definition(f"{name}.md"), re.M)
+        model = match.group(1) if match else "inherit"
+        if model != config["model_tier"]:
+            mismatched[name] = (model, config["model_tier"])
+    assert not mismatched, f"definition model vs registry model_tier: {mismatched}"
+
+
+def test_readme_model_tier_counts_match_the_definitions():
+    """The README's Model Tiers section states how many agents run on each
+    tier; moving one agent to another tier made two of the counts false."""
+    actual = {}
+    for path in sorted(AGENTS_DIR.glob("*.md")):
+        frontmatter = path.read_text(encoding="utf-8").split("---")[1]
+        match = re.search(r"^model:\s*(\S+)", frontmatter, re.M)
+        if match:
+            actual[match.group(1)] = actual.get(match.group(1), 0) + 1
+    readme = (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8")
+    stated = {
+        tier: int(count)
+        for tier, count in re.findall(r"^- \*\*(\w+)\*\* \((\d+) agents\)", readme, re.M)
+    }
+    assert stated, "README.md no longer states per-tier agent counts"
+    assert stated == {tier: actual.get(tier, 0) for tier in stated}
+
+
 def test_dispatch_class_row_says_always_is_gated_and_skippable():
     """plan_dispatch skips an `always` reviewer whose domain has no files,
     and the orchestrator may skip one at step 5 with a reason (run B,

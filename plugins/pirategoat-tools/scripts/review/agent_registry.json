@@ -304,8 +304,8 @@
       ],
       "scope_flags": [],
       "dispatch_class": "always",
-      "focus": "Over-abstraction, premature generalization, unnecessary indirection, defensive code for impossible cases, verbose logic — complexity disproportionate to problem size",
-      "model_tier": "sonnet"
+      "focus": "Simpler ways to deliver the same behavior, in production code and tests — reuse of existing helpers, unneeded complexity and state, wasted work, workarounds where the cause could be fixed",
+      "model_tier": "opus"
     },
     "devils-advocate-reviewer": {
       "domain": "architecture",

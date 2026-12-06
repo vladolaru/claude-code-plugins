@@ -285,6 +285,15 @@ class TestFilterDomain:
         assert result_matched == matched
         assert result_excluded == excluded
 
+    def test_simplification_domain_includes_test_files(self):
+        """The simplification reviewer reads tests as well as production
+        code: half of what /simplify fixed on the 2026-12-02 paired case
+        was in test files the reviewer never saw."""
+        files = ["src/handler.php", "tests/unit/handler_test.php", "tests/php/CartTest.php"]
+        matched, excluded = review_scope.filter_domain(files, "simplification")
+        assert matched == files
+        assert excluded == []
+
     def test_toolchain_domain_matches_configs_locks_and_ci_files(self):
         """One row per distinct branch of the toolchain include regex:
         pnpm-workspace.yaml, .npmrc, tsconfig*.json, nx.json, .stylelintrc
@@ -965,8 +974,9 @@ class TestProductionFirstInlinePriority:
             )
             return review_scope.build_scope(args)
 
-    def test_security_inlines_production_before_tests(self, tmp_path):
-        scope = self._build("security", diff_line_cap=600, tmp_path=tmp_path)
+    @pytest.mark.parametrize("domain", ["security", "simplification"])
+    def test_mixed_domain_inlines_production_before_tests(self, domain, tmp_path):
+        scope = self._build(domain, diff_line_cap=600, tmp_path=tmp_path)
         # Production files fill the ordinary pool first, largest-first.
         assert "src/service.php" in scope["diffs"]
         assert list(scope["diffs"])[0] == "src/service.php"

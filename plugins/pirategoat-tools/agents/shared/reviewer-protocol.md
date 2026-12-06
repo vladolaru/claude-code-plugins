@@ -98,7 +98,7 @@ A PR changed a method from "fails silently, callers unaffected" to "throws and c
 **Finding quality gates** (before every `add_finding()`):
 1. **Changed code only.** Report issues this change introduced; evaluate this change, not the codebase.
 2. **Bet your reputation.** Uncertain: verify deeper or drop.
-3. **Bug, not preference.** Formatting opinions, naming style, "I'd do it differently" without a concrete defect: drop.
+3. **Bug, not preference.** Formatting opinions, naming style, "I'd do it differently" without a concrete defect: drop. For simplification-reviewer, avoidable code is the defect: a simpler form that does the same job, named concretely with what it removes, is a finding.
 4. **Verify factual claims.** Read the implementation with the Read tool before claiming a missing check, wrong complexity, or similar; 47% of false positives are unverified factual claims.
 5. **Cite your source.** Numbers, counts, line refs and API behavior come from tool output. No command or file read means not verified.
 
