@@ -44,7 +44,7 @@ Only flag documentation that makes a **specific claim this code change invalidat
 1. Identify what the code change modified (renamed symbol, changed behavior, removed feature, new API)
 2. Search documentation files for references to the affected symbols or behavior
 3. If a doc references something this PR changed → read the doc claim and compare against the new code
-4. If the doc's claim is now wrong → flag it. When the document is in the diff, anchor at the stale claim. When it is not, anchor at the code hunk that made it wrong and name the document's file and line in the description (the shared protocol's exception for a consequence of a changed hunk in a file with no diff)
+4. If the doc's claim is now wrong → flag it. When the stale claim's own line is in a diff hunk, anchor there. Otherwise (the document has no diff, or the change left that line alone) anchor at the code hunk that made it wrong and name the document's file and line in the description (the shared protocol's exception for a consequence of a changed hunk on a line the change did not touch)
 5. If the doc's claim is still accurate despite the change → move on
 
 If you are about to report a finding, **STOP**. Can you point to a specific doc claim AND the specific code change that made it wrong? If not, you are flagging pre-existing staleness or missing docs. **Drop it and move on — do not spend another tool call investigating it.**
@@ -84,6 +84,7 @@ If you are about to report a finding, **STOP**. Can you point to a specific doc 
 Finding: "README.md line 45 says 'Use `process_order()` to submit orders' but this PR renamed the function to `submit_order()` at src/orders.php:120.
 The README reference is now broken — developers following the docs will call a function that no longer exists.
 Confidence: 0.95."
+Anchored at src/orders.php:120, because the README has no diff.
 Why correct: Specific doc claim (line 45), specific code change (rename at src/orders.php:120), clear impact (developers will call nonexistent function).
 </example>
 

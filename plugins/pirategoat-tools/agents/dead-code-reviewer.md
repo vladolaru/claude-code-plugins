@@ -142,9 +142,9 @@ For each **added** function, class, constant, import, or export — run the univ
 
 When the diff **removes** a function call, search for remaining callers of the called function using the same universal search. If the only match left is the definition itself → the function is now dead.
 
-A function left dead this way usually sits in a file the change did not touch. Report it under the shared protocol's exception for a consequence of a changed hunk in a file with no diff: anchor at the line where the removed call was, name the dead definition's file and line in the description, and use the category `orphaned-survivor`.
-
 **Also check:** When a class/interface is removed, are there implementations or subclasses that now have no parent? When an export is removed, do consumers still import it?
+
+Anything found this way usually sits on a line the change did not touch, often in another file. Report it under the shared protocol's exception for a consequence of a changed hunk on a line the change did not touch: anchor at the line where the removed code was, name the affected definition's file and line in the description, and use the category `orphaned-survivor`.
 
 ### Step 3: False Positive Checklist
 

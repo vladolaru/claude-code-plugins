@@ -201,24 +201,28 @@ class TestUnchangedCallerScopeContract:
     on the old contract in scope, even in a file with no diff (fix 38ab4b6b),
     and a debug-only log is a resilience gap, not detection (fix 993a2ca8).
     Since 1.127.1 the caller is one case of a wider rule: anything a hunk
-    breaks, orphans or falsifies in a file with no diff."""
+    breaks, orphans or falsifies on a line the change did not touch."""
 
     @pytest.mark.parametrize(
-        "consequence",
+        "case",
         [
-            "a caller that relied on a contract the hunk changed",
-            "whose last caller the hunk removed",
-            "a document whose claim the hunk made false",
-            "a reference to something the hunk renamed or removed",
+            "contract the hunk changed",
+            "last caller",
+            "document",
+            "renamed or removed",
+            # Both places an untouched line can be: the scope check marks
+            # either one out of scope when a finding is anchored there.
+            "a file with no diff",
+            "untouched line of a changed file",
         ],
     )
-    def test_protocol_exception_names_each_outside_consequence(self, consequence):
+    def test_protocol_exception_names_each_outside_consequence(self, case):
         protocol = _agent_definition("shared/reviewer-protocol.md")
         exception = protocol.partition(
-            "**Exception — a consequence of a changed hunk in a file with no diff.**"
+            "**Exception — a consequence of a changed hunk on a line the change did not touch.**"
         )[2].partition("\n")[0]
 
-        assert consequence in exception
+        assert case in exception
 
     def test_reliability_observable_rule_rejects_debug_only_signal(self):
         text = _agent_definition("reliability-reviewer.md")
