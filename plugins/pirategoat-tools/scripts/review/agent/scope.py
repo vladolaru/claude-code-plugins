@@ -832,6 +832,7 @@ DOMAIN_CATALOG = {
         "description": "All code for complexity analysis, tests included",
         "include": _ext_re(_PROG_LANGS, _STYLE_LANGS, _QUERY_LANGS),
         "exclude": None,
+        "inline_priority": "production_first",
     },
     "docs-drift": {
         "description": "Code and documentation files for drift detection",

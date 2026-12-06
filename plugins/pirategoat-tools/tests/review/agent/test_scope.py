@@ -974,8 +974,9 @@ class TestProductionFirstInlinePriority:
             )
             return review_scope.build_scope(args)
 
-    def test_security_inlines_production_before_tests(self, tmp_path):
-        scope = self._build("security", diff_line_cap=600, tmp_path=tmp_path)
+    @pytest.mark.parametrize("domain", ["security", "simplification"])
+    def test_mixed_domain_inlines_production_before_tests(self, domain, tmp_path):
+        scope = self._build(domain, diff_line_cap=600, tmp_path=tmp_path)
         # Production files fill the ordinary pool first, largest-first.
         assert "src/service.php" in scope["diffs"]
         assert list(scope["diffs"])[0] == "src/service.php"

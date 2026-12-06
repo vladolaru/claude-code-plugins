@@ -68,4 +68,4 @@ Use ReviewOutputBuilder per the shared protocol's Canonical Draft Lifecycle.
 
 ## Collaboration
 
-Other reviewers may report the same code from their own side: patterns-reviewer on duplication, dead-code-reviewer on unused code, the tests reviewers on test structure, performance-reviewer on cost. Report it anyway; the reconciliator merges duplicates. devils-advocate-reviewer asks whether the PR's whole approach should exist; you look at each change inside it.
+Other reviewers may report the same code from their own side: patterns-reviewer on duplication, dead-code-reviewer on unused code, the tests reviewers on test structure, performance-reviewer on cost. Report it anyway; the reconciliator merges duplicates.
