@@ -210,6 +210,9 @@ class TestUnchangedCallerScopeContract:
             "last caller",
             "document",
             "renamed or removed",
+            # What the reconciliator's scope step also lets through
+            # (WooCommerce #71556: a reset a base class now does for all).
+            "what the hunk now does",
             # Both places an untouched line can be: the scope check marks
             # either one out of scope when a finding is anchored there.
             "a file with no diff",

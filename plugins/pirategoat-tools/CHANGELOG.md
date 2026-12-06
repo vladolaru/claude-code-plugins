@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Reviewers now report what a change breaks, orphans or makes stale on lines it did not touch (a function left without callers, a document made wrong), anchored at the change that caused it, and reconciliation keeps such a finding even though its fix lands outside the diff; before, it was dropped or never written.
+- Reviewers now report what a change breaks, orphans or makes stale on lines it did not touch (a function left without callers, a document made wrong, code that repeats what the change now does), anchored at the change that caused it, and reconciliation keeps such a finding even though its fix lands outside the diff; before, it was dropped or never written.
 - A finding about a removed line is now in scope when it cites the line's place in the current file, not only its old line number, and the reconciliator is shown the removed code either way.
 - The reconciliator now gets the source snippet for a finding on a line far from every change in a changed file, which it is told to check before dropping the finding.
 - The dead-code reviewer now runs whenever a change has files in its domain, and the dispatch summary no longer calls it low value for changes that only add code.

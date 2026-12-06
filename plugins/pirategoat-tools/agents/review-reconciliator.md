@@ -44,7 +44,7 @@ Top-level keys:
 
 **Key fields:**
 - **`dispatched_agents`** and **`missing_agents`** — who was dispatched, and who was dispatched but produced no output. Both are measured by the pipeline and stamped onto the ledger at save; you never author them. An entry that appears in both `missing_agents` and `reviews_by_agent` is a contradiction worth reporting.
-- **`changed_files`** — files in the diff. When a finding references a file not in this list, it is out of scope.
+- **`changed_files`** — files in the diff. A finding anchored in a file not in this list is out of scope; a file a finding only names in its body, as the place a changed hunk affected, need not be in it.
 
 ## Phase 1: Load & Group
 
@@ -322,7 +322,7 @@ builder.set_reconciliation(
     grouped_concern_count=GROUPED_COUNT,             # distinct concerns after semantic dedup
     verified_concern_count=VERIFIED_COUNT,           # concerns that passed scope + fact check (== findings you added)
     false_positive_concern_count=FP_COUNT,           # concerns dropped as factually incorrect
-    out_of_scope_concern_count=OOS_COUNT,            # concerns dropped as not in the diff (includes every `prefiltered` finding's concern)
+    out_of_scope_concern_count=OOS_COUNT,            # concerns dropped as not caused by the diff (includes every `prefiltered` finding's concern)
 )
 output = builder.to_dict()
 ```
