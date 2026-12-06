@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The simplification reviewer now reviews test files as well as production code, so a tests-only change no longer skips it.
 - The simplification reviewer is rewritten to flag freely across four angles (reuse, unneeded complexity, wasted work, and workarounds where the cause could be fixed), naming the simpler form and what it removes; it now runs on Opus.
-- Its medium and high findings now mean a whole unit or approach can go, so a simplification can move a review's verdict to COMMENT or REQUEST CHANGES.
+- Its medium and high findings now mean a whole unit or approach can go, so a simplification can move a review's verdict to COMMENT or REQUEST CHANGES; reconciliation lowers one only on evidence of what the simpler form costs or breaks, not because the current code works.
 - At dispatch planning the orchestrator no longer skips a reviewer because the diff is small or because it expects no findings; a skip needs the change to hold nothing of the kind the reviewer covers.
 
 ## [1.126.0] - 2026-12-05
