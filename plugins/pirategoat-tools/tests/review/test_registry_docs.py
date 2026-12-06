@@ -224,6 +224,20 @@ class TestUnchangedCallerScopeContract:
 
         assert case in exception
 
+    def test_reconciliator_judges_scope_by_cause_not_by_where_the_fix_lands(self):
+        """The rule has two readers: the reviewer who anchors a consequence at
+        the hunk that caused it, and the reconciliator who judges the finding.
+        A field run on 1.127.1 (WooCommerce PR #71556) dropped a correctly
+        anchored finding as out of scope because its fix landed in a file the
+        change did not touch."""
+        text = _agent_definition("review-reconciliator.md")
+        scope_step = text.partition("1. **Scope check")[2].partition("2. **Fact verification")[0]
+        out_of_scope_mark = text.partition("- **OUT OF SCOPE** —")[2].partition("\n")[0]
+
+        assert "line the change did not touch" in scope_step
+        assert "not a scope reason" in scope_step
+        assert "not caused by the diff" in out_of_scope_mark
+
     def test_reliability_observable_rule_rejects_debug_only_signal(self):
         text = _agent_definition("reliability-reviewer.md")
         rule0 = text[text.index("## RULE 0"):text.index("## Core Mission")]

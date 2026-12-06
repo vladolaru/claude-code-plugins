@@ -75,6 +75,7 @@ For each concern group:
    - **Already adjudicated:** a finding carrying a `"prefiltered"` field was marked structurally out of scope by the pipeline (`file_not_in_diff` or `metadata_only`). Drop it without re-litigating; the total you drop must equal `prefiltered_out_of_scope.count`.
    - Look up `scope_annotations["file:line"]` for each remaining finding's file and line.
    - `IN_SCOPE:in_hunk` or `IN_SCOPE:near_hunk` — proceed with verification.
+   - **A consequence elsewhere is in scope.** A reviewer anchors at the changed hunk a finding about what that hunk broke, orphaned, made redundant or made false on a line the change did not touch (an unchanged caller, a function left without callers, a duplicate of what the hunk now does, a stale document), and names the affected file and line in the body. The annotation covers the anchor. That the affected site, or the edit the finding recommends, sits outside the diff is not a scope reason: verify that the hunk caused it, and drop it as out of scope only when the problem was there before the change.
    - `OUT_OF_SCOPE:not_in_hunk` — file is changed but this line is far from any changed hunk. Usually pre-existing code, but agent line numbers can be imprecise — check the source snippet before dropping. If the snippet shows the code IS adjacent to changed lines, keep the finding.
    - If no annotation exists for the file:line, check whether the file appears in `changed_files`. If not → OUT OF SCOPE, drop it. If yes → proceed conservatively with verification.
    - **File-scoped findings** (`line: null`, `scope: "file"` — e.g. "this changed file has no test coverage", git-history precedent, cross-file architecture) legitimately have no line, no scope annotation, and no source snippet. Scope check = the file is in `changed_files`. They count toward the verdict like any other finding — do not demote them for lacking a line.
@@ -89,7 +90,7 @@ For each concern group:
 3. **Mark each concern:**
    - **VERIFIED** — issue exists as described (or close enough that the concern is valid)
    - **FALSE POSITIVE** — claim is factually wrong (code doesn't do what the finding says)
-   - **OUT OF SCOPE** — not in the diff, or references pre-existing code
+   - **OUT OF SCOPE** — not caused by the diff: anchored outside it, or a problem the code had before the change
 
 4. **Drop** false positives and out-of-scope concerns from the findings — and record every dropped source finding with `builder.drop_finding(reviewer, id, reason=..., evidence=...)`, one call per source finding, where `reviewer` is the `reviews_by_agent` key (`security-review`) and `id` the finding's own `fN` from the context. `reason` is `false_positive` or `out_of_scope` with the file:line evidence that settled it, or `prefiltered` (no evidence needed) for every finding carrying the `prefiltered` field. Nothing you read may go missing: the save rejects a ledger in which a source finding is neither merged into one of your findings nor dropped.
 
