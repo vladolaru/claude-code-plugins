@@ -340,38 +340,6 @@ CRITERIA_PROBES = {
             diff="+ register_privacy_erasers( 'woocommerce', $erasers );",
         ),
     ],
-    "dead-code-reviewer": [
-        probe(
-            "Files deleted or renamed",
-            ["includes/class-cart.php"],
-            deleted_files=["includes/legacy-cart.php"],
-            diff="+ // superseded by Cart",
-        ),
-        probe(
-            "Significant code removal (removed > added)",
-            ["includes/class-cart.php"],
-            stats={"includes/class-cart.php": (2, 40)},
-            diff="- legacy_recalculate();",
-        ),
-        probe(
-            "Refactoring commits (extract, move, rename, consolidate, remove, delete)",
-            ["includes/class-shipping.php"],
-            commits="extract shipping calculator into service",
-            diff="+ $this->calculator->run( $package );",
-        ),
-        probe(
-            "Import/require statements added or removed",
-            ["src/utils/debounce.ts"],
-            diff="-import { debounce } from 'lodash';",
-        ),
-        probe(
-            "New files replacing or superseding existing ones",
-            ["src/OrderService.php"],
-            added_files=["src/OrderService.php"],
-            deleted_files=["includes/class-order-helper.php"],
-            diff="+class OrderService {",
-        ),
-    ],
     "devils-advocate-reviewer": [
         # min_added_lines=50 — probes must be substantial by design.
         probe(
@@ -963,30 +931,6 @@ _TYPE_DECLARATIONS = {
     "scala": ("src/main/scala/Order.scala", "+case class Order(id: Int)"),
 }
 
-_IMPORT_CHANGES = {
-    "php": ("src/Orders/Router.php", "+use Vendor\\Orders\\Router;"),
-    "typescript": ("src/utils/debounce.ts", "-import { debounce } from 'lodash';"),
-    # Python and Rust carry two import forms each — the multiline block
-    # member lines have no import token (round-11 miss).
-    "python": [
-        ("src/orders/export.py", "+from collections import OrderedDict"),
-        ("src/orders/status.py",
-         " from orders.types import (\n+    OrderStatus,\n )"),
-    ],
-    "ruby": ("app/models/order.rb", "-require 'json'"),
-    "go": ("internal/store/orders.go", '+import "context"'),
-    "rust": [
-        ("src/store/orders.rs", "+use crate::orders::Router;"),
-        ("src/store/routes.rs",
-         " use crate::orders::{\n+    Router,\n };"),
-    ],
-    "java": ("src/main/java/OrderStore.java", "+import com.acme.orders.Router;"),
-    "kotlin": ("src/main/kotlin/OrderStore.kt", "+import com.acme.orders.Router"),
-    "csharp": ("src/Orders/OrderStore.cs", "+using System.Text.Json;"),
-    "swift": ("Sources/Store/SessionStore.swift", "+import Foundation"),
-    "scala": ("src/main/scala/OrderStore.scala", "+import com.acme.orders.Router"),
-}
-
 # REST/route registration surfaces per ecosystem. api-contract's "REST API
 # endpoint additions or modifications" criterion is language-generic, but
 # its detector rested on register_rest_route alone — a FastAPI decorator or
@@ -1034,7 +978,6 @@ _LANGUAGE_MATRIX = [
     ("code-clarity-reviewer", "Function signature changes (parameters, return types)", _SIGNATURE_CHANGES),
     ("api-contract-reviewer", "Public function signature changes (parameters, return types)", _SIGNATURE_CHANGES),
     ("architecture-reviewer", "New classes, interfaces, or abstract types added", _TYPE_DECLARATIONS),
-    ("dead-code-reviewer", "Import/require statements added or removed", _IMPORT_CHANGES),
     ("api-contract-reviewer", "REST API endpoint additions or modifications", _ENDPOINT_REGISTRATIONS),
 ]
 
@@ -1109,25 +1052,11 @@ class TestDetectorSilenceConservatism:
         )
         assert status == "DISPATCH", reason
 
-    def test_cpp_include_change_dispatches_dead_code(self, agents):
-        status, reason, _signal = decide_agent_dispatch(
-            "dead-code-reviewer", agents["dead-code-reviewer"],
-            build_domain_counts(["src/parser.cpp"]),
-            clean_files=["src/parser.cpp"],
-            commit_messages="tidy parser",
-            diffstat=self._small("src/parser.cpp"),
-            pr_text="",
-            diff_text='-#include "legacy_parser.h"',
-            repository_text="",
-        )
-        assert status == "DISPATCH", reason
-
     def test_every_matrix_family_probes_every_table(self):
         """Each family has representative positive probes in every table."""
         for tbl_name, tbl in (
             ("signatures", _SIGNATURE_CHANGES),
             ("types", _TYPE_DECLARATIONS),
-            ("imports", _IMPORT_CHANGES),
             ("endpoints", _ENDPOINT_REGISTRATIONS),
         ):
             assert set(tbl) == set(_MATRIX_FAMILY_EXTENSIONS), (

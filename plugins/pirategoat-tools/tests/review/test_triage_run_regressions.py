@@ -145,7 +145,7 @@ EXPECTED = {
         "code-reviewer": ALWAYS,
         "concurrency-reviewer": DEFAULT,
         "data-flow-privacy-reviewer": DEFAULT,
-        "dead-code-reviewer": DEFAULT,
+        "dead-code-reviewer": ALWAYS,
         "devils-advocate-reviewer": ("SKIPPED_TRIAGE", "below minimum addition threshold (4 < 50 lines)"),
         "docs-drift-reviewer": ("DISPATCH", "documentation file changes"),
         "e2e-tests-reviewer": _skipped("e2e-tests"),
@@ -174,7 +174,7 @@ EXPECTED = {
         "code-reviewer": ALWAYS,
         "concurrency-reviewer": ("DISPATCH", "keywords matched (commits: cach*, duplicate*, wpdb)"),
         "data-flow-privacy-reviewer": DEFAULT,
-        "dead-code-reviewer": ("DISPATCH", "new source file(s) introduced (1)"),
+        "dead-code-reviewer": ALWAYS,
         "devils-advocate-reviewer": ("DISPATCH", "keywords matched (commits: cach*, layer*, migration*; diff: database*; pr: compat*)"),
         "docs-drift-reviewer": ("DISPATCH", "keywords matched (commits: hooks, migrat*; pr: hook)"),
         "e2e-tests-reviewer": _skipped("e2e-tests"),
@@ -203,7 +203,7 @@ EXPECTED = {
         "code-reviewer": ALWAYS,
         "concurrency-reviewer": ("DISPATCH", "keywords matched (commits: async, cach*, promise*; diff: await)"),
         "data-flow-privacy-reviewer": ("DISPATCH", "keywords matched (commits: address, charge*)"),
-        "dead-code-reviewer": ("DISPATCH", "keywords matched (commits: refactor*)"),
+        "dead-code-reviewer": ALWAYS,
         "devils-advocate-reviewer": ("DISPATCH", "keywords matched (commits: cach*, table*; diff: background; pr: compat*, retry)"),
         "docs-drift-reviewer": ("DISPATCH", "keywords matched (commits: hooks)"),
         "e2e-tests-reviewer": _skipped("e2e-tests"),
@@ -240,9 +240,9 @@ EXPECTED_QUICK_SKIPS = {
 }
 
 EXPECTED_DISPATCH_SIGNAL_COUNTS = {
-    RUN_1: {"always": 4, "check": 2, "default": 9, "keyword": 2},
-    RUN_2: {"always": 4, "check": 2, "default": 3, "keyword": 12},
-    RUN_3: {"always": 4, "check": 1, "default": 2, "keyword": 11},
+    RUN_1: {"always": 5, "check": 2, "default": 8, "keyword": 2},
+    RUN_2: {"always": 5, "check": 1, "default": 3, "keyword": 12},
+    RUN_3: {"always": 5, "check": 1, "default": 2, "keyword": 10},
 }
 
 

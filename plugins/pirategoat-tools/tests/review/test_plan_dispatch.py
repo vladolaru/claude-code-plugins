@@ -738,31 +738,18 @@ class TestTriageConditionalAgent:
 
     # --- Agent-specific checks ---
 
-    def test_dead_code_file_deletions(self):
-        """File deletions trigger dead-code-reviewer."""
+    def test_docs_drift_file_deletions(self):
+        """File deletions trigger docs-drift-reviewer."""
         config = self._make_config(
-            domain="dead-code",
+            domain="docs-drift",
             triage_checks=["file_deletions"],
         )
         diffstat = {"deleted_files": ["src/old.php"], "renamed_files": [], "added": 0, "removed": 50}
         status, reason, _signal = triage_conditional_agent(
-            "dead-code-reviewer", config, ["src/new.php"], "", diffstat,
+            "docs-drift-reviewer", config, ["src/new.php"], "", diffstat,
         )
         assert status == "DISPATCH"
         assert "deleted or renamed" in reason
-
-    def test_dead_code_net_removal(self):
-        """Net code removal triggers dead-code-reviewer."""
-        config = self._make_config(
-            domain="dead-code",
-            triage_checks=["net_removal"],
-        )
-        diffstat = {"deleted_files": [], "renamed_files": [], "added": 10, "removed": 100}
-        status, reason, _signal = triage_conditional_agent(
-            "dead-code-reviewer", config, ["src/old.php"], "", diffstat,
-        )
-        assert status == "DISPATCH"
-        assert "net removal" in reason
 
     def test_architecture_large_pr(self):
         """Large PR (20+ files) triggers architecture-reviewer."""
@@ -2471,16 +2458,6 @@ class TestStructuralChecks:
         assert not _mod._has_new_types("-class LegacyRouter {")
         assert not _mod._has_new_types("+ $obj = new PaymentRouter();")
 
-    def test_has_import_changes_detects_import_shapes(self):
-        assert _mod._has_import_changes("-import { debounce } from 'lodash';")
-        assert _mod._has_import_changes("+from collections import OrderedDict")
-        assert _mod._has_import_changes("+use Vendor\\Payments\\Client;")
-        assert _mod._has_import_changes("+require_once( 'includes/class-cart.php' );")
-
-    def test_has_import_changes_ignores_non_imports(self):
-        assert not _mod._has_import_changes("+ $this->import_orders( $file );")
-        assert not _mod._has_import_changes("+ // requires manual setup")
-
     def test_spans_architectural_layers(self):
         assert _mod._spans_architectural_layers(
             ["src/api/A.php", "src/services/B.php", "src/repositories/C.php"]
@@ -2865,33 +2842,6 @@ class TestStructuralChecks:
         ):
             assert not _mod._has_public_api_changes(line), line
 
-    def test_python_multiline_import_member_is_import_evidence(self):
-        """`from x import (` spans lines; the member line carries no import
-        token (round-11 miss: dead-code skipped on a small addition inside
-        the block)."""
-        diff = (
-            " from orders.types import (\n"
-            "+    OrderStatus,\n"
-            " )"
-        )
-        assert _mod._has_import_changes(diff)
-
-    def test_rust_multiline_use_member_is_import_evidence(self):
-        diff = (
-            " use crate::orders::{\n"
-            "+    Router,\n"
-            " };"
-        )
-        assert _mod._has_import_changes(diff)
-
-    def test_plain_call_blocks_are_not_import_evidence(self):
-        diff = (
-            " results = fetch(\n"
-            "+    OrderStatus,\n"
-            " )"
-        )
-        assert not _mod._has_import_changes(diff)
-
     def test_removed_signature_is_modified_signature_evidence(self):
         """Deleting a function is a contract change — a removed signature
         counts WITHOUT a paired added one (round-12 miss: a sub-50-line
@@ -2980,16 +2930,6 @@ class TestStructuralChecks:
             "+ it('renders', () => {",
         ):
             assert not _mod._has_new_functions(line), line
-
-    def test_replacement_inside_multiline_import_block_detected(self):
-        """Swapping an entry inside a Go/TS import block shows no import
-        opener on the changed lines — block tracking must catch it."""
-        assert _mod._has_import_changes(
-            ' import (\n \t"context"\n-\t"legacy/pkg"\n+\t"acme/pkg"\n )'
-        )
-        assert _mod._has_import_changes(
-            " import {\n   parse,\n-  legacyHelper,\n+  newHelper,\n } from './utils';"
-        )
 
     def test_inline_hash_comment_counts_as_comment_change(self):
         """Python/Ruby inline comments after code — '# ' mid-line."""
@@ -3290,12 +3230,31 @@ class TestDispatchSignals:
 
     def test_a_triage_check_emits_the_check_signal(self, registry):
         from review.dispatch_status import SIGNAL_CHECK
-        dead = registry["agents"]["dead-code-reviewer"]
+        docs = registry["agents"]["docs-drift-reviewer"]
         status, reason, signal = triage_conditional_agent(
-            "dead-code-reviewer", dead, ["src/a.php"], "",
+            "docs-drift-reviewer", docs, ["src/a.php"], "",
             {"deleted_files": ["src/old.php"], "renamed_files": [], "added": 0, "removed": 40},
         )
         assert signal == SIGNAL_CHECK, reason
+
+    def test_dead_code_reviewer_runs_on_a_purely_additive_change(self, registry):
+        """It searches for callers of every added symbol and for what a
+        removal orphaned elsewhere, so no shape of change is outside its
+        remit. In 116 retained runs the orchestrator skipped it in 39 of the
+        91 where its domain had files, 24 times as "additive, nothing
+        removed", repeating a "low value for net-new code" clause the
+        registry's focus line carried."""
+        from review.dispatch_status import SIGNAL_ALWAYS
+        dead = registry["agents"]["dead-code-reviewer"]
+        status, reason, signal = decide_agent_dispatch(
+            "dead-code-reviewer", dead, {"dead-code": 1},
+            clean_files=["src/new-listener.php"],
+            commit_messages="Add a listener",
+            diffstat={"added": 40, "removed": 0, "added_files": [], "deleted_files": [], "renamed_files": []},
+            pr_text="", diff_text="+function on_event() {}", repository_text="",
+        )
+        assert (status, reason, signal) == ("DISPATCH", "always dispatch (domain has files)", SIGNAL_ALWAYS)
+        assert "low value" not in dead["focus"]
 
     def test_decide_agent_dispatch_falls_back_to_the_default_signal(self):
         from review.dispatch_status import SIGNAL_DEFAULT
