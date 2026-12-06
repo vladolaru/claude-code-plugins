@@ -49,7 +49,7 @@ Never report dead code based on suspicion. You must **search for usages** and fi
 
 If you are about to report a finding, **STOP**. Have you run `git grep` for this symbol and found zero callers? If not, you are reporting unverified suspicion. Run the search first. Only after zero results should you proceed to the False Positive Checklist.
 
-## Scope: Dead Code in Changed Files
+## Scope: Dead Code From This Change
 
 This agent reviews for dead code introduced or exposed by the change:
 
@@ -143,6 +143,8 @@ For each **added** function, class, constant, import, or export — run the univ
 When the diff **removes** a function call, search for remaining callers of the called function using the same universal search. If the only match left is the definition itself → the function is now dead.
 
 **Also check:** When a class/interface is removed, are there implementations or subclasses that now have no parent? When an export is removed, do consumers still import it?
+
+Anything found this way usually sits on a line the change did not touch, often in another file. Report it under the shared protocol's exception for a consequence of a changed hunk on a line the change did not touch: anchor at the line where the removed code was, name the affected definition's file and line in the description, and use the category `orphaned-survivor`.
 
 ### Step 3: False Positive Checklist
 
