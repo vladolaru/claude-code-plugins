@@ -295,7 +295,7 @@ Direct unit tests on `scripts/review/reconciliation_context.py` — finalized-re
 | `TestExtractReferences` | Source references are extracted only from canonical finding fields |
 | `TestReadSourceSnippets` | Repository reads stay bounded, normalized, and honest for missing or binary source; overlapping and boundary-clamped windows merge deterministically without losing referenced lines |
 | `TestCheckScope` | File and line scope annotations preserve the finding while describing its diff relationship |
-| `TestFilterInScopeReferences` | In-scope references are selected without mutating the reviewer record |
+| `TestFilterChangedFileReferences` | Only lines of changed files have their snippets read, including a line far from every hunk |
 | `TestCheckScopeHunkLevel` | Hunk proximity remains a review aid, not an automatic out-of-scope verdict, through the public `diff_hunks=` parameter |
 | `TestParseDiffHunks` | Unified-diff hunk ranges and quoted paths parse into deterministic source coordinates |
 | `TestFullScript` | The CLI writes exact schema-4 reconciliation context from finalized schema-2 reviews and canonical assignments, with the change purpose's `verify_items` carrying the reviewer checks that cite each |

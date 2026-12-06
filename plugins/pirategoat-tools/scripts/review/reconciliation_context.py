@@ -383,12 +383,17 @@ def _read_git_content(
     return None
 
 
+# One hunk that removed or replaced lines: its (start, end) in the old file,
+# then its (start, end) in the new file (zero-width for a pure deletion).
+Removal = Tuple[Tuple[int, int], Tuple[int, int]]
+
+
 def read_source_snippets(
     references: List[Dict[str, Any]],
     context_lines: int = 10,
     git_root: Optional[str] = None,
     base_ref: Optional[str] = None,
-    old_side_files: Optional[set] = None,
+    removals: Optional[Dict[str, List[Removal]]] = None,
 ) -> Dict[str, str]:
     """Read source code snippets around referenced lines.
 
@@ -397,11 +402,12 @@ def read_source_snippets(
     When a file doesn't exist in the working tree (deleted by this patch),
     falls back to reading from ``base_ref`` via ``git show``.
 
-    For files that still exist but lost or replaced lines (listed in
-    *old_side_files*), also reads the pre-change version from ``base_ref``
-    and includes it as a separate ``"[pre-change] file"`` entry.  This
-    ensures the reconciliator has evidence for findings about deleted code
-    even when the file survives the patch.
+    For files that still exist but lost or replaced lines (the keys of
+    *removals*), also reads the pre-change version from ``base_ref`` around
+    the removed lines each reference is in or near, and includes it as a
+    separate ``"[pre-change] file"`` entry.  This ensures the reconciliator
+    has evidence for findings about deleted code even when the file
+    survives the patch.
 
     Args:
         references: List of {"file": path, "lines": [int, ...]} dicts.
@@ -412,10 +418,10 @@ def read_source_snippets(
             is launched from a subdirectory).
         base_ref: Git ref for old-side content (e.g., merge base). Used
             to recover snippets for files deleted by the patch.
-        old_side_files: Set of repo-relative file paths with at least one
-            hunk that removes or replaces lines (old_count > 0). When
-            ``base_ref`` is also available, pre-change content is read and
-            included alongside the working-tree snippet.
+        removals: The second value of ``_parse_diff_hunks()``: per file,
+            the hunks that remove or replace lines. When ``base_ref`` is
+            also available, pre-change content is read and included
+            alongside the working-tree snippet.
 
     Returns:
         Dict mapping original file paths to snippet text with line numbers.
@@ -424,7 +430,6 @@ def read_source_snippets(
         Pre-change snippets use a ``[pre-change] file`` key.
     """
     snippets: Dict[str, str] = {}
-    _old_side = old_side_files or set()
 
     for ref in references:
         file_path = ref["file"]
@@ -496,16 +501,18 @@ def read_source_snippets(
         # For surviving files that lost or replaced lines, also read
         # pre-change content so the reconciliator has evidence for findings
         # about the code that is gone.
-        if not deleted and base_ref and _file_in_old_side(file_path, _old_side):
+        file_removals = _find_file_hunks(file_path, removals or {})
+        if not deleted and base_ref and file_removals:
             old_lines = _read_git_content(file_path, base_ref, git_root)
             if old_lines:
                 old_total = len(old_lines)
                 old_windows = []
                 for line_num in lines:
-                    s = max(1, line_num - context_lines)
-                    e = min(old_total, line_num + context_lines)
-                    if s <= e:
-                        old_windows.append((s, e))
+                    for old_line in _pre_change_lines(line_num, file_removals):
+                        s = max(1, old_line - context_lines)
+                        e = min(old_total, old_line + context_lines)
+                        if s <= e:
+                            old_windows.append((s, e))
                 old_merged = _merge_windows(old_windows)
                 old_parts = []
                 for s, e in old_merged:
@@ -516,18 +523,6 @@ def read_source_snippets(
                     snippets[f"[pre-change] {file_path}"] = "\n".join(old_parts)
 
     return snippets
-
-
-def _file_in_old_side(file_path: str, old_side_files: set) -> bool:
-    """Check if file_path matches any entry in old_side_files (suffix matching)."""
-    norm = file_path.replace("\\", "/")
-    for entry in old_side_files:
-        norm_entry = entry.replace("\\", "/")
-        if norm == norm_entry:
-            return True
-        if norm.endswith("/" + norm_entry) or norm_entry.endswith("/" + norm):
-            return True
-    return False
 
 
 def _merge_windows(windows: List[tuple]) -> List[tuple]:
@@ -561,7 +556,7 @@ _HUNK_PROXIMITY = 5
 
 def _parse_diff_hunks(
     git_range: str,
-) -> Tuple[Dict[str, List[Tuple[int, int]]], set]:
+) -> Tuple[Dict[str, List[Tuple[int, int]]], Dict[str, List[Removal]]]:
     """Parse git diff to extract changed line ranges per file.
 
     Runs ``git diff --unified=0 <git_range>`` and extracts old-side and
@@ -576,12 +571,13 @@ def _parse_diff_hunks(
           and new-side), so the list may contain overlapping ranges.  A
           pure deletion contributes its old-side range and a zero-width
           ``(start, start)`` marker at its place in the new file.
-        - Set of file paths with at least one hunk whose old side is not
-          empty (old_count > 0), used to trigger old-side snippet reads.
-          With ``--unified=0`` every old-side line of a hunk was removed
-          or replaced, so a one-for-one or addition-heavy replacement
-          counts as much as a net deletion.
-        Returns ``({}, set())`` if git diff fails or times out.
+        - Dict mapping each file with at least one hunk whose old side is
+          not empty (old_count > 0) to those hunks as ``(old_range,
+          new_range)`` pairs, used to read old-side snippets at the removed
+          lines.  With ``--unified=0`` every old-side line of a hunk was
+          removed or replaced, so a one-for-one or addition-heavy
+          replacement counts as much as a net deletion.
+        Returns ``({}, {})`` if git diff fails or times out.
     """
     try:
         result = subprocess.run(
@@ -591,12 +587,12 @@ def _parse_diff_hunks(
             timeout=30,
         )
         if result.returncode != 0:
-            return {}, set()
+            return {}, {}
     except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
-        return {}, set()
+        return {}, {}
 
     hunks: Dict[str, List[Tuple[int, int]]] = {}
-    files_with_deletions: set = set()
+    removals: Dict[str, List[Removal]] = {}
     current_file: Optional[str] = None
 
     for line in result.stdout.splitlines():
@@ -613,9 +609,6 @@ def _parse_diff_hunks(
                 old_count = int(m.group(2)) if m.group(2) else 1
                 new_start = int(m.group(3))
                 new_count = int(m.group(4)) if m.group(4) else 1
-
-                if old_count > 0:
-                    files_with_deletions.add(current_file)
 
                 if old_count == 0 and new_count == 0:
                     # Both sides empty — metadata-only marker.
@@ -639,10 +632,33 @@ def _parse_diff_hunks(
                 )
                 if old_range:
                     hunks[current_file].append(old_range)
-                if new_range and new_range != old_range:
+                    removals.setdefault(current_file, []).append((old_range, new_range))
+                if new_range != old_range:
                     hunks[current_file].append(new_range)
 
-    return hunks, files_with_deletions
+    return hunks, removals
+
+
+def _pre_change_lines(line: int, removals: List[Removal]) -> List[int]:
+    """Old-file line numbers a cited line stands for, one per removal it is
+    in or near.
+
+    A finding cites removed code by its old line number or by its place in
+    the current file, and the two differ whenever earlier hunks shifted the
+    file. Reusing the cited number as an old-file line shows the wrong code
+    in the second case, so a line that hits a removal's new side is carried
+    back to that removal's old side.
+    """
+    old_lines = []
+    for (old_start, old_end), (new_start, new_end) in removals:
+        if old_start - _HUNK_PROXIMITY <= line <= old_end + _HUNK_PROXIMITY:
+            old_lines.append(line)
+        elif new_start - _HUNK_PROXIMITY <= line <= new_end + _HUNK_PROXIMITY:
+            old_lines.append(
+                old_end + (line - new_end) if line > new_end
+                else old_start + min(line - new_start, old_end - old_start)
+            )
+    return old_lines
 
 
 def _find_file_hunks(
@@ -774,14 +790,18 @@ def _file_in_changed(file_path: str, changed_files: List[str]) -> bool:
     return False
 
 
-def filter_in_scope_references(
+def filter_changed_file_references(
     references: List[Dict[str, Any]],
     scope_annotations: Dict[str, str],
 ) -> List[Dict[str, Any]]:
-    """Filter references to only include files with at least one IN_SCOPE line.
+    """Filter references to the lines whose snippets may be read.
 
     Security gate: prevents reading source snippets for files outside the
     reviewed diff (e.g., hallucinated absolute paths, ``../`` escapes).
+
+    A line far from every hunk of a changed file (``not_in_hunk``) keeps its
+    snippet: the reconciliator is told to check it before dropping such a
+    finding, because reviewers' line numbers can be imprecise.
 
     Args:
         references: Output of extract_references().
@@ -789,17 +809,19 @@ def filter_in_scope_references(
 
     Returns:
         Filtered list of references. Each entry retains only the lines that
-        are IN_SCOPE. Entries with no in-scope lines are dropped entirely.
+        are IN_SCOPE or ``OUT_OF_SCOPE:not_in_hunk``. Entries with no such
+        lines are dropped entirely.
     """
     filtered = []
     for ref in references:
         file_path = ref["file"]
-        in_scope_lines = [
-            line for line in ref["lines"]
-            if scope_annotations.get(f"{file_path}:{line}", "").startswith("IN_SCOPE")
-        ]
-        if in_scope_lines:
-            filtered.append({"file": file_path, "lines": in_scope_lines})
+        readable_lines = []
+        for line in ref["lines"]:
+            status = scope_annotations.get(f"{file_path}:{line}", "")
+            if status.startswith("IN_SCOPE") or status == "OUT_OF_SCOPE:not_in_hunk":
+                readable_lines.append(line)
+        if readable_lines:
+            filtered.append({"file": file_path, "lines": readable_lines})
     return filtered
 
 
@@ -928,9 +950,9 @@ def main() -> int:
         references = extract_references(reviews_by_agent)
 
         # 3. Parse diff hunks once — reused for scope checking and snippet
-        #    reading.  files_with_deletions identifies surviving files that
-        #    need old-side snippet reads.
-        diff_hunks, files_with_deletions = _parse_diff_hunks(git_range)
+        #    reading.  removals says where surviving files lost lines, for
+        #    the old-side snippet reads.
+        diff_hunks, removals = _parse_diff_hunks(git_range)
 
         # 4. Annotate scope BEFORE reading snippets — prevents reading
         #    files outside the diff (hallucinated paths, ../ escapes).
@@ -938,14 +960,14 @@ def main() -> int:
             references, changed_files, git_range, diff_hunks=diff_hunks,
         )
 
-        # 5. Filter to in-scope references, then read source snippets.
-        #    Extract base_ref for deleted-file fallback (git show).
-        in_scope_refs = filter_in_scope_references(references, scope_annotations)
+        # 5. Filter to references in changed files, then read source
+        #    snippets. Extract base_ref for deleted-file fallback (git show).
+        snippet_refs = filter_changed_file_references(references, scope_annotations)
         git_root = _get_git_root()
         base_ref = git_range.split("..")[0] if ".." in git_range else None
         source_snippets = read_source_snippets(
-            in_scope_refs, git_root=git_root, base_ref=base_ref,
-            old_side_files=files_with_deletions,
+            snippet_refs, git_root=git_root, base_ref=base_ref,
+            removals=removals,
         )
 
         # 6. Adjudicate the two structurally-certain out-of-scope statuses
