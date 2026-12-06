@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reviewers now report what a change breaks, orphans or makes stale on lines it did not touch (a function left without callers, a document made wrong), anchored at the change that caused it, and reconciliation keeps such a finding even though its fix lands outside the diff; before, it was dropped or never written.
 - A finding about a removed line is now in scope when it cites the line's place in the current file, not only its old line number.
 - The dead-code reviewer now runs whenever a change has files in its domain, and the dispatch summary no longer calls it low value for changes that only add code.
+- A change that touches only a `bootstrap.php`, `phpunit.xml` or Playwright configuration file outside a tests directory is no longer skipped by the production-code reviewers as tests-only, and Python test files beside their source, e2e helpers and Rust benches no longer count as production code.
 
 ## [1.127.0] - 2026-12-06
 

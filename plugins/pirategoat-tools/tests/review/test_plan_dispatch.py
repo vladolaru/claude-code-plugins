@@ -559,11 +559,12 @@ triage_conditional_agent = _mod.triage_conditional_agent
 # Unit Tests — is_test_file
 # =============================================================================
 
-# is_test_file ORs the include regexes of the _TEST_DOMAINS catalog entries.
-# One positive row per test domain, plus the rust benches/ and python root
-# test_ and conftest alternatives, which no other row reaches; two negatives
-# whose paths sit next to a test pattern (inline-test rust source, a
-# *Page.ts outside a page-objects directory).
+# is_test_file is the scope catalog's classifier, the one production-code
+# domains exclude by. One positive row per shape of test file, and negatives
+# whose paths sit next to a test pattern: inline-test rust source, a *Page.ts
+# outside a page-objects directory, and test configuration or a bootstrap
+# file outside a tests directory (a change to only includes/bootstrap.php
+# used to skip sixteen reviewers as "all matching files are test files").
 IS_TEST_FILE = [
     pytest.param("tests/ControllerTest.php", True, id="php-tests"),
     pytest.param("src/utils.test.ts", True, id="js-tests"),
@@ -573,6 +574,11 @@ IS_TEST_FILE = [
     pytest.param("benches/my_bench.rs", True, id="rust-benches-dir"),
     pytest.param("test_utils.py", True, id="python-test-prefix"),
     pytest.param("conftest.py", True, id="python-conftest"),
+    pytest.param("pkg/orders_test.py", True, id="python-test-suffix"),
+    pytest.param("spec/models/order_spec.rb", True, id="spec-dir"),
+    pytest.param("latest_orders.py", False, id="python-test-inside-a-word"),
+    pytest.param("includes/bootstrap.php", False, id="production-bootstrap"),
+    pytest.param("playwright.config.ts", False, id="test-configuration"),
     # src/lib.rs may hold inline #[cfg(test)] blocks but is production code
     # for triage; production reviewers still run on it.
     pytest.param("src/lib.rs", False, id="rust-production-source"),
@@ -3255,6 +3261,19 @@ class TestDispatchSignals:
         )
         assert (status, reason, signal) == ("DISPATCH", "always dispatch (domain has files)", SIGNAL_ALWAYS)
         assert "low value" not in dead["focus"]
+
+    @pytest.mark.parametrize("path", [
+        "pkg/test_orders.py", "e2e/checkout-helpers.ts", "benches/parse.rs",
+    ])
+    def test_dead_code_reviewer_has_no_files_in_a_tests_only_change(self, registry, path):
+        """Its domain is production code, and an always-run reviewer has no
+        test-only filter behind it: the domain's own exclusion is the only
+        thing that keeps it off a change that touches nothing but tests."""
+        status, reason, _signal = decide_agent_dispatch(
+            "dead-code-reviewer", registry["agents"]["dead-code-reviewer"],
+            build_domain_counts([path]), clean_files=[path],
+        )
+        assert (status, reason) == ("SKIPPED", "no files in dead-code domain")
 
     def test_decide_agent_dispatch_falls_back_to_the_default_signal(self):
         from review.dispatch_status import SIGNAL_DEFAULT

@@ -361,9 +361,6 @@ def build_domain_counts(files: List[str]) -> Dict[str, int]:
     return counts
 
 
-# Test domain names — used to detect test-only file sets
-_TEST_DOMAINS = ("php-tests", "js-tests", "e2e-tests", "go-tests", "rust-test-dirs", "python-tests")
-
 # Agents excluded in quick review mode — lower-signal for small/low-risk PRs
 _QUICK_MODE_EXCLUDED_AGENTS = frozenset([
     "wp-architecture-reviewer",
@@ -403,14 +400,9 @@ _ABSTRACTION_SUFFIXES = (
 
 
 def is_test_file(filepath: str) -> bool:
-    """Check if a file matches any test domain pattern."""
-    for td in _TEST_DOMAINS:
-        if td not in DOMAIN_CATALOG:
-            continue
-        spec = DOMAIN_CATALOG[td]
-        if re.search(spec["include"], filepath):
-            return True
-    return False
+    """Whether a file is a test file, by the scope catalog's classifier: the
+    same one the production-code domains exclude by."""
+    return _scope_mod.is_test_file(filepath)
 
 
 # =============================================================================

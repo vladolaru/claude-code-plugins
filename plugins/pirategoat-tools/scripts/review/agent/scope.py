@@ -580,8 +580,26 @@ def filter_a11y_ui_evidence(
 # Domain Catalog — single source of truth for file filtering
 # =============================================================================
 
-# Shared test-file exclusion pattern for production-code domains.
-_TEST_EXCLUDE = r"(tests?/|__tests__/|__mocks__/|spec/|\.test\.|\.spec\.|Test\.php$|_test\.php$|_test\.go$)"
+# What a test file is. Production-code domains exclude by this pattern and
+# the dispatch planner's test-only filter reads it through is_test_file(), so
+# a path cannot be a test to one and production code to the other. Test
+# configuration (phpunit.xml, pytest.ini, playwright.config) and a
+# bootstrap.php outside a tests directory are not test files; the test
+# reviewers' domains include those by their own patterns.
+_TEST_EXCLUDE = (
+    r"(tests?/|__tests__/|__mocks__/|spec/|(^|/)e2e/|benches/.*\.rs$|"
+    r"\.test\.|\.spec\.|Test\.php$|_test\.(php|go|py)$|"
+    r"(^|/)test_[^/]*\.py$|(^|/)conftest\.py$|"
+    r"(^|/)(playwright|page-objects?)/.*(Page|PageObject)\.(js|ts)$)"
+)
+_TEST_FILE_RE = re.compile(_TEST_EXCLUDE)
+
+
+def is_test_file(path: str) -> bool:
+    """Return whether path is a test file, by the one classifier."""
+    return _TEST_FILE_RE.search(path) is not None
+
+
 _E2E_TEST_INCLUDE = (
     r"(^e2e/|/e2e/|playwright\.config|"
     r"(^|/)(playwright|page-objects?)/.*(Page|PageObject)\.(js|ts)$)"
@@ -1476,16 +1494,15 @@ def build_scope(args: argparse.Namespace) -> dict:
         # Production-first inline priority: domains that match both
         # production and test files would otherwise let a test-heavy branch
         # spend the whole cap on test files, starving the code under
-        # review. Non-test files (per the shared _TEST_EXCLUDE classifier)
+        # review. Non-test files (per is_test_file)
         # inline first, largest-first within each tier. Test-only domains
         # keep pure largest-first — test files ARE their evidence.
         elif domain_spec.get("inline_priority") == "production_first":
-            production_first_test_re = re.compile(_TEST_EXCLUDE)
             domain_matched_sorted = sorted(
                 domain_matched_sorted,
                 key=lambda f: (
-                    bool(production_first_test_re.search(f)),  # production first
-                    -sum(diffstat.get(f, (0, 0))),             # then largest first
+                    is_test_file(f),                # production first
+                    -sum(diffstat.get(f, (0, 0))),  # then largest first
                 ),
             )
 

@@ -111,11 +111,11 @@ ROUTING_MATRIX = {
         "a11y": "OK",
         "code": "OK",
         "config-ops": "NO_DOMAIN_FILES",
-        "dead-code": "OK",  # CheckoutPage.ts survives (no test/spec in filename)
-        "reliability": "OK",  # CheckoutPage.ts survives (no test/spec in path or filename)
+        "dead-code": "NO_DOMAIN_FILES",  # the page object is test code too
+        "reliability": "NO_DOMAIN_FILES",
         "security": "OK",
         "performance": "OK",
-        "architecture": "OK",  # CheckoutPage.ts survives (no test/spec in filename)
+        "architecture": "NO_DOMAIN_FILES",
         "wp-architecture": "OK",
         "php-tests": "NO_DOMAIN_FILES",
         "js-tests": "NO_DOMAIN_FILES",  # spec.ts excluded by e2e/ prefix
