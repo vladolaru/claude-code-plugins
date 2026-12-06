@@ -2310,6 +2310,26 @@ SCOPED_BOOTSTRAP_AGENTS = [
 ]
 
 
+class TestOutsideConsequenceRuleIsDelivered:
+    """The rule for a consequence in a file with no diff reaches every reviewer.
+
+    It lives in the shared protocol; a move into a section bootstrap skips
+    would silence it for all of them at once.
+    """
+
+    @pytest.mark.parametrize(
+        "phrase",
+        [
+            "a consequence of a changed hunk in a file with no diff",
+            "Anchor the finding at the hunk that caused it",
+        ],
+    )
+    def test_rule_survives_protocol_stripping(self, phrase):
+        text = (PLUGIN_ROOT / "agents/shared/reviewer-protocol.md").read_text()
+        delivered = _mod.extract_protocol_sections(text, _mod.REVIEWER_PROTOCOL_SKIP_SECTIONS)
+        assert phrase in delivered
+
+
 class TestEveryReviewerMandatesBootstrap:
     """Run 6e6a: ecosystem-integration-reviewer lacked the MANDATORY SETUP
     section, read the bare bootstrap command as context, explored for 43

@@ -199,12 +199,26 @@ class TestVerificationMethodContract:
 class TestUnchangedCallerScopeContract:
     """A hunk that changes a function's contract puts the callers that relied
     on the old contract in scope, even in a file with no diff (fix 38ab4b6b),
-    and a debug-only log is a resilience gap, not detection (fix 993a2ca8)."""
+    and a debug-only log is a resilience gap, not detection (fix 993a2ca8).
+    Since 1.127.1 the caller is one case of a wider rule: anything a hunk
+    breaks, orphans or falsifies in a file with no diff."""
 
-    def test_protocol_has_unchanged_caller_exception(self):
-        assert "reaching an unchanged caller" in (
-            _agent_definition("shared/reviewer-protocol.md")
-        )
+    @pytest.mark.parametrize(
+        "consequence",
+        [
+            "a caller that relied on a contract the hunk changed",
+            "whose last caller the hunk removed",
+            "a document whose claim the hunk made false",
+            "a reference to something the hunk renamed or removed",
+        ],
+    )
+    def test_protocol_exception_names_each_outside_consequence(self, consequence):
+        protocol = _agent_definition("shared/reviewer-protocol.md")
+        exception = protocol.partition(
+            "**Exception — a consequence of a changed hunk in a file with no diff.**"
+        )[2].partition("\n")[0]
+
+        assert consequence in exception
 
     def test_reliability_observable_rule_rejects_debug_only_signal(self):
         text = _agent_definition("reliability-reviewer.md")
