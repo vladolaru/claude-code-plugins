@@ -873,6 +873,20 @@ class TestStep5QuickMode:
         # In normal mode, SKIPPED_QUICK_MODE agents should still be visible
         assert "wp-architecture-reviewer" in text
 
+    @pytest.mark.parametrize("quick", [False, True])
+    def test_one_skip_standard_per_mode(self, mod, quick):
+        """Quick mode skips on uncertain value; a standard review does not.
+
+        The two instructions give opposite directions for a reviewer whose
+        subject is in the change but whose value is uncertain, so a briefing
+        carries exactly one of them.
+        """
+        state = self._make_state_with_quick_plan()
+        g = mod.get_step_guidance(5, "pr", state, {}, config={"quick": quick})
+        text = "\n".join(g["actions"])
+        assert ("uncertain value means skip" in text) is quick
+        assert ("what you expect a reviewer to find, is not a reason to skip" in text) is not quick
+
 
 class TestAdditionalInstructions:
     """Steps 5 and 8 each render additional_instructions from their own

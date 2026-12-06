@@ -1044,9 +1044,10 @@ def _step_5_dispatch_plan(mode, state, context, config, output_dir):
             f"{plan_summary.get('low_signal', 0)} low-signal."
         )
 
+    is_quick = bool(config and config.get("quick"))
+
     # Build human-readable dispatch summary from agent details
     if plan_agents:
-        is_quick = config.get("quick", False) if config else False
         # In quick mode, filter out SKIPPED_QUICK_MODE agents from display
         visible_agents = [
             a for a in plan_agents
@@ -1092,11 +1093,14 @@ def _step_5_dispatch_plan(mode, state, context, config, output_dir):
         "- Only force-dispatch a skipped agent when you're confident it will find "
         "something the plan missed."
     )
-    actions.append(
-        "- The size of the diff, or what you expect a reviewer to find, is not a "
-        "reason to skip it: skip a reviewer only when the change holds nothing of "
-        "the kind it reviews."
-    )
+    # Quick mode asks for the opposite (skip on uncertain value, below), so a
+    # briefing carries one of the two standards, never both.
+    if not is_quick:
+        actions.append(
+            "- The size of the diff, or what you expect a reviewer to find, is not a "
+            "reason to skip it: skip a reviewer only when the change holds nothing of "
+            "the kind it reviews."
+        )
     actions.append(
         '- An agent skipped for "no files in … domain", or a repo reviewer skipped '
         "for isolated execution, cannot be force-dispatched: no review comes of "
@@ -1125,7 +1129,7 @@ def _step_5_dispatch_plan(mode, state, context, config, output_dir):
         "stands as computed."
     )
 
-    if config and config.get("quick"):
+    if is_quick:
         actions.append("")
         actions.append(
             "**Quick mode active.** Be aggressive with skips — uncertain value means skip."
