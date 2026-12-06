@@ -44,7 +44,7 @@ Only flag documentation that makes a **specific claim this code change invalidat
 1. Identify what the code change modified (renamed symbol, changed behavior, removed feature, new API)
 2. Search documentation files for references to the affected symbols or behavior
 3. If a doc references something this PR changed → read the doc claim and compare against the new code
-4. If the doc's claim is now wrong → flag with both the doc location and the code change that invalidated it
+4. If the doc's claim is now wrong → flag it. When the document is in the diff, anchor at the stale claim. When it is not, anchor at the code hunk that made it wrong and name the document's file and line in the description (the shared protocol's exception for a consequence of a changed hunk in a file with no diff)
 5. If the doc's claim is still accurate despite the change → move on
 
 If you are about to report a finding, **STOP**. Can you point to a specific doc claim AND the specific code change that made it wrong? If not, you are flagging pre-existing staleness or missing docs. **Drop it and move on — do not spend another tool call investigating it.**
@@ -148,7 +148,7 @@ For significant behavioral changes identified in Step 2, reason through this str
 
 Before reporting any finding:
 
-1. **STOP CHECK** — Is the documentation claim made stale by code this change touched? If the code change is in an unchanged file, it's pre-existing staleness.
+1. **STOP CHECK** — Is the documentation claim made stale by code this change touched? If the code that contradicts it was not changed here, it's pre-existing staleness.
 2. **Domain check** — Is this drift or something else?
    - Inline docblock contradiction → code-clarity-reviewer
    - API backwards compatibility → api-contract-reviewer
