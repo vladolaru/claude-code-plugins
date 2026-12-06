@@ -343,6 +343,22 @@ def test_model_tier_doc_vocabulary_covers_registry():
     )
 
 
+def test_definition_model_matches_registry_model_tier():
+    """The host routes on a definition's `model:` frontmatter; telemetry
+    records the registry's `model_tier`. A definition with no `model:`
+    line inherits the caller's model."""
+    registry = json.loads(REGISTRY.read_text(encoding="utf-8"))["agents"]
+    mismatched = {}
+    for name, config in registry.items():
+        if not (AGENTS_DIR / f"{name}.md").exists():
+            continue
+        match = re.search(r"^model:\s*(\S+)", _agent_definition(f"{name}.md"), re.M)
+        model = match.group(1) if match else "inherit"
+        if model != config["model_tier"]:
+            mismatched[name] = (model, config["model_tier"])
+    assert not mismatched, f"definition model vs registry model_tier: {mismatched}"
+
+
 def test_dispatch_class_row_says_always_is_gated_and_skippable():
     """plan_dispatch skips an `always` reviewer whose domain has no files,
     and the orchestrator may skip one at step 5 with a reason (run B,

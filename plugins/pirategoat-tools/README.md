@@ -40,7 +40,7 @@ These run in parallel by default — total review time equals the slowest agent,
 | **docs-drift-reviewer** | Documentation drift — stale README, CLAUDE.md, AGENTS.md, API docs after code changes | sonnet |
 | **toolchain-reviewer** | Package manager configs, build tools, linting configs, version constraints, CI pipelines, supply chain settings | sonnet |
 | **reference-integrity-reviewer** | Reference resolution — verifies plugin slugs, asset paths, URLs, and config references point to real targets | sonnet |
-| **simplification-reviewer** | Unnecessary complexity — over-abstraction, premature generalization, unnecessary indirection | sonnet |
+| **simplification-reviewer** | Simpler ways to deliver the same behavior, tests included — reuse, unneeded complexity, wasted work, workarounds where the cause could be fixed | opus |
 | **devils-advocate-reviewer** | Fundamental approach questioning — reframes problems to find simpler paths (50+ lines, evidence-gated) | opus |
 
 #### 2 Pipeline Agents
