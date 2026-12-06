@@ -1093,6 +1093,11 @@ def _step_5_dispatch_plan(mode, state, context, config, output_dir):
         "something the plan missed."
     )
     actions.append(
+        "- The size of the diff, or what you expect a reviewer to find, is not a "
+        "reason to skip it: skip a reviewer only when the change holds nothing of "
+        "the kind it reviews."
+    )
+    actions.append(
         '- An agent skipped for "no files in … domain", or a repo reviewer skipped '
         "for isolated execution, cannot be force-dispatched: no review comes of "
         "it (its scope is empty, or bootstrap refuses to run its prompt inline). "
