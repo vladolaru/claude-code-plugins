@@ -573,7 +573,9 @@ def _parse_diff_hunks(
         Tuple of:
         - Dict mapping repo-relative file paths to lists of ``(start, end)``
           tuples.  Each hunk may contribute up to two entries (old-side
-          and new-side), so the list may contain overlapping ranges.
+          and new-side), so the list may contain overlapping ranges.  A
+          pure deletion contributes its old-side range and a zero-width
+          ``(start, start)`` marker at its place in the new file.
         - Set of file paths with at least one hunk whose old side is not
           empty (old_count > 0), used to trigger old-side snippet reads.
           With ``--unified=0`` every old-side line of a hunk was removed
@@ -626,8 +628,15 @@ def _parse_diff_hunks(
                 # findings citing either coordinate system are IN_SCOPE,
                 # without creating a false in-scope gap between them when
                 # insertions/deletions shift line numbers.
+                # A pure deletion has no new-side lines, so it leaves a
+                # zero-width marker at its place in the new file: a finding
+                # about a removal is cited there as readily as at the
+                # removed line's old number.
                 old_range = (old_start, old_start + old_count - 1) if old_count > 0 else None
-                new_range = (new_start, new_start + new_count - 1) if new_count > 0 else None
+                new_range = (
+                    (new_start, new_start + new_count - 1) if new_count > 0
+                    else (new_start, new_start)
+                )
                 if old_range:
                     hunks[current_file].append(old_range)
                 if new_range and new_range != old_range:

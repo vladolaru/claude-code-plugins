@@ -875,8 +875,8 @@ class TestParseDiffHunks:
     def test_pure_deletion_covers_old_side_range(self, mod, monkeypatch):
         """A pure deletion hunk covers the full old-side range.
 
-        @@ -5,3 +5,0 @@ deletes old lines 5-7. Only old-side range stored
-        (new_count=0), covering all deleted lines as IN_SCOPE.
+        @@ -5,3 +5,0 @@ deletes old lines 5-7. The old-side range covers
+        every deleted line as IN_SCOPE.
         """
         diff_output = (
             "diff --git a/src/a.py b/src/a.py\n"
@@ -891,9 +891,40 @@ class TestParseDiffHunks:
             })()
         )
         hunks, deletions = mod._parse_diff_hunks("abc..HEAD")
-        # old=(5,7), new_count=0 → only old range
-        assert hunks["src/a.py"] == [(5, 7)]
+        # old=(5,7); new_count=0 → the old range plus a zero-width marker
+        # where the deletion sits in the new file.
+        assert hunks["src/a.py"] == [(5, 7), (5, 5)]
         assert "src/a.py" in deletions
+
+    def test_pure_deletion_is_in_scope_at_its_place_in_the_new_file(self, mod, monkeypatch):
+        """A removed line cited where it used to sit in the current file is
+        in scope even when earlier hunks shifted it away from its old number.
+
+        A reviewer reporting what a removal orphaned anchors at the removal.
+        Reading the file at HEAD, it cites the new-file position (289 or 290
+        here), which only an old-side range (250) left OUT_OF_SCOPE.
+        """
+        diff_output = (
+            "diff --git a/src/a.py b/src/a.py\n"
+            "--- a/src/a.py\n"
+            "+++ b/src/a.py\n"
+            "@@ -0,0 +1,40 @@\n"   # 40 lines added at the top
+            "@@ -250 +289,0 @@\n"  # one call deleted, now after new line 289
+        )
+        monkeypatch.setattr(
+            mod.subprocess, "run",
+            lambda *a, **kw: type("R", (), {
+                "returncode": 0, "stdout": diff_output, "stderr": ""
+            })()
+        )
+        hunks, _ = mod._parse_diff_hunks("abc..HEAD")
+        refs = [{"file": "src/a.py", "lines": [250, 289, 290, 320]}]
+        result = mod.check_scope(refs, ["src/a.py"], "abc..HEAD", diff_hunks=hunks)
+
+        assert result["src/a.py:250"] == "IN_SCOPE:in_hunk"
+        assert result["src/a.py:289"] == "IN_SCOPE:in_hunk"
+        assert result["src/a.py:290"] == "IN_SCOPE:near_hunk"
+        assert result["src/a.py:320"] == "OUT_OF_SCOPE:not_in_hunk"
 
     def test_replacement_hunk_covers_both_sides(self, mod, monkeypatch):
         """Replacement hunk where old > new stores both ranges separately.

@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Reviewers now report what a change breaks, orphans or makes stale on lines it did not touch (a function left without callers, a document made wrong), anchored at the change that caused it; before, such a finding was dropped or never written.
+- A finding about a removed line is now in scope when it cites the line's place in the current file, not only its old line number.
 
 ## [1.127.0] - 2026-12-06
 
