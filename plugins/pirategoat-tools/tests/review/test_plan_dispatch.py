@@ -577,6 +577,8 @@ IS_TEST_FILE = [
     pytest.param("pkg/orders_test.py", True, id="python-test-suffix"),
     pytest.param("spec/models/order_spec.rb", True, id="spec-dir"),
     pytest.param("latest_orders.py", False, id="python-test-inside-a-word"),
+    pytest.param("src/latest/Order.php", False, id="test-inside-a-directory-name"),
+    pytest.param("packages/unit-tests/helpers.js", True, id="tests-directory-with-a-prefix"),
     pytest.param("includes/bootstrap.php", False, id="production-bootstrap"),
     pytest.param("playwright.config.ts", False, id="test-configuration"),
     # src/lib.rs may hold inline #[cfg(test)] blocks but is production code

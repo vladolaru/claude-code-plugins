@@ -585,9 +585,11 @@ def filter_a11y_ui_evidence(
 # a path cannot be a test to one and production code to the other. Test
 # configuration (phpunit.xml, pytest.ini, playwright.config) and a
 # bootstrap.php outside a tests directory are not test files; the test
-# reviewers' domains include those by their own patterns.
+# reviewers' domains include those by their own patterns. A directory name
+# counts whole or after a separator (tests/, unit-tests/), never as the tail
+# of another word: src/latest/ and contests/ are production code.
 _TEST_EXCLUDE = (
-    r"(tests?/|__tests__/|__mocks__/|spec/|(^|/)e2e/|benches/.*\.rs$|"
+    r"((^|[/_.-])(tests?|spec)/|__tests__/|__mocks__/|(^|/)e2e/|benches/.*\.rs$|"
     r"\.test\.|\.spec\.|Test\.php$|_test\.(php|go|py)$|"
     r"(^|/)test_[^/]*\.py$|(^|/)conftest\.py$|"
     r"(^|/)(playwright|page-objects?)/.*(Page|PageObject)\.(js|ts)$)"

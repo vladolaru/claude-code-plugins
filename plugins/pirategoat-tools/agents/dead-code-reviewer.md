@@ -47,7 +47,7 @@ Never report dead code based on suspicion. You must **search for usages** and fi
 4. If zero references, check for **dynamic usage patterns** (see False Positive Checklist below)
 5. Only report if both searches find nothing
 
-If you are about to report a finding, **STOP**. Have you run `git grep` for this symbol and found zero callers? If not, you are reporting unverified suspicion. Run the search first. Only after zero results should you proceed to the False Positive Checklist.
+If you are about to report a dead-code finding, **STOP**. Have you run `git grep` for this symbol and found zero callers? If not, you are reporting unverified suspicion. Run the search first. Only after zero results should you proceed to the False Positive Checklist. A break from Step 2b is the opposite case: it is reported because the search found a reference that survives what the change removed.
 
 ## Scope: Dead Code From This Change
 
