@@ -285,6 +285,15 @@ class TestFilterDomain:
         assert result_matched == matched
         assert result_excluded == excluded
 
+    def test_simplification_domain_includes_test_files(self):
+        """The simplification reviewer reads tests as well as production
+        code: half of what /simplify fixed on the 2026-12-02 paired case
+        was in test files the reviewer never saw."""
+        files = ["src/handler.php", "tests/unit/handler_test.php", "tests/php/CartTest.php"]
+        matched, excluded = review_scope.filter_domain(files, "simplification")
+        assert matched == files
+        assert excluded == []
+
     def test_toolchain_domain_matches_configs_locks_and_ci_files(self):
         """One row per distinct branch of the toolchain include regex:
         pnpm-workspace.yaml, .npmrc, tsconfig*.json, nx.json, .stylelintrc

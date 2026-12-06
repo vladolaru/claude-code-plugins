@@ -5,6 +5,12 @@ All notable changes to the pirategoat-tools plugin will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.127.0] - 2026-12-06
+
+### Changed
+
+- The simplification reviewer now reviews test files as well as production code, so a tests-only change no longer skips it.
+
 ## [1.126.0] - 2026-12-05
 
 ### Changed

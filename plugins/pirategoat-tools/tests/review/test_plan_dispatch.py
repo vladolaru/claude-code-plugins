@@ -872,6 +872,21 @@ class TestTriageInDispatchPlan:
         # php-tests-reviewer is always-dispatch and should still run
         assert dispatch_map["php-tests-reviewer"]["status"] == "DISPATCH"
 
+    def test_test_only_php_dispatches_simplification_reviewer(self, registry):
+        """A tests-only change used to skip the simplification reviewer for
+        "no files in simplification domain" (21 of 116 audited runs)."""
+        plan = build_dispatch_plan(
+            mode="full",
+            git_range="main..HEAD",
+            output_dir="/tmp/test",
+            changed_files=SAMPLE_TEST_ONLY_PHP_FILES,
+            registry=registry,
+            commit_messages="",
+            diffstat={"added": 50, "removed": 10, "deleted_files": [], "renamed_files": []},
+        )
+        dispatch_map = {d["name"]: d for d in plan["agents"]}
+        assert dispatch_map["simplification-reviewer"]["status"] == "DISPATCH"
+
     def test_devils_advocate_dispatches_for_sql_migration(self, registry):
         """SQL migrations that look like new infrastructure should reach triage."""
         plan = build_dispatch_plan(

@@ -829,9 +829,9 @@ DOMAIN_CATALOG = {
         "exclude": _TEST_EXCLUDE,
     },
     "simplification": {
-        "description": "All production code for complexity analysis, excluding tests",
+        "description": "All code for complexity analysis, tests included",
         "include": _ext_re(_PROG_LANGS, _STYLE_LANGS, _QUERY_LANGS),
-        "exclude": _TEST_EXCLUDE,
+        "exclude": None,
     },
     "docs-drift": {
         "description": "Code and documentation files for drift detection",
