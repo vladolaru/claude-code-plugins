@@ -385,30 +385,8 @@
         "reviewer"
       ],
       "scope_flags": [],
-      "dispatch_class": "conditional",
-      "triage_criteria": [
-        "Files deleted or renamed",
-        "Significant code removal (removed > added)",
-        "Refactoring commits (extract, move, rename, consolidate, remove, delete)",
-        "Import/require statements added or removed",
-        "New files replacing or superseding existing ones"
-      ],
-      "triage_keywords": [
-        "refactor*",
-        "extract*",
-        "move*",
-        "rename*",
-        "consolidat*",
-        "unused",
-        "dead code"
-      ],
-      "triage_checks": [
-        "file_deletions",
-        "net_removal",
-        "has_new_source_files",
-        "has_import_changes"
-      ],
-      "focus": "Unused functions, orphaned imports, unreachable paths, code obsoleted by refactors — low value for PRs that only add net-new code without modifying or removing existing code",
+      "dispatch_class": "always",
+      "focus": "Unused functions, orphaned imports, unreachable paths, code obsoleted by refactors",
       "model_tier": "sonnet"
     },
     "a11y-reviewer": {

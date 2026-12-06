@@ -199,12 +199,47 @@ class TestVerificationMethodContract:
 class TestUnchangedCallerScopeContract:
     """A hunk that changes a function's contract puts the callers that relied
     on the old contract in scope, even in a file with no diff (fix 38ab4b6b),
-    and a debug-only log is a resilience gap, not detection (fix 993a2ca8)."""
+    and a debug-only log is a resilience gap, not detection (fix 993a2ca8).
+    Since 1.127.1 the caller is one case of a wider rule: anything a hunk
+    breaks, orphans or falsifies on a line the change did not touch."""
 
-    def test_protocol_has_unchanged_caller_exception(self):
-        assert "reaching an unchanged caller" in (
-            _agent_definition("shared/reviewer-protocol.md")
-        )
+    @pytest.mark.parametrize(
+        "case",
+        [
+            "contract the hunk changed",
+            "last caller",
+            "document",
+            "renamed or removed",
+            # What the reconciliator's scope step also lets through
+            # (WooCommerce #71556: a reset a base class now does for all).
+            "what the hunk now does",
+            # Both places an untouched line can be: the scope check marks
+            # either one out of scope when a finding is anchored there.
+            "a file with no diff",
+            "untouched line of a changed file",
+        ],
+    )
+    def test_protocol_exception_names_each_outside_consequence(self, case):
+        protocol = _agent_definition("shared/reviewer-protocol.md")
+        exception = protocol.partition(
+            "**Exception — a consequence of a changed hunk on a line the change did not touch.**"
+        )[2].partition("\n")[0]
+
+        assert case in exception
+
+    def test_reconciliator_judges_scope_by_cause_not_by_where_the_fix_lands(self):
+        """The rule has two readers: the reviewer who anchors a consequence at
+        the hunk that caused it, and the reconciliator who judges the finding.
+        A field run on 1.127.1 (WooCommerce PR #71556) dropped a correctly
+        anchored finding as out of scope because its fix landed in a file the
+        change did not touch."""
+        text = _agent_definition("review-reconciliator.md")
+        scope_step = text.partition("1. **Scope check")[2].partition("2. **Fact verification")[0]
+        out_of_scope_mark = text.partition("- **OUT OF SCOPE** —")[2].partition("\n")[0]
+
+        assert "line the change did not touch" in scope_step
+        assert "not a scope reason" in scope_step
+        assert "not caused by the diff" in out_of_scope_mark
 
     def test_reliability_observable_rule_rejects_debug_only_signal(self):
         text = _agent_definition("reliability-reviewer.md")

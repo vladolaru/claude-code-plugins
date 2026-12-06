@@ -361,9 +361,6 @@ def build_domain_counts(files: List[str]) -> Dict[str, int]:
     return counts
 
 
-# Test domain names — used to detect test-only file sets
-_TEST_DOMAINS = ("php-tests", "js-tests", "e2e-tests", "go-tests", "rust-test-dirs", "python-tests")
-
 # Agents excluded in quick review mode — lower-signal for small/low-risk PRs
 _QUICK_MODE_EXCLUDED_AGENTS = frozenset([
     "wp-architecture-reviewer",
@@ -403,14 +400,9 @@ _ABSTRACTION_SUFFIXES = (
 
 
 def is_test_file(filepath: str) -> bool:
-    """Check if a file matches any test domain pattern."""
-    for td in _TEST_DOMAINS:
-        if td not in DOMAIN_CATALOG:
-            continue
-        spec = DOMAIN_CATALOG[td]
-        if re.search(spec["include"], filepath):
-            return True
-    return False
+    """Whether a file is a test file, by the scope catalog's classifier: the
+    same one the production-code domains exclude by."""
+    return _scope_mod.is_test_file(filepath)
 
 
 # =============================================================================
@@ -854,7 +846,6 @@ _CHECK_SPECS = {
     "has_new_functions": {"reads_diff": True},
     "has_modified_signatures": {"reads_diff": True},
     "has_new_types": {"reads_diff": True},
-    "has_import_changes": {"reads_diff": True},
     "has_public_api_changes": {"reads_diff": True},
     "has_docblock_changes": {"reads_diff": True},
     "has_markup_changes": {"reads_diff": True},
@@ -867,7 +858,6 @@ _CHECK_SPECS = {
     "has_style_files": {"reads_diff": False},
     "has_template_files": {"reads_diff": False},
     "file_deletions": {"reads_diff": False},
-    "net_removal": {"reads_diff": False},
     "large_pr": {"reads_diff": False},
     "new_abstraction_files": {"reads_diff": False},
     "substantial_non_test_additions": {"reads_diff": False},
@@ -1352,41 +1342,6 @@ def _has_new_types(diff_text: str) -> bool:
     return _has_pattern_in_patch_lines(diff_text, ("+",), _TYPE_DEFINITION_PATTERNS)
 
 
-# Import/require/use statement lines (added or removed) — the dead-code
-# criterion 'Import/require statements added or removed'.
-_IMPORT_PATTERNS = (
-    re.compile(r"^import\s"),
-    re.compile(r"^from\s+\S+\s+import\s"),
-    re.compile(r"^use\s+[a-z\\]"),
-    re.compile(r"^using\s+[a-z]"),  # c#
-    re.compile(r"\brequire(_once)?\s*[\s(]\s*['\"]"),
-)
-
-
-# Multiline import-block openers: Go groups on parens, TS/JS named imports
-# and PHP group-use on braces.
-_IMPORT_PAREN_OPENERS = (
-    re.compile(r"^import\s*\($"),  # go import group
-    # python `from x import (` — the member lines carry no import token:
-    re.compile(r"^from\s+[\w.]+\s+import\s*\(\s*(#.*)?$"),
-)
-_IMPORT_BRACE_OPENERS = (
-    re.compile(r"^import\s+(type\s+)?\{"),  # ts/js named imports
-    re.compile(r"^use\s+[\w\\]+\\\{"),  # php group-use
-    re.compile(r"^use\s+[\w:]+::\{"),  # rust use group
-)
-
-
-def _has_import_changes(diff_text: str) -> bool:
-    if _has_pattern_in_patch_lines(diff_text, ("+", "-"), _IMPORT_PATTERNS):
-        return True
-    if _has_changed_lines_in_multiline_block(diff_text, _IMPORT_PAREN_OPENERS):
-        return True
-    return _has_changed_lines_in_multiline_block(
-        diff_text, _IMPORT_BRACE_OPENERS, "{", "}"
-    )
-
-
 def _spans_architectural_layers(domain_files: List[str], min_layers: int = 3) -> bool:
     """True when non-test domain files span >= min_layers distinct directories.
 
@@ -1523,12 +1478,6 @@ def _check_has_new_source_files(domain_files, diffstat, diff_text, in_scope_adde
     return None
 
 
-def _check_net_removal(domain_files, diffstat, diff_text, in_scope_added, min_lines):
-    if diffstat.get("removed", 0) > diffstat.get("added", 0):
-        return f"net removal ({diffstat['removed']} removed > {diffstat['added']} added)"
-    return None
-
-
 def _check_large_pr(domain_files, diffstat, diff_text, in_scope_added, min_lines):
     if len(domain_files) >= 20:
         return f"large change ({len(domain_files)} files in domain)"
@@ -1573,7 +1522,6 @@ _CHECK_RUNNERS: Dict[str, Callable] = {
     "substantial_non_test_additions": _check_substantial_non_test_additions,
     "file_deletions": _check_file_deletions,
     "has_new_source_files": _check_has_new_source_files,
-    "net_removal": _check_net_removal,
     "large_pr": _check_large_pr,
     "has_documentation_files": _check_has_documentation_files,
     "spans_architectural_layers": _check_spans_architectural_layers,
@@ -1600,8 +1548,6 @@ _CHECK_RUNNERS: Dict[str, Callable] = {
         _has_markup_changes, "markup emission in changed lines"),
     "has_new_types": _diff_detector_check(
         _has_new_types, "new class, interface, trait, or enum definition"),
-    "has_import_changes": _diff_detector_check(
-        _has_import_changes, "import/require statements added or removed"),
 }
 
 
@@ -1630,7 +1576,7 @@ def triage_conditional_agent(
        file paths, PR title/body, and patch text → DISPATCH
     4. Repository keyword match: triage_repository_keywords search repository
        identity only → DISPATCH
-    5. Agent-specific checks (dead-code: deletions, net removal, structural signals) → DISPATCH
+    5. Agent-specific checks (deletions, new files, structural signals) → DISPATCH
     5.5. Evidence gate: require_triage_keyword_match agents skip here when
        neither keywords nor checks fired → SKIPPED_TRIAGE
     6. Default: DISPATCH (conservative — when in doubt, dispatch)

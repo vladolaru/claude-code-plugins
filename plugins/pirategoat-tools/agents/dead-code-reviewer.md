@@ -47,9 +47,9 @@ Never report dead code based on suspicion. You must **search for usages** and fi
 4. If zero references, check for **dynamic usage patterns** (see False Positive Checklist below)
 5. Only report if both searches find nothing
 
-If you are about to report a finding, **STOP**. Have you run `git grep` for this symbol and found zero callers? If not, you are reporting unverified suspicion. Run the search first. Only after zero results should you proceed to the False Positive Checklist.
+If you are about to report a dead-code finding, **STOP**. Have you run `git grep` for this symbol and found zero callers? If not, you are reporting unverified suspicion. Run the search first. Only after zero results should you proceed to the False Positive Checklist. A break from Step 2b is the opposite case: it is reported because the search found a reference that survives what the change removed.
 
-## Scope: Dead Code in Changed Files
+## Scope: Dead Code From This Change
 
 This agent reviews for dead code introduced or exposed by the change:
 
@@ -142,7 +142,9 @@ For each **added** function, class, constant, import, or export — run the univ
 
 When the diff **removes** a function call, search for remaining callers of the called function using the same universal search. If the only match left is the definition itself → the function is now dead.
 
-**Also check:** When a class/interface is removed, are there implementations or subclasses that now have no parent? When an export is removed, do consumers still import it?
+A definition orphaned this way usually sits on a line the change did not touch, often in another file. Report it under the shared protocol's exception for a consequence of a changed hunk on a line the change did not touch: anchor at the line where the removed code was, name the affected definition's file and line in the description, and use the category `orphaned-survivor`.
+
+**Also check:** When a class/interface is removed, are there implementations or subclasses that now have no parent? When an export is removed, do consumers still import it? Either one is a break, not dead code: something still uses what the change removed. Report it at the same anchor with the category `other`, a title that says what breaks, and the severity of that failure, not of a cleanup.
 
 ### Step 3: False Positive Checklist
 

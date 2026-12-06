@@ -614,7 +614,7 @@ class TestReadSourceSnippets:
         refs = [{"file": "auth.py", "lines": [2]}]
         snippets = mod.read_source_snippets(
             refs, context_lines=1, git_root=str(tmp_path),
-            base_ref=base_ref, old_side_files={"auth.py"},
+            base_ref=base_ref, removals={"auth.py": [((2, 3), (1, 1))]},
         )
         # Should have both current and pre-change snippets
         assert "auth.py" in snippets
@@ -622,13 +622,23 @@ class TestReadSourceSnippets:
         assert "[pre-change] auth.py" in snippets
         assert "check_auth" in snippets["[pre-change] auth.py"]
 
-        # Without old_side_files, no [pre-change] snippet is produced —
+        # Without removals, no [pre-change] snippet is produced —
         # same repo, so the gate is the only thing that changed.
         without_flag = mod.read_source_snippets(
             refs, context_lines=1, git_root=str(tmp_path), base_ref=base_ref,
         )
         assert "auth.py" in without_flag
         assert "[pre-change] auth.py" not in without_flag
+
+    def test_a_removal_cited_at_its_new_place_reads_the_removed_lines(self, mod):
+        """Forty lines added above, one call removed at old line 250, which
+        is now after line 289. Cited by either number, the pre-change
+        snippet is read around old line 250; the cited number is not reused
+        as an old-file line, which would show code 39 lines further on."""
+        removals = [((250, 250), (289, 289))]
+        assert mod._pre_change_lines(289, removals) == [250]
+        assert mod._pre_change_lines(250, removals) == [250]
+        assert mod._pre_change_lines(120, removals) == []
 
 
 # ===========================================================================
@@ -675,8 +685,8 @@ class TestCheckScope:
 # ===========================================================================
 
 
-class TestFilterInScopeReferences:
-    """Tests for filter_in_scope_references() — security gate."""
+class TestFilterChangedFileReferences:
+    """Tests for filter_changed_file_references() — security gate."""
 
     def test_keeps_in_scope_references(self, mod):
         refs = [{"file": "src/auth.py", "lines": [10, 20]}]
@@ -684,7 +694,7 @@ class TestFilterInScopeReferences:
             "src/auth.py:10": "IN_SCOPE:in_hunk",
             "src/auth.py:20": "IN_SCOPE:near_hunk",
         }
-        result = mod.filter_in_scope_references(refs, annotations)
+        result = mod.filter_changed_file_references(refs, annotations)
         assert len(result) == 1
         assert result[0]["file"] == "src/auth.py"
         assert result[0]["lines"] == [10, 20]
@@ -695,25 +705,26 @@ class TestFilterInScopeReferences:
         way, since the verdict comes from the annotation, not the path."""
         refs = [{"file": "/etc/hosts", "lines": [1]}]
         annotations = {"/etc/hosts:1": "OUT_OF_SCOPE:file_not_in_diff"}
-        result = mod.filter_in_scope_references(refs, annotations)
+        result = mod.filter_changed_file_references(refs, annotations)
         assert result == []
 
-    def test_mixed_lines_keeps_only_in_scope(self, mod):
-        """A file with both in-scope and out-of-scope lines keeps only in-scope."""
-        refs = [{"file": "src/auth.py", "lines": [10, 200, 300]}]
+    def test_a_line_far_from_every_hunk_of_a_changed_file_keeps_its_snippet(self, mod):
+        """The reconciliator is told to check the snippet before dropping a
+        not_in_hunk finding; a rename-only file's lines stay unread."""
+        refs = [{"file": "src/auth.py", "lines": [10, 200]},
+                {"file": "src/moved.py", "lines": [5]}]
         annotations = {
             "src/auth.py:10": "IN_SCOPE:in_hunk",
             "src/auth.py:200": "OUT_OF_SCOPE:not_in_hunk",
-            "src/auth.py:300": "IN_SCOPE:near_hunk",
+            "src/moved.py:5": "OUT_OF_SCOPE:metadata_only",
         }
-        result = mod.filter_in_scope_references(refs, annotations)
-        assert len(result) == 1
-        assert result[0]["lines"] == [10, 300]
+        result = mod.filter_changed_file_references(refs, annotations)
+        assert result == [{"file": "src/auth.py", "lines": [10, 200]}]
 
     def test_missing_annotation_treated_as_out_of_scope(self, mod):
         """References without annotations are dropped (fail-closed)."""
         refs = [{"file": "unknown.py", "lines": [1]}]
-        result = mod.filter_in_scope_references(refs, {})
+        result = mod.filter_changed_file_references(refs, {})
         assert result == []
 
 
@@ -828,7 +839,7 @@ class TestParseDiffHunks:
         assert hunks["src/auth.py"] == [(10, 12), (10, 14)]
         # Three old-side lines were replaced by five: the old code is gone
         # and a finding about it needs the pre-change snippet.
-        assert deletions == {"src/auth.py"}
+        assert deletions == {"src/auth.py": [((10, 12), (10, 14))]}
 
     def test_parses_multiple_hunks(self, mod, monkeypatch):
         """Parses multiple hunks in one file."""
@@ -851,7 +862,7 @@ class TestParseDiffHunks:
         # Hunk 1: old_count=0 → skip old, new=(5,6)
         # Hunk 2: old_count=0 → skip old, new=(22,24)
         assert hunks["src/auth.py"] == [(5, 6), (22, 24)]
-        assert deletions == set()
+        assert deletions == {}
 
     def test_handles_single_line_hunk(self, mod, monkeypatch):
         """A single-line hunk (no count) parses correctly."""
@@ -870,13 +881,13 @@ class TestParseDiffHunks:
         )
         hunks, deletions = mod._parse_diff_hunks("abc..HEAD")
         assert hunks["src/a.py"] == [(5, 5)]
-        assert deletions == {"src/a.py"}  # the one old line was replaced
+        assert deletions == {"src/a.py": [((5, 5), (5, 5))]}  # the one old line was replaced
 
     def test_pure_deletion_covers_old_side_range(self, mod, monkeypatch):
         """A pure deletion hunk covers the full old-side range.
 
-        @@ -5,3 +5,0 @@ deletes old lines 5-7. Only old-side range stored
-        (new_count=0), covering all deleted lines as IN_SCOPE.
+        @@ -5,3 +5,0 @@ deletes old lines 5-7. The old-side range covers
+        every deleted line as IN_SCOPE.
         """
         diff_output = (
             "diff --git a/src/a.py b/src/a.py\n"
@@ -891,9 +902,40 @@ class TestParseDiffHunks:
             })()
         )
         hunks, deletions = mod._parse_diff_hunks("abc..HEAD")
-        # old=(5,7), new_count=0 → only old range
-        assert hunks["src/a.py"] == [(5, 7)]
+        # old=(5,7); new_count=0 → the old range plus a zero-width marker
+        # where the deletion sits in the new file.
+        assert hunks["src/a.py"] == [(5, 7), (5, 5)]
         assert "src/a.py" in deletions
+
+    def test_pure_deletion_is_in_scope_at_its_place_in_the_new_file(self, mod, monkeypatch):
+        """A removed line cited where it used to sit in the current file is
+        in scope even when earlier hunks shifted it away from its old number.
+
+        A reviewer reporting what a removal orphaned anchors at the removal.
+        Reading the file at HEAD, it cites the new-file position (289 or 290
+        here), which only an old-side range (250) left OUT_OF_SCOPE.
+        """
+        diff_output = (
+            "diff --git a/src/a.py b/src/a.py\n"
+            "--- a/src/a.py\n"
+            "+++ b/src/a.py\n"
+            "@@ -0,0 +1,40 @@\n"   # 40 lines added at the top
+            "@@ -250 +289,0 @@\n"  # one call deleted, now after new line 289
+        )
+        monkeypatch.setattr(
+            mod.subprocess, "run",
+            lambda *a, **kw: type("R", (), {
+                "returncode": 0, "stdout": diff_output, "stderr": ""
+            })()
+        )
+        hunks, _ = mod._parse_diff_hunks("abc..HEAD")
+        refs = [{"file": "src/a.py", "lines": [250, 289, 290, 320]}]
+        result = mod.check_scope(refs, ["src/a.py"], "abc..HEAD", diff_hunks=hunks)
+
+        assert result["src/a.py:250"] == "IN_SCOPE:in_hunk"
+        assert result["src/a.py:289"] == "IN_SCOPE:in_hunk"
+        assert result["src/a.py:290"] == "IN_SCOPE:near_hunk"
+        assert result["src/a.py:320"] == "OUT_OF_SCOPE:not_in_hunk"
 
     def test_replacement_hunk_covers_both_sides(self, mod, monkeypatch):
         """Replacement hunk where old > new stores both ranges separately.
@@ -942,7 +984,7 @@ class TestParseDiffHunks:
             })()
         )
         _hunks, deletions = mod._parse_diff_hunks("abc..HEAD")
-        assert deletions == {"src/auth.py"}
+        assert deletions == {"src/auth.py": [((5, 5), (5, 5))]}
 
     def test_git_failure_returns_empty(self, mod, monkeypatch):
         """Non-zero exit code returns empty tuple."""
@@ -954,7 +996,7 @@ class TestParseDiffHunks:
         )
         hunks, deletions = mod._parse_diff_hunks("bad..range")
         assert hunks == {}
-        assert deletions == set()
+        assert deletions == {}
 
 
 # ===========================================================================
