@@ -11,6 +11,7 @@ rule sits under. No test pins a sentence, so the prose stays free to be
 rewritten (`tests/TESTING.md`, on tests that read prose).
 """
 
+import inspect
 import json
 import re
 from pathlib import Path
@@ -619,3 +620,18 @@ class TestProcedureCallsTheScripts:
             assert f"`{severity}`" in covered, severity
         assert "`low`" not in covered
         assert "`findings_not_attempted`" in covered
+
+    def test_a_raw_settings_write_cannot_pass_as_the_prs_defect(self):
+        """Two testers once enabled a setting by writing one stored row,
+        which skipped the save path that copies it to sibling records; the
+        confirmer repeated the write and the reconciler blamed the PR for a
+        defect no merchant can reach. The testers are told to use the save
+        path, and the reconciler reads what each attack changed, under the
+        label its brief gives it."""
+        rules = RULES.read_text()
+        assert "**Change a setting through the product's own save path,**" in rules
+        reconciling = RECONCILING.read_text()
+        assert '"Changed for it"' in reconciling
+        assert "- Changed for it: " in inspect.getsource(result.reconcile_brief)
+        assert "`environment`" in _between(
+            reconciling, "**Read what each attack changed", "\n\n")

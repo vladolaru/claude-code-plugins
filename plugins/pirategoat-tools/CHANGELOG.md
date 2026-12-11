@@ -5,6 +5,13 @@ All notable changes to the pirategoat-tools plugin will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.127.2] - 2026-12-11
+
+### Fixed
+
+- `/pr-test` testers now change settings through the product's own save path rather than writing stored values directly, and the reconciler treats a defect that comes from such a direct write as the environment's, not the PR's.
+- When Stage Attacks contradicts Stage Testing on the same behaviour, it now compares their setups before putting the difference down to timing, and the reconciler does the same.
+
 ## [1.127.1] - 2026-12-06
 
 ### Fixed

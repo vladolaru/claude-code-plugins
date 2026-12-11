@@ -26,6 +26,8 @@ Anything local that you can put back, when a step or an attack needs it. The env
 
 Prefer the surface a merchant or a shopper would use: what they could do is the strongest evidence. Throwaway code comes next. Calling the product's code directly, a probe, is the last resort, for a condition nothing else reaches.
 
+**Change a setting through the product's own save path,** never by writing the stored value: not a database query, not a raw option or config write. The save path often does more than store one value (it copies it to other records, clears caches, calls a service), and a raw write skips that and leaves a state no user reaches. A defect seen in that state is the write's, not the PR's, and a second tester who repeats the write confirms it all the same. When no product surface reaches the setting, its own API or CLI is the save path. A raw write is for putting back a value you backed up, byte for byte, and for a condition that is itself the point of the attack; then the attack's `changes` says so.
+
 ## What every change costs
 
 You undo it, you check that you did, and you say what it was.
