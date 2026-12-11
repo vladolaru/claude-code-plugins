@@ -75,6 +75,8 @@ Perform each attack from the state the environment was in when you started, and 
 
 For every attack, record what you observed with exact values.
 
+**When your result contradicts Stage Testing's** on the same behaviour (its step showed something working that your attack shows broken, or the other way round), find out why before you write it down. Compare how each of you set up the store, the order of the changes and the role you used. Write the difference you found in `observed`, or that you found none. "Timing" or "a flaky load" is a finding only when a repeat shows it.
+
 A `reproduced` attack also carries:
 
 - **the defect, in one sentence** (`defect`): what goes wrong and for whom, so that someone who was not there would know it when they saw it ("A shopper whose payment check takes longer than 5 s is shown no payment method"). State the harm. Leave out how you reached it and what caused it. The second tester is asked whether this sentence is true, and nothing else, so details that may differ on a second visit (the wording on the page, a timing, a count) belong in `observed`. The sentence also names the defect in the report.

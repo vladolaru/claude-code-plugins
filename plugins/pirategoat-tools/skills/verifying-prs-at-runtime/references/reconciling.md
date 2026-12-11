@@ -24,6 +24,10 @@ A confirmed claim is a failure two testers saw: a failed testing step, or a repr
 
 You are the only one who judges cause. The stage that found the defect was told not to, and may have said in its observation what it saw; that is evidence for you to check against the diff, not a verdict.
 
+**Read what each attack changed (its "Changed for it" line) before you name a cause.** The confirmer repeats the first tester's changes, so a confirmation says nothing about them. A change that wrote stored product state directly (a database query, a raw option or config write) instead of through the product's own screen, API or CLI can create a state no user reaches. When the failure could come from that state, the cause is `environment`, and your reason names the write and what the save path would have done that it skipped. A tester who saw the same behaviour working after setting up the same thing the normal way is evidence for that. Where the raw write is the condition the attack set out to test, it is not a setup shortcut, and this does not apply.
+
+**When two testers' results disagree,** say a step passed where an attack on the same behaviour failed, compare their setups before you accept "timing" or "flaky" as the difference. A different setup is evidence; a guess at timing is not.
+
 When you cannot tell, the cause is `pr_change`. The other three excuse the PR from a change request, and `pre_existing` excuses it altogether: an older defect does not move the verdict at all. So each needs evidence you can point at. A doubt is not evidence.
 
 For `pre_existing`, also say how it is known, in `basis`. For every other cause `basis` is `null`.

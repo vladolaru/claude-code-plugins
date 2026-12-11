@@ -18,6 +18,9 @@ from pathlib import Path
 import pytest
 
 from pr_test import report, result
+from helpers.pr_test_drafts import (
+    attack, claims, cli, run_draft, stage_attacks, stage_testing, write_drafts,
+)
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]
 SKILL_DIR = PLUGIN_ROOT / "skills" / "verifying-prs-at-runtime"
@@ -619,3 +622,28 @@ class TestProcedureCallsTheScripts:
             assert f"`{severity}`" in covered, severity
         assert "`low`" not in covered
         assert "`findings_not_attempted`" in covered
+
+    def test_a_raw_settings_write_cannot_pass_as_the_prs_defect(self, run_dir):
+        """Two testers once enabled a setting by writing one stored row,
+        which skipped the save path that copies it to sibling records; the
+        confirmer repeated the write and the reconciler blamed the PR for a
+        defect no merchant can reach. The testers are told to use the save
+        path, and the reconciler reads what each attack changed, under the
+        label its brief gives it, with the change itself on that line."""
+        rules = RULES.read_text()
+        assert "**Change a setting through the product's own save path,**" in rules
+        reconciling = RECONCILING.read_text()
+        assert '"Changed for it"' in reconciling
+        assert "`environment`" in _between(
+            reconciling, "**Read what each attack changed", "\n\n")
+        write_drafts(
+            run_dir, run=run_draft(battle=True), stage_testing=stage_testing("pass"),
+            stage_attacks=stage_attacks(attack(
+                "A1", "reproduced", "medium",
+                changes=["Wrote the card gateway's settings row directly."])),
+            confirmation=claims(A1=True),
+        )
+        assert cli("reconcile", run_dir).returncode == 0
+        brief = (run_dir / "tmp" / result.RECONCILE_BRIEF).read_text()
+        assert ("- Changed for it: Wrote the card gateway's settings row directly."
+                in brief.splitlines())
