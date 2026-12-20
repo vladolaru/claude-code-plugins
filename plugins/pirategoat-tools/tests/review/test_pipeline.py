@@ -15,6 +15,10 @@ from helpers.pipeline_process import init_repo, run_pipeline
 from helpers.review_fixtures import canonical_findings_ledger
 from review.run_paths import run_tag
 
+# The tag of the run directory `20261220T141858Z-2d29`, spelled out so a
+# test does not derive its expectation from the code under test.
+RUN_TAG = "20261220t141858z_2d29"
+
 
 from helpers.review_fixtures import artifact_file as _artifact  # noqa: E402
 
@@ -1055,9 +1059,15 @@ class TestStep6DispatchAgents:
         assert mod._codex_task_name("security-reviewer", "2d29") == "security_reviewer_2d29"
         assert mod._codex_task_name("decision-reviewer", "2d29", 2) == "decision_reviewer_2d29_2"
         long = "repo-" + "x" * 80 + "-reviewer"
-        name = mod._codex_task_name(long, "2d29", 2)
-        assert len(name) <= 64 and name.endswith("_2d29_2")
-        assert name != mod._codex_task_name("repo-" + "y" * 80 + "-reviewer", "2d29", 2)
+        name = mod._codex_task_name(long, RUN_TAG, 2)
+        assert len(name) <= 64 and name.endswith(f"_{RUN_TAG}_2")
+        assert name != mod._codex_task_name("repo-" + "y" * 80 + "-reviewer", RUN_TAG, 2)
+
+    def test_no_built_in_agent_name_is_shortened_by_a_full_run_tag(self, mod):
+        for path in mod.AGENTS_DIR.glob("*.md"):
+            name = mod._codex_task_name(path.stem, RUN_TAG, 2)
+            assert len(name) <= 64, name
+            assert name.startswith(path.stem.replace("-", "_") + "_"), name
 
     @pytest.mark.parametrize("segment,expected", [
         ("code_reviewer", 1), ("code_reviewer_2d29", 1), ("code_reviewer_2d29_2", 2),
@@ -1072,7 +1082,7 @@ class TestStep6DispatchAgents:
         assert mod.codex_task_attempt(mod._codex_task_name(long, "2d29", 2), long, "2d29") == 2
 
     def _render(self, mod, tmp_path, step, config):
-        """Render step 6, 8 or 10 in a run directory whose tag is `2d29`."""
+        """Render step 6, 8 or 10 in a run directory whose tag is `RUN_TAG`."""
         output_dir = tmp_path / "20261220T141858Z-2d29"
         output_dir.mkdir(exist_ok=True)
         state = {
@@ -1099,11 +1109,11 @@ class TestStep6DispatchAgents:
         text = self._codex_briefing(mod, tmp_path, step)
         assert "`fork_turns` set to `none`" in text
         assert "nothing but your message" in text
-        assert "_2d29`" in text and "Do not pass `agent_type`" in text
+        assert f"_{RUN_TAG}`" in text and "Do not pass `agent_type`" in text
 
     def test_codex_critic_retry_uses_a_new_task_name(self, mod, tmp_path):
         text = self._codex_briefing(mod, tmp_path, 10)
-        assert "decision_reviewer_2d29_2" in text and "followup_task" in text
+        assert f"decision_reviewer_{RUN_TAG}_2" in text and "followup_task" in text
 
     def test_codex_spawn_passes_the_effort_the_definition_sets(self, mod, tmp_path):
         assert mod.agent_effort("code-reviewer") == "high"

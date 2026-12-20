@@ -102,20 +102,24 @@ SESSION_ID_RE = re.compile(r"[A-Za-z0-9._-]+")
 
 
 def run_tag(output_dir: str | Path) -> str:
-    """Return four lowercase hex characters that tell this run from others.
+    """Return a tag that tells this run from others, made of `[a-z0-9_]` only.
 
-    For a run directory this module allocated (its name matches
-    `RUN_ID_RE`) the tag is the name's random suffix. Any other directory,
-    such as the bare output directory pirategoat-bot passes, gets the first
-    four hex characters of the SHA-256 of its absolute path, so the same
-    directory always yields the same tag. Codex task names carry it so a
-    second review in one Codex thread never reuses a task name.
+    Codex task names carry it, and Codex refuses a second spawn under a
+    task name already used in the thread, so the tag must differ between
+    any two runs. For a run directory this module allocated (its name
+    matches `RUN_ID_RE`) the tag is the whole run id, lowercased with `-`
+    replaced by `_` (`20261220T141858Z-2d29` gives `20261220t141858z_2d29`):
+    the four-hex suffix alone is unique only within one timestamp, so two
+    runs can share it, while the whole id carries the allocator's own
+    uniqueness. Any other directory, such as the bare output directory
+    pirategoat-bot passes, gets the first 12 hex characters of the SHA-256
+    of its absolute path, so the same directory always yields the same tag.
     """
     name = Path(output_dir).name
     if RUN_ID_RE.match(name):
-        return name[-4:]
+        return name.lower().replace("-", "_")
     absolute = os.path.abspath(os.fspath(output_dir))
-    return hashlib.sha256(absolute.encode("utf-8")).hexdigest()[:4]
+    return hashlib.sha256(absolute.encode("utf-8")).hexdigest()[:12]
 
 
 def state_root() -> Path:

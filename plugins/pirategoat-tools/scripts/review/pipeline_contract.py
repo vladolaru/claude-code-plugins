@@ -42,8 +42,9 @@ def _codex_task_name(agent_name, run_tag="", attempt=1):
 
     Codex refuses a second spawn under a task name already used in the same
     thread, so a name must be unique per run and per attempt. With
-    `run_tag` (the run's four-hex tag from `run_paths.run_tag()`, passed as
-    a plain string) the name gains `_<run_tag>`, and `_<attempt>` when
+    `run_tag` (the run's tag from `run_paths.run_tag()`, such as
+    `20261220t141858z_2d29`, passed as a plain string) the name gains
+    `_<run_tag>`, and `_<attempt>` when
     `attempt > 1`; without a tag it is the bare agent name and `attempt` is
     ignored. The 64-character limit covers the whole name: an agent part
     too long for the room left is shortened and suffixed with a digest of

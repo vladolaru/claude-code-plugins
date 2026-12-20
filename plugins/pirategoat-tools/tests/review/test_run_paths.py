@@ -169,10 +169,14 @@ class TestTargetDir:
             run_paths.target_dir("nope", "/r", "t")
 
 
-def test_run_tag_is_the_run_directory_suffix_or_a_stable_hash(tmp_path):
-    assert run_paths.run_tag(tmp_path / "20261220T141858Z-2d29") == "2d29"
+def test_run_tag_is_the_whole_run_id_or_a_stable_hash(tmp_path):
+    """Two runs can share the four-hex suffix, so the tag is the whole id."""
+    assert run_paths.run_tag(tmp_path / "20261220T141858Z-2d29") == "20261220t141858z_2d29"
+    assert run_paths.run_tag(tmp_path / "20261220T110101Z-2d29") != run_paths.run_tag(
+        tmp_path / "20261220T120101Z-2d29"
+    )
     bare = run_paths.run_tag(tmp_path / "bot-output")
-    assert re.fullmatch(r"[0-9a-f]{4}", bare) and bare == run_paths.run_tag(tmp_path / "bot-output")
+    assert re.fullmatch(r"[0-9a-f]{12}", bare) and bare == run_paths.run_tag(tmp_path / "bot-output")
 
 
 class TestAllocateRunDir:
