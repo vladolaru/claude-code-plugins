@@ -56,13 +56,9 @@ ONE_RESPONSE = {
 
 
 def _times(usage, count):
-    """`count` responses of `usage`, summed: the sum of none carries no
-    reasoning count, since no response recorded one."""
-    return {
-        key: value * count
-        for key, value in usage.items()
-        if count or key != "reasoning_output_tokens"
-    }
+    """`count` responses of `usage`, summed: the sum of none carries a
+    reasoning count of 0, since it spent no output."""
+    return {key: value * count for key, value in usage.items()}
 
 
 def _record(response_id, timestamp, **counters):

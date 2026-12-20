@@ -6419,10 +6419,10 @@ class TestTerminationOnAgentRows:
         ]
 
 
-def _response_with(effort: str | None, thinking: int | None, message_id: str, output: int = 20) -> dict:
+def _response_with(effort: str | None, thinking: object, message_id: str, output: int = 20) -> dict:
     """An assistant response as Claude Code records one: the effort it ran at
     on the entry itself, and the thinking tokens inside its usage."""
-    usage = _usage(1, output)
+    usage = _usage(1 if output else 0, output)
     if thinking is not None:
         usage["output_tokens_details"] = {"thinking_tokens": thinking}
     entry = _assistant(usage=usage, message_id=message_id)
@@ -6439,12 +6439,19 @@ def _response_with(effort: str | None, thinking: int | None, message_id: str, ou
         pytest.param([("high", 1), ("medium", 1)], "mixed", 2, id="two-efforts"),
         pytest.param([(None, 1), (None, 1)], None, 2, id="no-effort-recorded"),
         pytest.param([("High; rm -rf", 1)], None, 1, id="an-effort-that-is-not-a-safe-token"),
+        pytest.param([("high", 10), ("high", None, 0)], "high", 10,
+                     id="a-response-with-no-output-and-no-count-leaves-the-count-standing"),
+        pytest.param([("high", 10), ("high", 290, 0)], "high", None,
+                     id="a-count-above-no-output-is-missing-not-short"),
+        pytest.param([("high", 10), ("high", "7", 0)], "high", None,
+                     id="a-damaged-count-is-not-taken-for-no-count"),
     ],
 )
 def test_an_agents_effort_and_reasoning_count_are_read_from_its_responses(tmp_path, responses, effort, reasoning):
     """The effort is the one value its responses recorded, or `mixed`; the
     reasoning count is a part of `output_tokens`, kept only when every
-    response recorded one, in the row and in the run's total alike."""
+    response carried a usable one (a response with no output and no count
+    carries 0), in the row and in the run's total alike."""
     sessions = tmp_path / "sessions"
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -6455,7 +6462,8 @@ def test_an_agents_effort_and_reasoning_count_are_read_from_its_responses(tmp_pa
         _result("reviewer", structured={"agentId": "rev-1"}),
     ])
     _write_jsonl(sessions / "effort" / "subagents" / "agent-rev-1.jsonl", [
-        _response_with(value, thinking, f"m-{index}") for index, (value, thinking) in enumerate(responses)
+        _response_with(value, thinking, f"m-{index}", *rest)
+        for index, (value, thinking, *rest) in enumerate(responses)
     ])
 
     payload = enrich_run_transcript(
@@ -6465,7 +6473,7 @@ def test_an_agents_effort_and_reasoning_count_are_read_from_its_responses(tmp_pa
     [row] = payload["agent_usage"]
     assert row["effort"] == effort
     assert payload["orchestrator_effort"] == "high"
-    assert row["usage"]["output_tokens"] == 20 * len(responses)
+    assert row["usage"]["output_tokens"] == sum((rest or [20])[0] for _, _, *rest in responses)
     assert row["usage"].get("reasoning_output_tokens") == reasoning
     assert payload["usage"].get("reasoning_output_tokens") == (None if reasoning is None else reasoning + 1)
     assert ("reasoning_output_tokens" in payload["usage"]) is (reasoning is not None)

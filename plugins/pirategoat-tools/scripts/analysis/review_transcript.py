@@ -42,7 +42,6 @@ from run_payload import (  # noqa: E402
     Dispatch,
     SessionFacts,
     _aware_timestamp,
-    _empty_usage,
     _is_poll_outcome,
     _is_search_miss,
     _operation,
@@ -51,6 +50,7 @@ from run_payload import (  # noqa: E402
     _safe_model,
     _safe_token,
     _session_effort,
+    _sum_usage,
     _usage_from_counts,
     _usage_totals,
     analyze_calls,
@@ -1274,11 +1274,11 @@ def _entry_usage(entry: dict[str, Any]) -> dict[str, int] | None:
 
     The reasoning count is `usage.output_tokens_details.thinking_tokens`,
     a part of `output_tokens` (at most it on 3,734 of 3,734 subagent
-    responses checked on 2026-12-21). A record without it (the harness's
-    synthetic API-error entries, and a few real responses) or with one
-    that is not an exact non-negative integer has no reasoning count; its
-    other counts stand, so a damaged optional field never invalidates
-    them.
+    responses checked on 2026-12-21), passed as recorded or as None when
+    the record has none (the harness's synthetic API-error entries, and a
+    few real responses): `_usage_from_counts` decides what the map
+    carries, so a damaged value drops the reasoning count without being
+    mistaken for no count, and the other counts stand.
     """
     if entry.get("type") != "assistant":
         return None
@@ -1292,12 +1292,7 @@ def _entry_usage(entry: dict[str, Any]) -> dict[str, int] | None:
         return _INVALID_USAGE
     details = raw.get("output_tokens_details")
     thinking = details.get("thinking_tokens") if isinstance(details, dict) else None
-    return _usage_from_counts(
-        **counts,
-        reasoning_output_tokens=(
-            thinking if type(thinking) is int and thinking >= 0 else None
-        ),
-    )
+    return _usage_from_counts(**counts, reasoning_output_tokens=thinking)
 
 
 def _effort(entries: Iterable[dict[str, Any]]) -> str | None:
@@ -1547,7 +1542,7 @@ def analyze_orchestrator_steps(
     """Path-based stage analysis bounded by one manifest run window."""
     window = _run_window(manifest)
     if window is None:
-        return {"unattributed": _empty_usage()}, False
+        return {"unattributed": _sum_usage(())}, False
     entries, parse_gap, time_gap = _bounded_jsonl_entries(main_session, window)
     stages, timeline_complete = _analyze_orchestrator_entry_steps(entries, manifest)
     return stages, timeline_complete and not parse_gap and not time_gap

@@ -288,13 +288,9 @@ def _codex_time(seconds: int) -> str:
 
 
 def _times(usage: dict, count: int) -> dict:
-    """`count` responses of `usage`, summed: the sum of none carries no
-    reasoning count, since no response recorded one."""
-    return {
-        key: value * count
-        for key, value in usage.items()
-        if count or key != "reasoning_output_tokens"
-    }
+    """`count` responses of `usage`, summed: the sum of none carries a
+    reasoning count of 0, since it spent no output."""
+    return {key: value * count for key, value in usage.items()}
 
 
 def _codex_child_id(number: int) -> str:
@@ -484,13 +480,13 @@ def test_both_hosts_measure_a_run_into_the_same_keys(tmp_path):
         }, 16)
         ended = _at(_reasoned(_assistant(usage=_usage(1, 1))), 16)
         ended["message"]["stop_reason"] = "end_turn"
-        # A synthetic API-error entry records no thinking count; it is given
-        # one here so the reasoning key reaches every level on both hosts.
-        api_error = _at(_reasoned({
+        # A synthetic API-error entry, as Claude Code writes it: no output and
+        # no thinking count, which leaves the session's count standing.
+        api_error = _at({
             "type": "assistant", "isApiErrorMessage": True, "apiErrorStatus": 529, "error": "overloaded",
             "message": {"role": "assistant", "model": "<synthetic>", "stop_reason": "stop_sequence",
                         "content": [], "usage": _usage(0, 0)},
-        }, thinking=0), 17)
+        }, 17)
         transcript.write("".join(json.dumps(entry) + "\n" for entry in (failing, failed, ended, api_error)))
     codex_run, codex_root = _seed_codex_run(tmp_path / "codex")
 
@@ -553,9 +549,9 @@ class TestRowsCarryEvidenceCounts:
 
     def test_effort_and_reasoning_ride_on_each_row_and_their_sums(self):
         """A sum holds the reasoning count only when every map summed into it
-        that has output carried one: the model whose row lacks it loses it,
-        the others keep theirs, and the orchestrator's comes from its
-        steps, a step with no response among them."""
+        carried one: the model whose row lacks it loses it, the others keep
+        theirs, and the orchestrator's comes from its steps, among them a
+        step with no response, whose count is 0."""
         def reasoned(output, reasoning=None):
             usage = {**_usage(1, output), "effective_input_tokens": 1}
             if reasoning is not None:
@@ -575,7 +571,9 @@ class TestRowsCarryEvidenceCounts:
                 "available": True, "agent_usage": rows, "orchestrator_effort": "xhigh",
                 "correlation": {"expected_count": 3}, "warnings": [],
                 "orchestrator_usage_by_step": {
-                    "unattributed": {**_usage(0, 0), "effective_input_tokens": 0},
+                    "unattributed": {
+                        **_usage(0, 0), "effective_input_tokens": 0, "reasoning_output_tokens": 0,
+                    },
                     "1": reasoned(6, 1), "2": reasoned(2, 2),
                 },
                 "completeness": {"orchestrator_data": True},

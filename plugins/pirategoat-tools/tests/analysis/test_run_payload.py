@@ -166,38 +166,101 @@ def test_the_sessions_effort_reaches_the_orchestrator_and_each_measured_row(run)
     assert efforts == {MEASURED: "mixed", MISSING: None}
 
 
-def _response(output: int, reasoning: int | None = None) -> dict[str, int]:
-    return run_payload._usage_from_counts(1, 0, 0, output, reasoning)
+def _response(output: int, reasoning: object = None, tokens: int = 1) -> dict[str, int]:
+    return run_payload._usage_from_counts(tokens, 0, 0, output, reasoning)
 
 
 @pytest.mark.parametrize(
     "responses,total_reasoning,bucket_reasoning",
     [
-        pytest.param([], None, {}, id="no-response-is-no-count-not-zero"),
+        pytest.param([], 0, {}, id="no-response-spent-no-reasoning"),
         pytest.param([(_response(5, 2), "a"), (_response(4, 0), "a")], 2, {"a": 2},
                      id="every-response-carried-one"),
         pytest.param([(_response(5, 2), "a"), (_response(4), "b")], None, {"a": 2, "b": None},
-                     id="a-response-without-one-leaves-its-sums-without"),
+                     id="a-response-with-output-and-no-count-leaves-its-sums-without"),
         pytest.param([(_response(5, 2), "a"), (_response(4, 1), None)], 3, {"a": 2},
                      id="a-response-in-no-bucket-still-counts-in-the-total"),
         pytest.param([(_response(5, 6), "a")], None, {"a": None},
                      id="a-count-above-the-output-is-no-count"),
-        pytest.param([(_response(5, 2), "a"), (_response(0), "a")], 2, {"a": 2},
-                     id="a-response-with-no-output-leaves-the-count-standing"),
+        pytest.param([(_response(5, 2), "a"), (_response(0, tokens=0), "a")], 2, {"a": 2},
+                     id="a-response-with-no-output-and-no-count-leaves-the-count-standing"),
+        pytest.param([(_response(5, 2), "a"), (_response(0, 290, tokens=0), "a")], None,
+                     {"a": None}, id="a-count-above-no-output-leaves-every-sum-without"),
+        pytest.param([(_response(5, 2), "a"), (_response(0, 290, tokens=0), "b")], None,
+                     {"a": 2, "b": None}, id="the-unusable-count-vetoes-only-its-own-bucket"),
+        pytest.param([(_response(5, 2), "a"), (_response(0, -1, tokens=0), "a")], None,
+                     {"a": None}, id="a-negative-count-is-recorded-and-unusable"),
     ],
 )
 def test_a_usage_sum_carries_the_reasoning_count_only_when_every_response_did(
     responses, total_reasoning, bucket_reasoning
 ):
-    """The reasoning count is a part of the output, never added to it, and a
-    sum holds it only when every response summed into it that produced
-    output recorded one."""
+    """The reasoning count is a part of the output, never added to it, and
+    a sum holds it only when every response summed into it carried a
+    usable one: a response with no output and no count carries 0, and an
+    unusable recorded count makes every sum the response enters, per
+    model and per step too, lose the key (missing, never short)."""
     total, by_model = run_payload._usage_totals(responses)
+    steps, _ = run_payload.usage_by_step(
+        [(None, None, usage) for usage, _ in responses], {}
+    )
 
     assert total.get(REASONING) == total_reasoning
     assert (REASONING in total) is (total_reasoning is not None)
     assert {model: usage.get(REASONING) for model, usage in by_model.items()} == bucket_reasoning
+    assert steps["unattributed"].get(REASONING) == total_reasoning
     assert total["output_tokens"] == sum(usage["output_tokens"] for usage, _ in responses)
+
+
+def test_each_step_sums_its_own_responses_by_the_same_rule():
+    """A step keeps its count when another step's response vetoes, and a
+    step with no response carries 0, which leaves its run's count
+    standing."""
+    manifest = {
+        "run": {"id": "run-1", "started_at": "2026-12-01T10:00:00Z",
+                "ended_at": "2026-12-01T11:00:00Z"},
+        "steps": [
+            {"event": "step", "run_id": "run-1", "step": 2, "timestamp": "2026-12-01T10:20:00Z"},
+            {"event": "step", "run_id": "run-1", "step": 3, "timestamp": "2026-12-01T10:40:00Z"},
+            {"event": "step", "run_id": "run-1", "step": 4, "timestamp": "2026-12-01T10:41:00Z"},
+        ],
+    }
+    at = run_payload._aware_timestamp
+    records = [
+        (at("2026-12-01T10:10:00Z"), "r1", _response(5, 2)),
+        (at("2026-12-01T10:30:00Z"), "r2", _response(5, 3)),
+        (at("2026-12-01T10:31:00Z"), "r3", _response(0, 290, tokens=0)),
+        (at("2026-12-01T10:50:00Z"), "r4", _response(4, 1)),
+    ]
+
+    steps, complete = run_payload.usage_by_step(records, manifest)
+
+    assert complete is True
+    assert {step: usage.get(REASONING) for step, usage in steps.items()} == {
+        "unattributed": 0, "1": 2, "2": None, "3": 0, "4": 1,
+    }
+    assert REASONING not in run_payload._sum_usage(steps.values())
+    assert run_payload._sum_usage(
+        usage for step, usage in steps.items() if step != "2"
+    )[REASONING] == 3
+
+
+@pytest.mark.parametrize(
+    "sums,reasoning",
+    [
+        pytest.param([(_response(5, 2),), ()], 2, id="an-empty-sum-leaves-a-count-standing"),
+        pytest.param([(_response(5, 2),), (_response(0, 290, tokens=0),)], None,
+                     id="a-vetoed-sum-with-no-output-still-vetoes"),
+        pytest.param([(_response(5, 2),), (_response(4),)], None,
+                     id="a-sum-without-a-count-vetoes"),
+    ],
+)
+def test_a_sum_of_sums_keeps_every_veto(sums, reasoning):
+    """A sum that lost the count is a map without the key, so summing it
+    again (the payload total over its sessions, a snapshot over its
+    rows) loses it too, even when it recorded no output."""
+    inner = [run_payload._sum_usage(responses) for responses in sums]
+    assert run_payload._sum_usage(inner).get(REASONING) == reasoning
 
 
 def test_a_duplicate_session_is_ignored_without_a_row(run):

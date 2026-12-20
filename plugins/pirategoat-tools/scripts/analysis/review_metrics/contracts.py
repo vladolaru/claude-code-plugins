@@ -171,8 +171,8 @@ _USAGE_FIELDS = (
 )
 # The optional sixth key (`run_payload.REASONING_OUTPUT_TOKENS`): the part of
 # `output_tokens` spent reasoning, present only when every response summed
-# into the map that produced output recorded it. Absent reads as not
-# recorded, never as 0.
+# into the map carried a usable count. Absent means a response's count is
+# missing, never 0.
 _REASONING_USAGE_FIELD = "reasoning_output_tokens"
 _CHANGED_FILES_FIELD = _MANIFEST_SECTIONS_CONTRACT.CHANGED_FILES
 _REVIEWABLE_FILES_FIELD = _MANIFEST_SECTIONS_CONTRACT.REVIEWABLE_FILES

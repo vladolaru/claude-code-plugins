@@ -46,12 +46,11 @@ def _sum_usage(values: Iterable[object]) -> dict[str, int] | None:
     """The sum of usage maps, or None when there is none or any is not a
     valid map. The reasoning count follows `run_payload._sum_usage`'s rule,
     mirrored here because this package does not import the producer: the
-    sum carries it when at least one map does and every map without it has
-    no output (a step with no response is such a map)."""
+    sum carries it only when every map does, so a stored sum that lost it
+    makes every sum it enters lose it too."""
     total = _empty_usage()
     summed = False
-    reasoning: int | None = None
-    vetoed = False
+    reasoning: int | None = 0
     for value in values:
         usage = _safe_usage(value)
         if usage is None:
@@ -59,13 +58,11 @@ def _sum_usage(values: Iterable[object]) -> dict[str, int] | None:
         summed = True
         for field in _USAGE_FIELDS:
             total[field] += usage[field]
-        if _REASONING_USAGE_FIELD in usage:
-            reasoning = (reasoning or 0) + usage[_REASONING_USAGE_FIELD]
-        elif usage["output_tokens"]:
-            vetoed = True
+        count = usage.get(_REASONING_USAGE_FIELD)
+        reasoning = None if reasoning is None or count is None else reasoning + count
     if not summed:
         return None
-    if reasoning is not None and not vetoed:
+    if reasoning is not None:
         total[_REASONING_USAGE_FIELD] = reasoning
     return total
 

@@ -181,8 +181,8 @@ _USAGE_FIELDS = (
 )
 # The optional sixth key (`run_payload.REASONING_OUTPUT_TOKENS`): the part of
 # `output_tokens` spent reasoning, present only when every response summed
-# into the map that produced output recorded it; absent reads as not
-# recorded.
+# into the map carried a usable count; absent means a response's count is
+# missing, never 0.
 _REASONING_USAGE_FIELD = "reasoning_output_tokens"
 # Mirrors `run_payload._SAFE_TOKEN`, the grammar an effort token passes in
 # the analysis package: the manifest is the upload surface, so a snapshot

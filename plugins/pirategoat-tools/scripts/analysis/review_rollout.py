@@ -157,8 +157,8 @@ every run whose window holds its start.
   (`run_payload.usage_by_step()`). A record whose counters cannot be
   read or map to a negative count makes the usage invalid, which the
   assembly reports as a parse gap. A record's `reasoning_output_tokens`
-  is the map's reasoning count (`run_payload._usage_from_counts`); a
-  record without it has none.
+  is passed to `run_payload._usage_from_counts`, which decides what the
+  response's map carries.
 - Effort: the `effort` of each `turn_context` in the entries the usage
   is read from (`codex_rollout.turn_efforts()`), the orchestrator's
   window or a child's entries up to its end, so the effort and the usage
@@ -284,8 +284,9 @@ def snapshot_usage(counters: dict[str, int]) -> dict[str, int] | None:
     to the cache, so the non-cached input is what is left after both;
     `cached_input_tokens` is the cache read and `cache_write_input_tokens`
     the cache creation. `output_tokens` already includes the reasoning
-    tokens, which are not added again: `reasoning_output_tokens` is the
-    map's reasoning count, absent when the record carries none. None when
+    tokens, which are not added again: `reasoning_output_tokens` is passed
+    as recorded, or None when the record carries none, and
+    `_usage_from_counts` decides what the map carries. None when
     the non-cached input would be negative: counters that contradict each
     other are not a count.
     """

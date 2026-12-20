@@ -36,9 +36,10 @@ For the author of a second source:
   `usage_by_step()` is the exception: it takes the raw per-record
   triples and de-duplicates by response id itself.
 - The source passes `_usage_from_counts()` a response's reasoning count
-  when its host recorded one, and None when it did not; it never
-  substitutes a zero. Every sum is `_sum_usage()`'s, which keeps the
-  count only when every map summed that has output carried it.
+  as its host recorded it, unusable values included, and None when the
+  host recorded none; it never substitutes a zero. Every sum is
+  `_sum_usage()`'s, which keeps the count only when every map summed
+  carries a usable one.
 - The source reads each response's reasoning effort, as its host recorded
   it, over the same entries its usage is read from, and hands the values
   to `_session_effort()` for `SessionFacts.effort`.
@@ -61,7 +62,8 @@ What this module owns:
   (`_repo_relative_cwd`), the step timeline (`_manifest_step_timeline`,
   `usage_by_step()`);
 - usage: one response's usage map (`_usage_from_counts`, which defines
-  each key), the empty map and the one sum (`_empty_usage`,
+  each key), the counted keys, the one validity rule of the reasoning
+  count, and the one sum (`_empty_usage`, `_reasoning_count`,
   `_sum_usage`), a session's totals from its responses
   (`_usage_totals`), and the model-name grammar its per-model keys pass
   (`_safe_model`);
@@ -164,7 +166,7 @@ whether any was seen. Each response is counted once: a response the
 host records as several records sharing one response id is counted by
 its last record, which replaces the earlier ones rather than adding to
 them. A usage dict has the five keys of `_empty_usage()` and, when
-every response summed into it that produced output recorded one, a sixth,
+every response summed into it carried a usable one, a sixth,
 `reasoning_output_tokens`; each is defined by `_usage_from_counts`. The
 rest of the result is `tool_calls`, `unresolved_calls`, `tool_failures`
 (one row per failure), `artifact_writes` (the builder attempts),
@@ -529,19 +531,19 @@ _RUN_ALLOCATION = re.compile(r"run_paths\.py[\"']?\s+allocate(?:-pr-test)?(?![\w
 
 # The sixth usage key: the part of `output_tokens` the model spent
 # reasoning. Never added to `output_tokens` or to any total, and present in
-# a map only when every response summed into it that produced output
-# recorded the count (`_sum_usage`).
+# a sum only when every map summed into it carried a usable count
+# (`_sum_usage`).
 REASONING_OUTPUT_TOKENS = "reasoning_output_tokens"
 # A session whose responses recorded more than one effort.
 MIXED_EFFORT = "mixed"
 
 
 def _empty_usage() -> dict[str, int]:
-    """The sum of no response: a zero map of the five counted keys, in the
-    key order the payload carries; each key is defined by
-    `_usage_from_counts`. It carries no reasoning count, because no
-    response recorded one: a session with no response reads "not
-    recorded", never "0 reasoning tokens"."""
+    """A zero map of the five counted keys, in the key order the payload
+    carries; each key is defined by `_usage_from_counts`. The keys every
+    usage map has, and the accumulator `_sum_usage` starts from. Not the
+    sum of no response, which is `_sum_usage(())` and also carries a
+    reasoning count of 0."""
     return {
         "input_tokens": 0,
         "cache_creation_input_tokens": 0,
@@ -556,7 +558,7 @@ def _usage_from_counts(
     cache_creation_input_tokens: int,
     cache_read_input_tokens: int,
     output_tokens: int,
-    reasoning_output_tokens: int | None = None,
+    reasoning_output_tokens: object = None,
 ) -> dict[str, int]:
     """One response's usage map from its token counts.
 
@@ -566,14 +568,26 @@ def _usage_from_counts(
     - `output_tokens`: all output, reasoning included.
     - `effective_input_tokens`, derived: input + cache creation + cache
       read, every input token the response processed.
-    - `reasoning_output_tokens` (`REASONING_OUTPUT_TOKENS`), only when the
-      host recorded it: how many of `output_tokens` the model spent
-      reasoning. A part of the output, never added to it or to any total.
-      Left out when the source passes None (the host recorded no count,
-      or one it cannot read), and when it exceeds `output_tokens`: a part
-      larger than its whole is not a count. Claude Code wrote that for 2
-      of 82,503 main-session responses on 2026-12-21, each a response
-      whose last record reset `output_tokens` to 0.
+    - `reasoning_output_tokens` (`REASONING_OUTPUT_TOKENS`): how many of
+      `output_tokens` the model spent reasoning. A part of the output,
+      never added to it or to any total. The source passes the value the
+      host recorded, whatever it is, or None when the host recorded none.
+
+    The reasoning key is how this map tells `_sum_usage` whether its
+    response's count is known:
+
+    - a usable recorded count (`_reasoning_count`) is kept;
+    - a response with no output and no recorded count gets 0, because the
+      count is a part of the output: nothing of nothing is exactly 0, so
+      the map can enter a sum without dropping the sum's count. Claude
+      Code's synthetic API-error entries are such responses (65 of 65 in
+      40 main sessions on 2026-12-21 recorded no output and no count);
+    - a recorded value that is not a usable count is left out, and so is
+      the count of a response with output that recorded none. A map
+      without the key makes every sum it enters lose it (missing, never
+      short). Claude Code recorded a count above the output for 2 of
+      82,503 main-session responses on 2026-12-21: one whose last record
+      reset `output_tokens` to 0, and one that recorded 0 throughout.
 
     Each of the four counts is an exact non-negative integer. A source
     that finds one it cannot read as one reports the response's usage
@@ -588,9 +602,24 @@ def _usage_from_counts(
             input_tokens + cache_creation_input_tokens + cache_read_input_tokens
         ),
     }
-    if reasoning_output_tokens is not None and reasoning_output_tokens <= output_tokens:
-        usage[REASONING_OUTPUT_TOKENS] = reasoning_output_tokens
+    if reasoning_output_tokens is None and output_tokens == 0:
+        usage[REASONING_OUTPUT_TOKENS] = 0
+    elif (count := _reasoning_count(reasoning_output_tokens, output_tokens)) is not None:
+        usage[REASONING_OUTPUT_TOKENS] = count
     return usage
+
+
+def _reasoning_count(value: object, output_tokens: object) -> int | None:
+    """`value` when it is a usable reasoning count of a map whose output is
+    `output_tokens`: an exact integer from 0 to that output (a part
+    larger than its whole is not a count). None otherwise, absent
+    included. The one validity rule: the stored-map readers in
+    `review_metrics/` reach it through `contracts`, and
+    `manifest_sections._safe_usage_map`, which cannot import this
+    package, mirrors it under a parity test."""
+    if type(value) is not int or type(output_tokens) is not int:
+        return None
+    return value if 0 <= value <= output_tokens else None
 
 
 def _safe_token(value: object) -> str | None:
@@ -602,32 +631,31 @@ def _safe_model(value: object) -> str | None:
 
 
 def _sum_usage(usages: Iterable[dict[str, int]]) -> dict[str, int]:
-    """The sum of usage maps: the one way any two are added.
+    """The sum of usage maps: the one way any two are added, response maps
+    and stored sums alike (`review_metrics/usage.py` sums stored maps with
+    this, through `contracts`).
 
     The five counted keys add. The reasoning count is all or nothing: the
-    sum carries it when at least one map carries it and every map without
-    it has no output, because a sum that left out the count of a response
-    that produced output would read as a measured total. A map with no
-    output has no reasoning either (the count is a part of the output),
-    so it adds nothing and leaves the count standing. That is what makes
-    `_empty_usage()` the sum's identity: it has no reasoning count of its
-    own, so a session or a step with no response reads "not recorded",
-    never "0 reasoning tokens", yet summing it into a total that has one
-    keeps the total's. Claude Code's synthetic API-error entries, which
-    record no count and no output (65 of 65 in 40 main sessions on
-    2026-12-21), leave their session's count standing the same way.
+    sum carries it only when every map summed carries a usable one
+    (`_reasoning_count`), because a sum that left out one response's
+    count would read as a measured total that is short. The mechanism is
+    the key alone, so every map stays a plain dict of integers:
+    `_usage_from_counts` gives a response with no output and no recorded
+    count a count of 0, which adds nothing, and leaves the key out of a
+    response whose count is unknown or unusable, which makes every sum it
+    enters lose the key. A sum that lost it is itself a map without the
+    key, so the loss carries through every sum of sums, a stored one
+    included. The sum of no map carries 0: a step or a session with no
+    response spent no output, so none of it was reasoning.
     """
     total = _empty_usage()
-    reasoning: int | None = None
-    vetoed = False
+    reasoning: int | None = 0
     for usage in usages:
         for key in total:
             total[key] += usage[key]
-        if REASONING_OUTPUT_TOKENS in usage:
-            reasoning = (reasoning or 0) + usage[REASONING_OUTPUT_TOKENS]
-        elif usage["output_tokens"]:
-            vetoed = True
-    if reasoning is not None and not vetoed:
+        count = _reasoning_count(usage.get(REASONING_OUTPUT_TOKENS), usage["output_tokens"])
+        reasoning = None if reasoning is None or count is None else reasoning + count
+    if reasoning is not None:
         total[REASONING_OUTPUT_TOKENS] = reasoning
     return total
 
@@ -643,7 +671,7 @@ def _usage_totals(
     response in the total and in no bucket). The per-model map is sorted
     by model name. Each is a `_sum_usage()`, so the total and each bucket
     carry the reasoning count only when every response summed into it
-    that produced output did: a bucket keeps its own when a response in
+    carried a usable one: a bucket keeps its own when a response in
     another one lacks it.
     """
     responses = list(responses)
