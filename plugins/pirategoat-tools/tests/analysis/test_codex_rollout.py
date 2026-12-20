@@ -486,6 +486,300 @@ def test_window_boundary_is_inclusive_on_both_ends(tmp_path):
     assert [m.thread_id for m in found] == ["edge"]
 
 
+def _event_line(payload_type, timestamp="2026-08-18T16:01:00.000Z", **fields):
+    payload = {"type": payload_type}
+    payload.update(fields)
+    return json.dumps({"timestamp": timestamp, "type": "event_msg", "payload": payload})
+
+
+def _counters(**overrides):
+    counters = {
+        "input_tokens": 100,
+        "cached_input_tokens": 80,
+        "cache_write_input_tokens": 0,
+        "output_tokens": 7,
+        "reasoning_output_tokens": 3,
+        "total_tokens": 107,
+    }
+    counters.update(overrides)
+    return {key: value for key, value in counters.items() if value is not None}
+
+
+def _record(response_id="resp-1", timestamp="2026-08-18T16:01:10.000Z", **counter_overrides):
+    """A token_usage_record entry as a dict; one model response's usage."""
+    return {
+        "timestamp": timestamp,
+        "type": "token_usage_record",
+        "payload": {
+            "model": "gpt-6.3-astra",
+            "response_id": response_id,
+            "thread_id": "thread-1",
+            "session_id": "sess-1",
+            "turn_id": "turn-1",
+            "root_turn_id": "turn-1",
+            "usage": _counters(**counter_overrides),
+        },
+    }
+
+
+def _started(turn_id, initiating_agent_path=None, parent_turn_id=None, timestamp="2026-08-18T16:01:00.000Z"):
+    return _event_line(
+        "task_started",
+        timestamp=timestamp,
+        turn_id=turn_id,
+        started_at=1_787_068_860,
+        turn_attribution={
+            "turn_id": turn_id,
+            "root_turn_id": turn_id,
+            "parent_turn_id": parent_turn_id,
+            "initiating_agent_path": initiating_agent_path,
+            "turn_trigger": "user",
+        },
+    )
+
+
+def _function_call(name, arguments, call_id, output):
+    call = {
+        "timestamp": "2026-08-18T16:01:20.000Z",
+        "type": "response_item",
+        "payload": {
+            "type": "function_call",
+            "name": name,
+            "namespace": "collaboration",
+            "arguments": json.dumps(arguments),
+            "call_id": call_id,
+        },
+    }
+    result = {
+        "timestamp": "2026-08-18T16:01:21.000Z",
+        "type": "response_item",
+        "payload": {"type": "function_call_output", "call_id": call_id, "output": output},
+    }
+    return [json.dumps(call), json.dumps(result)]
+
+
+def _write_lines(path, lines):
+    path.write_text("\n".join(lines) + "\n")
+    return path
+
+
+def _own(path):
+    return list(codex_rollout.iter_own_entries(path))
+
+
+@pytest.mark.parametrize(
+    "overrides,expected",
+    [
+        pytest.param(
+            {"forked_from_id": "thread-root", "subagent_history_start_ordinal": 4,
+             "history_mode": "paginated", "multi_agent_version": "v2"},
+            ("thread-root", 4, "paginated", "v2"),
+            id="forked-child",
+        ),
+        pytest.param({}, (None, 0, "", ""), id="fields-absent"),
+    ],
+)
+def test_thread_meta_reads_fork_and_history_fields(tmp_path, overrides, expected):
+    path = _write_lines(tmp_path / "rollout-meta.jsonl", [_meta_line(**overrides)])
+
+    meta = codex_rollout.read_thread_meta(path)
+
+    assert (meta.forked_from_id, meta.own_start_ordinal, meta.history_mode, meta.multi_agent_version) == expected
+
+
+def test_a_forked_child_reads_only_its_own_entries(tmp_path):
+    """A fork opens with its parent's history, ending in the parent's aborted turn."""
+    lines = [
+        _meta_line(id="child", forked_from_id="thread-root", subagent_history_start_ordinal=4),
+        _meta_line(id="thread-root"),
+        _started("parent-turn"),
+        _event_line("turn_aborted", turn_id="parent-turn", reason="interrupted"),
+        _started("child-turn", initiating_agent_path="/root", parent_turn_id="parent-turn"),
+        _event_line("task_complete", turn_id="child-turn"),
+    ]
+    entries = [dict(json.loads(line), ordinal=index) for index, line in enumerate(lines)]
+    path = _write_lines(tmp_path / "rollout-fork.jsonl", [json.dumps(entry) for entry in entries])
+
+    own = _own(path)
+
+    assert [entry["ordinal"] for entry in own] == [4, 5]
+    assert [(turn.turn_id, turn.ending) for turn in codex_rollout.own_turns(own)] == [("child-turn", "task_complete")]
+
+
+def test_a_truncated_last_line_is_yielded_as_none(tmp_path):
+    path = tmp_path / "rollout-live.jsonl"
+    path.write_text(_meta_line() + "\n" + _started("turn-1") + "\n" + '{"timestamp": "2026-08-18T16:0')
+
+    own = _own(path)
+
+    assert own[-1] is None
+    assert own[0]["payload"]["type"] == "task_started"
+
+
+def test_scan_totals_the_per_response_records_across_a_compaction(tmp_path):
+    """After a compaction the last token_count keeps the pre-compaction total."""
+    compacted = {"timestamp": "2026-08-18T16:01:12.000Z", "type": "compacted", "payload": {"message": ""}}
+    path = _write_lines(
+        tmp_path / "rollout-compacted.jsonl",
+        [
+            _meta_line(),
+            json.dumps(_record("resp-1", input_tokens=100, cached_input_tokens=80, total_tokens=107)),
+            json.dumps(_record("resp-2", input_tokens=50, cached_input_tokens=40, total_tokens=57)),
+            json.dumps(compacted),
+            _token_line(107),
+        ],
+    )
+
+    scan = codex_rollout.scan_thread(path)
+
+    assert (scan.total_tokens, scan.input_tokens, scan.cached_input_tokens) == (164, 150, 120)
+
+
+@pytest.mark.parametrize(
+    "entry,expected_counters",
+    [
+        pytest.param(_record(), _counters(), id="valid-record"),
+        pytest.param(_record(output_tokens=None), None, id="missing-output-tokens"),
+        pytest.param(_record(input_tokens=-1), None, id="negative-counter"),
+        pytest.param(json.loads(_token_line(100)), None, id="not-a-record"),
+    ],
+)
+def test_response_usage(entry, expected_counters):
+    usage = codex_rollout.response_usage(entry)
+
+    if expected_counters is None:
+        assert usage is None
+    else:
+        assert (usage.response_id, usage.model, usage.turn_id) == ("resp-1", "gpt-6.3-astra", "turn-1")
+        assert usage.counters == expected_counters
+        assert usage.timestamp is not None
+
+
+@pytest.mark.parametrize(
+    "initiating_agent_path,parent_turn_id,human",
+    [
+        pytest.param("/root", "parent-turn", False, id="agent-started"),
+        pytest.param(None, None, True, id="human-started"),
+    ],
+)
+def test_turn_says_whether_a_human_started_it(tmp_path, initiating_agent_path, parent_turn_id, human):
+    path = _write_lines(
+        tmp_path / "rollout-human.jsonl",
+        [_meta_line(), _started("turn-1", initiating_agent_path, parent_turn_id)],
+    )
+
+    [turn] = codex_rollout.own_turns(_own(path))
+
+    assert turn.human is human
+
+
+@pytest.mark.parametrize(
+    "end_lines,ending,error",
+    [
+        pytest.param(
+            [_event_line("task_complete", turn_id="turn-1",
+                         error={"codex_error_info": "server_overloaded", "message": "busy"})],
+            "task_complete", "server_overloaded", id="completed-with-error",
+        ),
+        pytest.param(
+            [_event_line("task_complete", turn_id="turn-1",
+                         error={"codex_error_info": {"http_connection_failed": {"http_status_code": 401}}})],
+            "task_complete", "http_connection_failed", id="completed-with-dict-error",
+        ),
+        pytest.param(
+            [_event_line("turn_aborted", turn_id="turn-1", reason="interrupted")],
+            "turn_aborted_interrupted", None, id="aborted",
+        ),
+        pytest.param([], "turn_open", None, id="no-end-entry"),
+    ],
+)
+def test_turn_ending_and_error(tmp_path, end_lines, ending, error):
+    path = _write_lines(tmp_path / "rollout-end.jsonl", [_meta_line(), _started("turn-1"), *end_lines])
+
+    [turn] = codex_rollout.own_turns(_own(path))
+
+    assert (turn.ending, turn.error) == (ending, error)
+
+
+@pytest.mark.parametrize(
+    "command,script",
+    [
+        pytest.param(["/bin/zsh", "-lc", "cat a.txt"], "cat a.txt", id="login-shell"),
+        pytest.param(["git", "status"], "git status", id="bare-argv"),
+    ],
+)
+def test_commands(tmp_path, command, script):
+    path = _write_lines(
+        tmp_path / "rollout-commands.jsonl",
+        [
+            _meta_line(),
+            _item_line("CommandExecution", command=command, cwd="/work/project", exit_code=1,
+                       aggregated_output="cat: a.txt: No such file or directory\n"),
+            _item_line("CommandExecution", command=command, cwd="/work/project", exit_code=0),
+        ],
+    )
+
+    first, second = codex_rollout.commands(_own(path))
+
+    assert (first["script"], first["cwd"], first["exit_code"]) == (script, "/work/project", 1)
+    assert first["output"] == "cat: a.txt: No such file or directory\n"
+    assert first["timestamp"] is not None
+    assert second["output"] is None
+
+
+def test_other_tool_items(tmp_path):
+    path = _write_lines(
+        tmp_path / "rollout-tools.jsonl",
+        [
+            _meta_line(),
+            _item_line("FileChange", status="failed", changes={"/w/a.py": {"type": "update"}}),
+            _item_line("McpToolCall", status="completed", result={"content": []}),
+            _item_line("McpToolCall", status="completed", result={"content": [], "isError": True}),
+            _item_line("Extension", kind="web.search", query="q"),
+            _item_line("Extension", kind="clock.sleep", durationMs=10),
+        ],
+    )
+
+    items = [(item["name"], item["failed"]) for item in codex_rollout.other_tool_items(_own(path))]
+
+    assert items == [("apply_patch", True), ("mcp", False), ("mcp", True), ("web_search", False)]
+
+
+def test_spawn_requests_include_a_refused_spawn(tmp_path):
+    """A refused spawn writes no child, so only the call says it was asked for."""
+    path = _write_lines(
+        tmp_path / "rollout-spawns.jsonl",
+        [
+            _meta_line(),
+            *_function_call("spawn_agent", {"task_name": "code_reviewer", "message": "go"}, "call-1",
+                            json.dumps({"task_name": "code_reviewer"})),
+            *_function_call("spawn_agent", {"task_name": "code_reviewer", "message": "again"}, "call-2",
+                            "agent path already exists"),
+            *_function_call("wait_agent", {"timeout_ms": 1000}, "call-3", "{}"),
+        ],
+    )
+
+    assert codex_rollout.spawn_requests(_own(path)) == ["code_reviewer", "code_reviewer"]
+
+
+def test_child_spawns(tmp_path):
+    path = _write_lines(
+        tmp_path / "rollout-children.jsonl",
+        [
+            _meta_line(),
+            _item_line("SubAgentActivity", kind="started", agent_thread_id="child-1",
+                       agent_path="/root/code_reviewer", model="gpt-6.3-astra", reasoning_effort="high"),
+            _item_line("SubAgentActivity", kind="completed", agent_thread_id="child-1",
+                       agent_path="/root/code_reviewer"),
+        ],
+    )
+
+    [spawn] = codex_rollout.child_spawns(_own(path))
+
+    assert (spawn.thread_id, spawn.agent_path, spawn.model) == ("child-1", "/root/code_reviewer", "gpt-6.3-astra")
+    assert spawn.started_at is not None
+
+
 def test_limit_zero_returns_nothing(tmp_path):
     """`if limit else` treated 0 as "unlimited" and returned every thread."""
     today = date(2026, 8, 22)

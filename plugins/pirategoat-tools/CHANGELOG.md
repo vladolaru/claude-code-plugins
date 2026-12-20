@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A Codex run no longer records Claude model tiers for its reviewers.
 - A run whose usage could not be measured now says why in the manifest and in the step 9 note.
+- The Codex session tools now total a thread's tokens from its per-response records, which no longer undercounts a compacted thread.
 
 ## [1.128.1] - 2026-12-20
 

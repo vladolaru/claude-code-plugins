@@ -5,15 +5,45 @@ Codex stores one conversation thread per JSONL file at
 ~/.codex/sessions/YYYY/MM/DD/rollout-{timestamp}-{thread-id}.jsonl.
 Line 1 is a `session_meta` entry carrying the thread's identity, its
 working directory, and — for subagents — its position in the thread tree.
+Every line is `{"timestamp", "type", "payload"}` plus an integer
+`ordinal`, 0-based and equal to the line's index in every rollout
+checked (CLI 0.147.0 and later).
 
-This module is the only place that knows the rollout schema. It is the
-foundation for the planned codex_session_analyzer.py and
-codex_session_metrics.py CLIs.
+This module is the only place that knows the rollout schema, and it
+imports nothing from the other analysis modules. Two kinds of caller use
+it:
+
+- the session tools (codex_session_analyzer.py, codex_session_metrics.py):
+  discovery, `scan_thread()` and `build_tree()`;
+- a run measurement, which reads one thread's own entries
+  (`iter_own_entries()`) and passes them to the readers below it:
+  `response_usage()` per entry, `own_turns()`, `child_spawns()`,
+  `spawn_requests()`, `commands()` and `other_tool_items()`. Each reader
+  takes any iterable of entries, skips the `None` a parse gap yields, and
+  documents the entry types and fields it reads.
+
+A forked subagent's rollout opens with a copy of its parent's history
+(the parent's `session_meta` on line 2, then the parent's turns up to the
+spawn, often ending in a `turn_aborted` with the parent's turn id). The
+child's own entries start at `subagent_history_start_ordinal`; that is
+why the run readers take `iter_own_entries()`'s output, not the raw file.
+
+Spawn requests are readable. A `spawn_agent` call is a `response_item`
+of type `function_call` with `name` `spawn_agent` (namespace
+`collaboration`) whose `arguments` is a JSON string carrying `task_name`
+(99 of 99 calls in the own entries of the 2026-12-20 rollouts; none was
+issued from inside an `exec` script). The host's answer is the matching
+`function_call_output`: JSON `{"task_name": ...}` for a started child
+(96 of the 99), short plain text for a refused one (3), and the parents
+hold 96 `SubAgentActivity` `started` items. The call itself records
+`status` `completed` either way, so `spawn_requests()` counts what was
+asked for and `child_spawns()` what started.
 """
 
 from __future__ import annotations
 
 import json
+import shlex
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -37,10 +67,30 @@ DEFAULT_LIMIT = 20
 class ThreadMeta:
     """Identity and tree position of one Codex thread, from its line 1.
 
-    A session is resumed by writing a NEW root rollout that keeps the original
-    session_id but takes a fresh thread id, so one session_id commonly maps to
-    many root rollouts (4920 roots across 631 sessions in the sampled corpus).
-    The original root is the one where session_id == thread_id.
+    A root's thread id is its session id (2,020 of 2,020 roots on disk at
+    2026-12-20), and every subagent carries its root's session_id. A
+    continued session appends to the same rollout: the one continued
+    thread on disk gained its next turn in place, with no new
+    `session_meta`, under a newer CLI, so line 1's `cli_version` need not
+    hold for the whole file. The older claim that a resume writes a new
+    root rollout under the same session_id matches no rollout on disk
+    (0 roots with thread id != session id); `build_tree()` still collapses
+    such roots should one appear.
+
+    The four fork and history fields come from line 1's payload:
+
+    - `forked_from_id`: the thread this one was forked from, or None. Set
+      only on forked subagents, where it equals the spawning parent.
+    - `own_start_ordinal`: `subagent_history_start_ordinal`, the ordinal of
+      the thread's first own entry after the copied parent history; 0 when
+      absent (an unforked thread) or not a non-negative integer.
+    - `history_mode`: `paginated` on every rollout from CLI 0.174 on,
+      `legacy` on some older ones; "" when absent.
+    - `multi_agent_version`: `v2` or `disabled` on spawned subagents; ""
+      when absent. A root's line 1 does not carry it (10 of 10 roots on
+      2026-12-20): a root's value is on its `turn_context` entries
+      (`v2` on 20 of 20 of them that day), which this line-1 reader does
+      not read.
     """
 
     thread_id: str
@@ -54,6 +104,10 @@ class ThreadMeta:
     cli_version: str
     path: Path
     mtime: float
+    forked_from_id: str | None = None
+    own_start_ordinal: int = 0
+    history_mode: str = ""
+    multi_agent_version: str = ""
     is_active: bool = False
 
 
@@ -107,10 +161,12 @@ def read_thread_meta(path: Path) -> ThreadMeta | None:
         thread_id=payload.get("id") or "",
         session_id=payload.get("session_id") or "",
         # Two distinct relations, deliberately not merged. The spawn-block value
-        # means "the thread that spawned me"; the payload-level value on a root
-        # means "the thread I was resumed from". Real data is dominated by the
-        # second: 4047 of 4290 resumed roots carry it, so a single merged field
-        # would answer "who spawned this?" with a resume pointer most of the time.
+        # means "the thread that spawned me". The payload-level value meant
+        # "the thread I was resumed from" on the resumed roots older CLIs
+        # wrote; today no root carries it, and it sits on spawned subagents
+        # (equal to the spawn parent) and on `/review` subagents (their only
+        # parent link). Merging the two would still answer "who spawned
+        # this?" with a resume pointer on that older data.
         spawn_parent_thread_id=spawn.get("parent_thread_id"),
         resumed_from_thread_id=payload.get("parent_thread_id"),
         cwd=payload.get("cwd") or "",
@@ -120,7 +176,23 @@ def read_thread_meta(path: Path) -> ThreadMeta | None:
         cli_version=payload.get("cli_version") or "",
         path=path,
         mtime=path.stat().st_mtime if path.exists() else 0.0,
+        forked_from_id=_text_or_none(payload.get("forked_from_id")),
+        own_start_ordinal=_count_or_none(payload.get("subagent_history_start_ordinal")) or 0,
+        history_mode=_text_or_none(payload.get("history_mode")) or "",
+        multi_agent_version=_text_or_none(payload.get("multi_agent_version")) or "",
     )
+
+
+def _text_or_none(value) -> str | None:
+    """A non-empty string as itself; anything else as None."""
+    return value if isinstance(value, str) and value else None
+
+
+def _count_or_none(value) -> int | None:
+    """A non-negative integer as itself; a bool, a float or anything else as None."""
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
 
 
 def _day_dirs(sessions_dir: Path, since_days: int, today: date) -> Iterator[Path]:
@@ -291,8 +363,88 @@ def _parse_timestamp(value) -> datetime | None:
         return None
 
 
+USAGE_COUNTERS = (
+    "input_tokens",
+    "cached_input_tokens",
+    "cache_write_input_tokens",
+    "output_tokens",
+    "reasoning_output_tokens",
+    "total_tokens",
+)
+
+
+@dataclass
+class ResponseUsage:
+    """One model response's usage, from a `token_usage_record` entry.
+
+    `counters` holds the six `USAGE_COUNTERS` of the record's `usage`
+    block. Measured on every record at CLI 0.174 and later (51,400
+    records): `input_tokens` includes `cached_input_tokens`,
+    `output_tokens` includes `reasoning_output_tokens`, `total_tokens` is
+    input plus output, and `cache_write_input_tokens` is always 0. The sum
+    of a thread's `usage` blocks equals its last `thread_token_usage` in
+    every rollout checked, a compacted one included; a compaction request
+    is a response with its own record.
+    """
+
+    response_id: str
+    model: str | None
+    turn_id: str | None
+    timestamp: datetime | None
+    counters: dict[str, int]
+
+
+def response_usage(entry: dict) -> ResponseUsage | None:
+    """The usage of one response, or None.
+
+    Reads a top-level `token_usage_record` entry: its `timestamp`, and from
+    its payload `response_id`, `model`, `turn_id` and the `usage` block
+    (not `turn_token_usage` or `thread_token_usage`, which are running
+    sums). Returns None for any other entry, and for a record whose
+    `response_id` is not a non-empty string or whose `usage` lacks one of
+    the six counters or holds one that is not a non-negative integer, so a
+    caller never sums a counter it could not read. `model` is set on every
+    record from CLI 0.174.0 and on none before it; `turn_id` and `model`
+    are None when absent.
+    """
+    if not isinstance(entry, dict) or entry.get("type") != "token_usage_record":
+        return None
+    payload = entry.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    response_id = _text_or_none(payload.get("response_id"))
+    usage = payload.get("usage")
+    if response_id is None or not isinstance(usage, dict):
+        return None
+    counters = {}
+    for name in USAGE_COUNTERS:
+        value = _count_or_none(usage.get(name))
+        if value is None:
+            return None
+        counters[name] = value
+    return ResponseUsage(
+        response_id=response_id,
+        model=_text_or_none(payload.get("model")),
+        turn_id=_text_or_none(payload.get("turn_id")),
+        timestamp=_parse_timestamp(entry.get("timestamp")),
+        counters=counters,
+    )
+
+
 def scan_thread(path: Path, keep_items: bool = False) -> ThreadScan:
     """Walk a rollout once, collecting counts, timing, model, and token totals.
+
+    Token totals are the sum of the per-response `token_usage_record`
+    counters (`response_usage()`), each response counted once by its
+    `response_id` (a repeat replaces the earlier record; none occurs on
+    disk). A record `response_usage()` rejects is skipped, so a rollout
+    with one reads low by that response. Only a rollout with no valid
+    record (CLIs before 0.153.2, or a thread that never got a response)
+    falls back to the last `event_msg/token_count` `total_token_usage`,
+    which is cumulative. That fallback undercounts after a compaction: the
+    `token_count` written after one keeps the pre-compaction total and
+    leaves out the compaction request (lower than the records' sum in 70 of
+    853 threads at CLI 0.174 and later).
 
     Only finished rollouts give trustworthy results; a live file grows while
     being read. discover_threads() filters those out before you get here.
@@ -301,6 +453,7 @@ def scan_thread(path: Path, keep_items: bool = False) -> ThreadScan:
     first_ts: datetime | None = None
     last_ts: datetime | None = None
     last_usage: dict = {}
+    responses: dict[str, dict[str, int]] = {}
 
     with path.open("r", encoding="utf-8", errors="replace") as handle:
         for line in handle:
@@ -320,6 +473,12 @@ def scan_thread(path: Path, keep_items: bool = False) -> ThreadScan:
             if stamp is not None:
                 first_ts = first_ts or stamp
                 last_ts = stamp
+
+            if entry.get("type") == "token_usage_record":
+                usage = response_usage(entry)
+                if usage is not None:
+                    responses[usage.response_id] = usage.counters
+                continue
 
             payload = entry.get("payload")
             if not isinstance(payload, dict):
@@ -370,10 +529,353 @@ def scan_thread(path: Path, keep_items: bool = False) -> ThreadScan:
     if first_ts and last_ts:
         scan.duration_seconds = (last_ts - first_ts).total_seconds()
 
-    scan.total_tokens = last_usage.get("total_tokens", 0)
-    scan.cached_input_tokens = last_usage.get("cached_input_tokens", 0)
-    scan.input_tokens = last_usage.get("input_tokens", 0)
+    if responses:
+        totals = {
+            name: sum(counters[name] for counters in responses.values())
+            for name in ("total_tokens", "cached_input_tokens", "input_tokens")
+        }
+    else:
+        totals = last_usage
+    scan.total_tokens = totals.get("total_tokens", 0)
+    scan.cached_input_tokens = totals.get("cached_input_tokens", 0)
+    scan.input_tokens = totals.get("input_tokens", 0)
     return scan
+
+
+def iter_own_entries(path: Path) -> Iterator[dict | None]:
+    """The thread's own entries, in file order, as parsed dicts.
+
+    Skips line 1 (the thread's `session_meta`, read by `read_thread_meta()`)
+    and every entry whose position is below `ThreadMeta.own_start_ordinal`,
+    which drops a forked child's copy of its parent's history (the
+    parent's `session_meta`, turns and `turn_aborted`, which holds no usage
+    records). An entry's position is its `ordinal` when that is a
+    non-negative integer, otherwise its 0-based line index; the two agree
+    on every rollout checked. A start ordinal is 0 when line 1 does not
+    carry one or cannot be read.
+
+    Yields None for an own line that does not parse as a JSON object, so a
+    caller can tell a parse gap from the end of the file; a None as the
+    last item is a half-written last line, normal while the thread is
+    still being written. Blank lines are skipped. The file is read lazily
+    and stays open until the iterator is exhausted or closed.
+    """
+    meta = read_thread_meta(path)
+    start = meta.own_start_ordinal if meta is not None else 0
+    with path.open("r", encoding="utf-8", errors="replace") as handle:
+        for index, line in enumerate(handle):
+            if index == 0:
+                continue
+            text = line.strip()
+            if not text:
+                continue
+            try:
+                entry = json.loads(text)
+            except (json.JSONDecodeError, ValueError):
+                entry = None
+            if not isinstance(entry, dict):
+                if index >= start:
+                    yield None
+                continue
+            ordinal = _count_or_none(entry.get("ordinal"))
+            if (ordinal if ordinal is not None else index) < start:
+                continue
+            yield entry
+
+
+TURN_OPEN = "turn_open"
+TURN_COMPLETE = "task_complete"
+TURN_ABORTED_PREFIX = "turn_aborted_"
+# The token a reader writes for a recorded value it cannot read: an error
+# that is present but not in a known shape, an abort with no reason.
+UNRECOGNIZED = "unrecognized"
+
+
+@dataclass
+class Turn:
+    """One turn of a thread, from its `task_started` and its end entry.
+
+    `ending` is `task_complete`, `turn_aborted_<reason>` or `turn_open`
+    (no end entry yet). `error` is the failure token of a completed turn,
+    None when the turn recorded no error.
+    """
+
+    turn_id: str
+    started_at: datetime | None
+    human: bool
+    ending: str
+    error: str | None
+
+
+def _event(entry) -> dict | None:
+    """The payload of an `event_msg` entry, or None."""
+    if not isinstance(entry, dict) or entry.get("type") != "event_msg":
+        return None
+    payload = entry.get("payload")
+    return payload if isinstance(payload, dict) else None
+
+
+def _error_token(error) -> str | None:
+    """The `codex_error_info` token of a `task_complete.error`.
+
+    The string form (`server_overloaded`, `cyber_policy`, `other` and
+    others) is returned as is; the dict form
+    (`{"http_connection_failed": {"http_status_code": 401}}`) by its single
+    key. An error present in any other shape is UNRECOGNIZED, never None,
+    so a failed turn is not read as a clean one.
+    """
+    if error is None:
+        return None
+    info = error.get("codex_error_info") if isinstance(error, dict) else None
+    if isinstance(info, str) and info:
+        return info
+    if isinstance(info, dict) and len(info) == 1:
+        (key,) = info
+        if isinstance(key, str) and key:
+            return key
+    return UNRECOGNIZED
+
+
+def own_turns(entries) -> list[Turn]:
+    """The turns the entries start, in the order they started.
+
+    Reads `event_msg` entries of type `task_started`, `task_complete` and
+    `turn_aborted`, matched by `payload.turn_id`; an entry without a turn
+    id, a repeated `task_started` and an end entry for a turn these
+    entries did not start are ignored, and a turn's first end entry is its
+    ending. Pass `iter_own_entries()`'s output: a forked child's copied
+    history holds its parent's turns, often ending in a `turn_aborted`
+    with the parent's turn id.
+
+    - `started_at` is the `task_started` entry's timestamp (millisecond
+      precision; the payload's own `started_at` is whole epoch seconds).
+    - `human` is True when the payload's `turn_attribution` is a dict whose
+      `initiating_agent_path` and `parent_turn_id` are both null. An
+      agent-started turn has `initiating_agent_path` `/root` and a
+      `parent_turn_id`. `turn_trigger` `user` does not mean a human (517
+      `user`-triggered turns at CLI 0.174 and later were started by
+      `/root`), so it is not read. A turn with no `turn_attribution` (CLIs
+      before 0.162.0) is not human, since nothing says who started it.
+    - `ending` for an abort is `turn_aborted_` plus its `reason`;
+      `interrupted` is the only reason on disk (162 of 162 at 0.174 and
+      later), and a missing one reads `turn_aborted_unrecognized`.
+    - `error` is `_error_token(task_complete.error)`; a completion's error
+      is the only failure record a rollout holds (no error event exists).
+    """
+    turns: dict[str, Turn] = {}
+    for entry in entries:
+        payload = _event(entry)
+        if payload is None:
+            continue
+        kind = payload.get("type")
+        turn_id = _text_or_none(payload.get("turn_id"))
+        if turn_id is None:
+            continue
+        if kind == "task_started":
+            if turn_id in turns:
+                continue
+            attribution = payload.get("turn_attribution")
+            human = (
+                isinstance(attribution, dict)
+                and attribution.get("initiating_agent_path") is None
+                and attribution.get("parent_turn_id") is None
+            )
+            turns[turn_id] = Turn(
+                turn_id=turn_id,
+                started_at=_parse_timestamp(entry.get("timestamp")),
+                human=human,
+                ending=TURN_OPEN,
+                error=None,
+            )
+        elif kind in ("task_complete", "turn_aborted"):
+            turn = turns.get(turn_id)
+            if turn is None or turn.ending != TURN_OPEN:
+                continue
+            if kind == "task_complete":
+                turn.ending = TURN_COMPLETE
+                turn.error = _error_token(payload.get("error"))
+            else:
+                reason = _text_or_none(payload.get("reason")) or UNRECOGNIZED
+                turn.ending = TURN_ABORTED_PREFIX + reason
+    return list(turns.values())
+
+
+ITEM_MCP = "McpToolCall"
+ITEM_EXTENSION = "Extension"
+ITEM_SUBAGENT_ACTIVITY = "SubAgentActivity"
+EXTENSION_WEB_SEARCH = "web.search"
+
+
+def _completed_items(entries) -> Iterator[tuple[dict, dict]]:
+    """Each `event_msg/item_completed` entry with its `item` dict."""
+    for entry in entries:
+        payload = _event(entry)
+        if payload is None or payload.get("type") != "item_completed":
+            continue
+        item = payload.get("item")
+        if isinstance(item, dict):
+            yield entry, item
+
+
+@dataclass
+class ChildSpawn:
+    """A subagent the thread started, from its `SubAgentActivity` `started` item."""
+
+    thread_id: str
+    agent_path: str
+    model: str | None
+    started_at: datetime | None
+
+
+def child_spawns(entries) -> list[ChildSpawn]:
+    """The subagents these entries started, in order.
+
+    Reads `item_completed` items of type `SubAgentActivity` and kind
+    `started` (one per child, in the parent's rollout): `agent_thread_id`
+    as `thread_id`, `agent_path`, and `model`, which is set on `started`
+    items only. `started_at` is the entry's timestamp. An item without a
+    thread id or an agent path is skipped (none on 2026-12-20: 96 of 96
+    carry both). A refused spawn writes no such item; `spawn_requests()`
+    sees it.
+    """
+    spawns = []
+    for entry, item in _completed_items(entries):
+        if item.get("type") != ITEM_SUBAGENT_ACTIVITY or item.get("kind") != "started":
+            continue
+        thread_id = _text_or_none(item.get("agent_thread_id"))
+        agent_path = _text_or_none(item.get("agent_path"))
+        if thread_id is None or agent_path is None:
+            continue
+        spawns.append(
+            ChildSpawn(
+                thread_id=thread_id,
+                agent_path=agent_path,
+                model=_text_or_none(item.get("model")),
+                started_at=_parse_timestamp(entry.get("timestamp")),
+            )
+        )
+    return spawns
+
+
+def spawn_requests(entries) -> list[str]:
+    """The `task_name` of each `spawn_agent` call these entries issued, in order.
+
+    Reads `response_item` entries of type `function_call` named
+    `spawn_agent` and parses their `arguments` JSON string. A refused spawn
+    is included: its call is recorded like an accepted one, and only the
+    `function_call_output` text differs (see the module docstring). A call
+    whose arguments do not parse to an object with a non-empty string
+    `task_name` is skipped (none on 2026-12-20).
+    """
+    names = []
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("type") != "response_item":
+            continue
+        payload = entry.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        if payload.get("type") != "function_call" or payload.get("name") != "spawn_agent":
+            continue
+        arguments = payload.get("arguments")
+        try:
+            parsed = json.loads(arguments) if isinstance(arguments, str) else None
+        except (json.JSONDecodeError, ValueError):
+            parsed = None
+        name = _text_or_none(parsed.get("task_name")) if isinstance(parsed, dict) else None
+        if name is not None:
+            names.append(name)
+    return names
+
+
+def _script(command) -> str:
+    """The shell script a `CommandExecution.command` ran.
+
+    `command[2]` for `[shell, "-lc", script]` (16,416 of 16,416 commands
+    in the 2026-12-20 rollouts), the list shell-quoted and joined for
+    any other argv, a bare string as is (older fixtures), and "" for
+    anything else.
+    """
+    if isinstance(command, list) and len(command) == 3 and command[1] == "-lc" and isinstance(command[2], str):
+        return command[2]
+    if isinstance(command, list) and all(isinstance(part, str) for part in command):
+        return shlex.join(command)
+    return command if isinstance(command, str) else ""
+
+
+def _int_or_none(value) -> int | None:
+    """An integer as itself; a bool or anything else as None."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def commands(entries) -> Iterator[dict]:
+    """One dict per `CommandExecution` item these entries hold, in order.
+
+    Each is `{"script", "cwd", "exit_code", "output", "timestamp"}`:
+
+    - `script` (str): see `_script()`.
+    - `cwd` (str | None): the item's `cwd` as recorded, an absolute
+      directory; None when absent.
+    - `exit_code` (int | None): the item's `exit_code`; None when absent or
+      not an integer. `status` `failed` equals a non-zero exit code on
+      every item checked (4,269 of 4,269 at CLI 0.174 and later), so the
+      status is not read.
+    - `output` (str | None): the item's `aggregated_output` when it is a
+      string, `""` included; None when the item has none. From CLI 0.174
+      it is the only output field (`stdout`, `stderr` and
+      `formatted_output` are absent on 108,413 of 108,413 items), and it
+      holds both streams: a plain `cat` that failed carries `cat: `'s
+      stderr diagnostic in 19 of 19 cases (2026-12-18 to 2026-12-20).
+      Every such item records `source` `unified_exec_startup`, Codex's
+      unified exec, which combines a process's stdout and stderr into one
+      output stream. The host caps it at 65,536 bytes (154 of 108,481
+      commands at the cap, 65,528 to 65,536 characters long); the rollout
+      does not say how a capped output was cut, and keeps no full copy.
+    - `timestamp` (datetime | None): the entry's timestamp, the moment the
+      command completed.
+    """
+    for entry, item in _completed_items(entries):
+        if item.get("type") != ITEM_COMMAND:
+            continue
+        output = item.get("aggregated_output")
+        yield {
+            "script": _script(item.get("command")),
+            "cwd": _text_or_none(item.get("cwd")),
+            "exit_code": _int_or_none(item.get("exit_code")),
+            "output": output if isinstance(output, str) else None,
+            "timestamp": _parse_timestamp(entry.get("timestamp")),
+        }
+
+
+def other_tool_items(entries) -> Iterator[dict]:
+    """One dict per non-shell tool item these entries hold, in order.
+
+    Each is `{"name", "failed", "timestamp"}`, `timestamp` being the
+    entry's. Reads `item_completed` items:
+
+    - `FileChange` is `apply_patch`, failed when its `status` is `failed`
+      (`completed` on 5,005 of 5,005 at CLI 0.174 and later).
+    - `McpToolCall` is `mcp`, failed when its `status` is `failed` or its
+      `result.isError` is true (both, on 2 of 444 calls at CLI 0.174 and
+      later).
+    - `Extension` of kind `web.search` is `web_search`, failed when its
+      `status` is `failed`; these items carried no `status` on 2026-12-20,
+      so a failed search cannot be seen. Other `Extension` kinds
+      (`clock.sleep`) are not tool calls and are skipped.
+    """
+    for entry, item in _completed_items(entries):
+        item_type = item.get("type")
+        failed = item.get("status") == "failed"
+        if item_type == ITEM_FILE_CHANGE:
+            name = "apply_patch"
+        elif item_type == ITEM_MCP:
+            name = "mcp"
+            result = item.get("result")
+            failed = failed or (isinstance(result, dict) and result.get("isError") is True)
+        elif item_type == ITEM_EXTENSION and item.get("kind") == EXTENSION_WEB_SEARCH:
+            name = "web_search"
+        else:
+            continue
+        yield {"name": name, "failed": failed, "timestamp": _parse_timestamp(entry.get("timestamp"))}
 
 
 def parent_agent_path(agent_path: str) -> str | None:
@@ -397,13 +899,14 @@ class ThreadTree:
     session and is NOT globally unique — every root thread is "/root". Keying
     on the bare path merges every session in the window into one namespace.
 
-    `roots` holds one entry per session, never one per root rollout. Resuming a
-    session writes an additional root rollout under the same session_id, so a
-    session commonly has many (4920 root rollouts across 631 sessions in the
-    sampled corpus). A resume is a continuation, not a new session, so the
-    session is represented once — by its original root where one is present,
-    otherwise its earliest — and the remaining rollouts are available from
-    `resumes_of()`.
+    `roots` holds one entry per session, never one per root rollout. Older
+    CLIs resumed a session by writing an additional root rollout under the
+    same session_id (4920 root rollouts across 631 sessions in a corpus no
+    longer on disk); the rollouts on disk at 2026-12-20 hold exactly one
+    root per session (see ThreadMeta). A resume is a continuation, not a
+    new session, so the session is represented once — by its original root
+    where one is present, otherwise its earliest — and any remaining root
+    rollouts are available from `resumes_of()`.
     """
 
     roots: list[ThreadMeta]

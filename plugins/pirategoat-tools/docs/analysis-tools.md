@@ -115,7 +115,7 @@ Extracts runtime, model, cache tokens, and verdict from session transcripts. Age
 
 ## Codex session tools
 
-`codex_rollout.py` holds the shared primitives for Codex rollout files: thread metadata parsing, date-windowed discovery, single-pass thread scan, and tree building. It is deliberately separate from the Claude Code readers (different schema, different discovery model, small shared surface). `codex_session_analyzer.py` traces one thread tree in depth; `codex_session_metrics.py` emits one row per thread plus a roll-up by agent role.
+`codex_rollout.py` holds the shared primitives for Codex rollout files: thread metadata parsing, date-windowed discovery, single-pass thread scan (token totals from the per-response `token_usage_record` entries), tree building, and the readers a run measurement takes a thread's own entries through (per-response usage, turns, spawns, commands, other tool items). It is deliberately separate from the Claude Code readers (different schema, different discovery model, small shared surface). `codex_session_analyzer.py` traces one thread tree in depth; `codex_session_metrics.py` emits one row per thread plus a roll-up by agent role.
 
 ```bash
 python3 scripts/analysis/codex_session_analyzer.py --cwd /path/to/project            # newest thread tree for one project
