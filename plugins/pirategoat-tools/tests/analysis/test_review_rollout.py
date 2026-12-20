@@ -603,24 +603,26 @@ def test_a_child_that_is_the_orchestrators_own_thread_is_a_duplicate(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "task_name,later_turn,manifest_overrides,responses",
+    "task_name,later_turn,manifest_overrides,responses,endings",
     [
-        pytest.param(_task("code-reviewer"), _child_turn("child-turn-2", 20), {}, 2, id="follow-up-in-the-run"),
+        pytest.param(_task("code-reviewer"), _child_turn("child-turn-2", 20), {}, 2, 2,
+                     id="follow-up-in-the-run"),
         # Work asked for after the run ended is not the run's, tagged or bare.
-        pytest.param(_task("code-reviewer"), _child_turn("child-turn-2", 31), {}, 1, id="follow-up-after-the-run"),
-        pytest.param(_codex_task_name("code-reviewer"), _child_turn("child-turn-2", 31), {}, 1,
+        pytest.param(_task("code-reviewer"), _child_turn("child-turn-2", 31), {}, 1, 1,
+                     id="follow-up-after-the-run"),
+        pytest.param(_codex_task_name("code-reviewer"), _child_turn("child-turn-2", 31), {}, 1, 1,
                      id="bare-follow-up-after-the-run"),
         # A turn in flight at the end stays whole, its responses after the end included.
         pytest.param(_task("code-reviewer"),
-                     _child_turn("child-turn-2", 29, body=[_record("late-resp", "2026-12-20T10:30:30.000Z")]), {}, 3,
+                     _child_turn("child-turn-2", 29, body=[_record("late-resp", "2026-12-20T10:30:30.000Z")]), {}, 3, 2,
                      id="turn-in-flight-at-the-end"),
         # With no end yet, the child is read to its end.
-        pytest.param(_task("code-reviewer"), _child_turn("child-turn-2", 31), {"status": "running", "ended_at": None}, 2,
+        pytest.param(_task("code-reviewer"), _child_turn("child-turn-2", 31), {"status": "running", "ended_at": None}, 2, 2,
                      id="run-with-no-end-yet"),
     ],
 )
 def test_a_child_that_received_a_follow_up_is_one_row_holding_the_turns_the_run_asked_for(
-    tmp_path, task_name, later_turn, manifest_overrides, responses
+    tmp_path, task_name, later_turn, manifest_overrides, responses, endings
 ):
     _write_child(tmp_path, _child_id(1), task_name, _child_turn("child-turn-1", 16) + later_turn)
 
@@ -629,6 +631,7 @@ def test_a_child_that_received_a_follow_up_is_one_row_holding_the_turns_the_run_
 
     [row] = payload["agent_usage"]
     assert (row["agent"], row["usage"]) == ("code-reviewer", _times(ONE_RESPONSE, responses))
+    assert row["termination"]["stop_reasons"] == {"task_complete": endings}
 
 
 @pytest.mark.parametrize(
