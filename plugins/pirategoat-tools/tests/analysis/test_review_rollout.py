@@ -488,18 +488,20 @@ def _write_child(tmp_path, thread_id, task_name, lines, forked=False):
     return write_lines(day / f"rollout-2026-12-20T10-15-00-{thread_id}.jsonl", [meta, *inherited, *lines])
 
 
-def _run_manifest(tmp_path, run_id=RUN_ID, started=(), **run_overrides):
+def _run_manifest(tmp_path, run_id=RUN_ID, started=(), planned=(), **run_overrides):
     """A manifest for the run in `runs/<run_id>`, with an `agent_start`
-    row and scope for each agent in `started`."""
+    row and scope for each agent in `started`, and a dispatch-plan row for
+    each agent in `planned`."""
     manifest = _manifest(tmp_path, output_dir=str(_run_dir(tmp_path, run_id)), **run_overrides)
     manifest["agents"]["started"] = [{"agent": agent, "scope": {"paths": ["src/a.py"]}} for agent in started]
+    manifest["dispatch"] = {"agents": {agent: {"final_status": "dispatch"} for agent in planned}}
     return manifest
 
 
-def _measure_run(tmp_path, orchestrator_lines, run_id=RUN_ID, started=(), **run_overrides):
+def _measure_run(tmp_path, orchestrator_lines, run_id=RUN_ID, started=(), planned=(), **run_overrides):
     (tmp_path / "repo").mkdir(exist_ok=True)
     _write(tmp_path, orchestrator_lines)
-    manifest = _run_manifest(tmp_path, run_id, started, **run_overrides)
+    manifest = _run_manifest(tmp_path, run_id, started, planned, **run_overrides)
     return review_rollout.enrich_run_rollout(manifest, tmp_path, RECOGNIZED)
 
 
@@ -510,7 +512,9 @@ def _row(payload, agent):
 
 def test_each_tagged_child_is_its_agents_row_with_the_spawns_model_and_its_own_usage(tmp_path):
     """A child is its agent's by its task name; one that names no agent of
-    this run, or that the host refused or the reader cannot name, is not."""
+    this run, or that the host refused or the reader cannot name, is not.
+    A repo-reviewer instance is an agent of this run when the dispatch
+    plan names it, whether or not it reached `agent_start`."""
     children = [("code-reviewer", 1), ("review-reconciliator", 2), ("decision-reviewer", 3), ("repo-acme-reviewer", 1)]
     spawns = []
     for number, (agent, responses) in enumerate(children, 1):
@@ -520,9 +524,11 @@ def test_each_tagged_child_is_its_agents_row_with_the_spawns_model_and_its_own_u
     spawns += _spawn(helper, _child_id(8), "2026-12-20T10:15:08.000Z")
     _write_child(tmp_path, _child_id(8), helper, _child_turn("child-turn", 16))
     spawns += _spawn(_task("security-reviewer"), None, "2026-12-20T10:15:09.000Z", started=False)
+    spawns += _spawn(_task("repo-beta-reviewer"), None, "2026-12-20T10:15:09.500Z", started=False)
     spawns += _spawn(_task("critic"), "../outside", "2026-12-20T10:15:10.000Z")
 
-    payload = _measure_run(tmp_path, _orchestrator(spawns), started=["code-reviewer", "repo-acme-reviewer"])
+    payload = _measure_run(tmp_path, _orchestrator(spawns), started=["code-reviewer"],
+                           planned=["code-reviewer", "repo-acme-reviewer", "repo-beta-reviewer"])
 
     assert [(row["agent"], row["agent_id"], row["model"], row["usage"], row["dispatched_at"])
             for row in payload["agent_usage"]] == [
@@ -532,9 +538,11 @@ def test_each_tagged_child_is_its_agents_row_with_the_spawns_model_and_its_own_u
     ]
     assert payload["correlation"]["expected_by_agent"] == {
         "code-reviewer": 1, "critic": 1, "decision-reviewer": 1, "repo-acme-reviewer": 1,
-        "review-reconciliator": 1, "security-reviewer": 1,
+        "repo-beta-reviewer": 1, "review-reconciliator": 1, "security-reviewer": 1,
     }
-    assert payload["correlation"]["missing_by_agent"] == {"critic": 1, "security-reviewer": 1}
+    assert payload["correlation"]["missing_by_agent"] == {
+        "critic": 1, "repo-beta-reviewer": 1, "security-reviewer": 1,
+    }
     assert payload["usage"] == _times(ONE_RESPONSE, 2 + 1 + 2 + 3 + 1)
     assert "agent_transcript_missing" not in _codes(payload)
 

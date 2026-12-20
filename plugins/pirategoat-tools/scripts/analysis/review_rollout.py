@@ -41,8 +41,11 @@ Codex places the child at the agent path `/root/<task name>`.
   name: the dispatch's agent is that agent, its `agent_id` the child's
   thread id, its model the spawn's (through `_safe_model`), and
   `dispatched_at` the instant the child started. The agents a name may
-  be are the recognized ones and the repo-reviewer instances the
-  manifest started. A name of no agent of this run (another run's tag, a
+  be are the recognized ones and the repo-reviewer instances the run
+  planned (the manifest's `dispatch.agents`) or started, so a spawn for
+  a planned instance that never reached `agent_start` is expected and
+  uncorrelated, as on Claude Code; a manifest that could not record the
+  plan names only the instances that started. A name of no agent of this run (another run's tag, a
   helper the orchestrator spawned), a deeper path, or a thread id that is
   not a safe id is not a dispatch. A thread id that started more than
   once is no dispatch at all, as a Claude Code agent id two dispatches
@@ -220,6 +223,7 @@ from run_payload import (  # noqa: E402
     _aware_timestamp,
     _expected_agents,
     _is_poll_outcome,
+    _is_recognized_reviewer,
     _repo_relative_cwd,
     _run_settled,
     _run_window,
@@ -582,10 +586,22 @@ class CodexRunSource:
 
     def _candidates(self, recognized: set[str]) -> list[str]:
         """The agents a child may be: the recognized ones, and the
-        repo-reviewer instances the manifest started, whose names no
-        registry holds."""
+        repo-reviewer instances the run planned or started, whose names no
+        registry holds. The plan's rows (the manifest's `dispatch.agents`,
+        built from the dispatch plan on a running manifest too) name an
+        instance before its `agent_start`, so a spawn for one that never
+        started is still expected, as its dispatch is on Claude Code."""
         _, started, _ = _expected_agents(self._manifest, recognized)
-        return sorted(recognized | set(started))
+        dispatch = self._manifest.get("dispatch")
+        planned = dispatch.get("agents") if isinstance(dispatch, dict) else None
+        planned_names = {
+            name
+            for name in (planned if isinstance(planned, dict) else {})
+            if isinstance(name, str)
+            and _SAFE_ID.fullmatch(name)
+            and _is_recognized_reviewer(name, recognized)
+        }
+        return sorted(recognized | set(started) | planned_names)
 
     @property
     def usage_records_absent(self) -> bool:
