@@ -2896,6 +2896,7 @@ class TestEnrichRunTranscript:
             "reason": "missing_session_id",
             "warnings": [],
             "orchestrator_usage_by_step": None,
+            "orchestrator_usage_by_model": None,
             "agent_usage": None,
             "usage": None,
             "tool_failures": None,
@@ -2949,6 +2950,7 @@ class TestEnrichRunTranscript:
             "reason": "invalid_run_window",
             "warnings": [],
             "orchestrator_usage_by_step": None,
+            "orchestrator_usage_by_model": None,
             "agent_usage": None,
             "usage": None,
             "tool_failures": None,
@@ -3367,6 +3369,41 @@ class TestEnrichRunTranscript:
         assert by_step["1"]["output_tokens"] == 12
         assert by_step["1"]["cache_read_input_tokens"] == 73_944
         assert by_step["unattributed"]["output_tokens"] == 0
+
+    def test_orchestrator_usage_is_reported_by_the_model_of_each_response(
+        self, tmp_path
+    ):
+        """The orchestrator is never dispatched, so the model each of its
+        responses reports is the only record of what ran the session."""
+        sessions = tmp_path / "sessions"
+        output_dir = tmp_path / "run"
+        entries = [
+            _at(
+                {"type": "user", "message": {"role": "user", "content": "review this PR"}},
+                -5,
+            ),
+            _at(
+                _assistant(
+                    _call("step1", "Bash", command="python3 pipeline.py --step 1"),
+                    usage=_usage(2, 7, read=100),
+                    model="claude-opus-5-5",
+                ),
+                -1,
+            ),
+            _at(_result("step1", structured={"exitCode": 0}), 1),
+            _at(_assistant(usage=_usage(3, 5), model="claude-opus-5-5"), 10),
+            _at(_assistant(usage=_usage(4, 11), model="claude-sonnet-5-5"), 20),
+        ]
+        _write_jsonl(sessions / "by-model.jsonl", entries)
+        manifest = _manifest("by-model", tmp_path, output_dir, started=[])
+
+        result = enrich_run_transcript(manifest, sessions, set())
+
+        by_model = result["orchestrator_usage_by_model"]
+        assert set(by_model) == {"claude-opus-5-5", "claude-sonnet-5-5"}
+        assert by_model["claude-opus-5-5"]["output_tokens"] == 7 + 5
+        assert by_model["claude-opus-5-5"]["cache_read_input_tokens"] == 100
+        assert by_model["claude-sonnet-5-5"]["output_tokens"] == 11
 
     def test_completed_run_window_includes_final_presentation_turn(
         self, tmp_path

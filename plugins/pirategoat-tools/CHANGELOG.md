@@ -5,6 +5,12 @@ All notable changes to the pirategoat-tools plugin will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.128.0] - 2026-12-20
+
+### Added
+
+- A run's usage snapshot and manifest now record the orchestrator's token usage by model (`orchestrator_usage_by_model`), keyed by the model each of its responses reports; the subagents' `usage_by_model` is unchanged.
+
 ## [1.127.2] - 2026-12-11
 
 ### Fixed

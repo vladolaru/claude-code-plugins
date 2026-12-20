@@ -2517,6 +2517,7 @@ def _unavailable(reason: str) -> dict[str, Any]:
         "reason": reason,
         "warnings": [],
         "orchestrator_usage_by_step": None,
+        "orchestrator_usage_by_model": None,
         "agent_usage": None,
         "usage": None,
         "tool_failures": None,
@@ -3041,6 +3042,10 @@ def enrich_run_transcript(
         "usage_complete": usage_complete,
         "completeness": completeness,
         "orchestrator_usage_by_step": orchestrator_usage_by_step,
+        # Keyed by the model each response reports. The orchestrator is not
+        # dispatched, so this per-message spelling is the only record of its
+        # model; it drops the context-window variant tag a dispatch carries.
+        "orchestrator_usage_by_model": main_analysis["usage_by_model"],
         "agent_usage": agent_usage,
         "usage": total_usage,
         "tool_failures": failures,

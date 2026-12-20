@@ -254,6 +254,7 @@ def _unmeasured(captured_at: str, reason: str, window: dict) -> dict:
         "subagent_totals": None,
         "usage_by_model": None,
         "orchestrator_usage": None,
+        "orchestrator_usage_by_model": None,
     }
 
 
@@ -343,6 +344,15 @@ def _build_snapshot(
     completeness = transcript.get("completeness")
     completeness = completeness if isinstance(completeness, dict) else {}
 
+    # The orchestrator's half of the per-model picture, kept apart from
+    # `usage_by_model` because the two maps are keyed differently and the
+    # subagent map must keep summing to `subagent_totals`. No dispatch
+    # envelope names the orchestrator's model, so these keys are the model
+    # each response reports (`claude-opus-5`, never `claude-opus-5[1m]`):
+    # enough to say which model ran the session and to see a mid-run switch,
+    # not enough to tell the separately priced context-window variant.
+    orchestrator_by_model = transcript.get("orchestrator_usage_by_model")
+
     return {
         "schema": SNAPSHOT_SCHEMA,
         "captured_at": captured_at,
@@ -381,6 +391,11 @@ def _build_snapshot(
         "subagent_totals": subagent_totals,
         "usage_by_model": by_model or None,
         "orchestrator_usage": orchestrator_usage,
+        "orchestrator_usage_by_model": (
+            orchestrator_by_model
+            if isinstance(orchestrator_by_model, dict) and orchestrator_by_model
+            else None
+        ),
     }
 
 
