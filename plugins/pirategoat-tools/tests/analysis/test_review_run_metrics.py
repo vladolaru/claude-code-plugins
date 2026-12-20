@@ -4445,6 +4445,24 @@ class TestLifecycleMeasurement:
         assert measured["metric_availability"]["lifecycle"] == "missing"
         assert measured["lifecycle"] is None
 
+    def test_a_start_with_no_model_tier_key_is_rejected_not_a_crash(
+        self, tmp_path
+    ):
+        """A null tier is a Codex run; an absent key is damaged evidence,
+        and strict validation must return None for it, never raise."""
+        start = _agent_start()
+        del start["model_tier"]
+        manifest = _manifest()
+        manifest["agents"] = {
+            "started": [start],
+            "completed": [],
+            "incomplete": ["code-reviewer"],
+        }
+
+        measured = measure_run(manifest, tmp_path, include_transcripts=False)
+
+        assert measured["metric_availability"]["lifecycle"] == "missing"
+
     def test_running_lifecycle_accepts_current_unmatched_multiset(
         self, tmp_path
     ):

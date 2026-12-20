@@ -563,7 +563,9 @@ def _strict_lifecycle_event(
     model_tier = value.get("model_tier")
     if (
         not _bounded_event_string(value.get("domain"))
-        # None since 1.129.0: a Codex run records no Claude tier.
+        # The key is required; None since 1.129.0: a Codex run records no
+        # Claude tier.
+        or "model_tier" not in value
         or (model_tier is not None and not _bounded_event_string(model_tier))
         or not isinstance(scope, dict)
         or _nonnegative_exact_int(scope.get("files")) is None
@@ -586,7 +588,7 @@ def _strict_lifecycle_event(
         "timestamp": value["timestamp"],
         "agent": value["agent"],
         "domain": value["domain"],
-        "model_tier": value["model_tier"],
+        "model_tier": model_tier,
         "scope": {
             "files": scope["files"],
             "lines": scope["lines"],
