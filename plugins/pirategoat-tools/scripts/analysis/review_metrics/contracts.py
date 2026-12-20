@@ -5,23 +5,17 @@ from __future__ import annotations
 import importlib.util
 import os
 import re
-import sys
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Mapping
 
 
-def _load_exact_path_module(name: str, path: Path, unavailable: str, *, register: bool = False):
-    """The module at `path`, executed under `name`. `register` enters it in
-    `sys.modules` under that name first, which a module defining
-    dataclasses needs: `dataclasses` looks the class's module up there."""
+def _load_exact_path_module(name: str, path: Path, unavailable: str):
     spec = importlib.util.spec_from_file_location(name, path)
     if spec is None or spec.loader is None:
         raise ImportError(unavailable)
     module = importlib.util.module_from_spec(spec)
-    if register:
-        sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -132,16 +126,14 @@ _PIPELINE_CONTRACT = _load_exact_path_module(
     _REVIEW_DIR / "pipeline_contract.py",
     "review pipeline contract unavailable",
 )
-# The host-neutral base of the session sources, for the usage vocabulary
-# and the one usage sum. A copy of its own, registered under its own name
-# and apart from the `run_payload` the sources import by name
-# (`_session_source`): only its constants and pure functions are read
-# here, so the two copies cannot disagree.
-_RUN_PAYLOAD_CONTRACT = _load_exact_path_module(
-    "run_payload_contract",
-    _ANALYSIS_DIR / "run_payload.py",
-    "run payload contract unavailable",
-    register=True,
+# What a usage map is and how maps add: the stdlib-only base module the
+# session sources reach through `run_payload`. Loaded here eagerly and
+# alone, never `run_payload` itself, so a base or source that cannot load
+# still disables only transcript metrics (`_session_source`).
+_USAGE_MAPS_CONTRACT = _load_exact_path_module(
+    "usage_maps_contract",
+    _ANALYSIS_DIR / "usage_maps.py",
+    "usage maps contract unavailable",
 )
 FULL_SHA_RE = _GIT_PATHS_CONTRACT.FULL_SHA_RE
 DEFAULT_LOG_DIR = Path(_TELEMETRY_CONTRACT.LOG_DIR)
@@ -177,20 +169,14 @@ _agent_name_from_review_stem = (
 )
 _derive_reviewer_name = _REVIEWER_NAMES_CONTRACT.derive_reviewer_name
 
-# The producer's usage vocabulary, read rather than restated: the five
-# counted keys every usage map carries (`run_payload._empty_usage()`), the
-# optional sixth (`run_payload.REASONING_OUTPUT_TOKENS`, the part of
-# `output_tokens` spent reasoning, absent when a summed response's count is
-# missing), the one validity rule of that count, and the one sum, which
-# `usage._sum_usage` applies to stored maps.
-_USAGE_FIELDS = tuple(_RUN_PAYLOAD_CONTRACT._empty_usage())
-_REASONING_USAGE_FIELD = _RUN_PAYLOAD_CONTRACT.REASONING_OUTPUT_TOKENS
-_reasoning_count = _RUN_PAYLOAD_CONTRACT._reasoning_count
-_sum_usage_maps = _RUN_PAYLOAD_CONTRACT._sum_usage
-# The retained-token grammar and the API-error cap the producer applies,
-# which the sanitizer holds a payload to.
-_SAFE_TOKEN = _RUN_PAYLOAD_CONTRACT._SAFE_TOKEN
-_MAX_API_ERRORS = _RUN_PAYLOAD_CONTRACT._MAX_API_ERRORS
+# The usage vocabulary, read rather than restated (`usage_maps.py`'s
+# docstring is the rule): the five counted keys every usage map carries,
+# the optional sixth, the one validity rule of its count, and the one sum,
+# which `usage._sum_usage` applies to stored maps.
+_USAGE_FIELDS = tuple(_USAGE_MAPS_CONTRACT._empty_usage())
+_REASONING_USAGE_FIELD = _USAGE_MAPS_CONTRACT.REASONING_OUTPUT_TOKENS
+_reasoning_count = _USAGE_MAPS_CONTRACT._reasoning_count
+_sum_usage_maps = _USAGE_MAPS_CONTRACT._sum_usage
 _CHANGED_FILES_FIELD = _MANIFEST_SECTIONS_CONTRACT.CHANGED_FILES
 _REVIEWABLE_FILES_FIELD = _MANIFEST_SECTIONS_CONTRACT.REVIEWABLE_FILES
 _ASSIGNED_FILES_BY_AGENT_FIELD = (

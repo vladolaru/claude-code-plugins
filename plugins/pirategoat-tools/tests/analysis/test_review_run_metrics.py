@@ -252,8 +252,8 @@ def test_usage_fields_extend_transcript_producer_fields(reasoning):
     derived effective_input_tokens: the Claude source reads its own field
     list, so this guard keeps the two from drifting. `manifest_sections`,
     which cannot import the analysis package, mirrors the counted keys,
-    the reasoning key's name and the one validity rule of its count
-    (`run_payload._reasoning_count`), pinned here behaviour for
+    the reasoning key's name and the one validity rule of its count, all
+    `usage_maps.py`'s (which `contracts` loads), pinned here behaviour for
     behaviour."""
     spec = importlib.util.spec_from_file_location(
         "review_transcript_for_usage_fields",
@@ -277,12 +277,12 @@ def test_usage_fields_extend_transcript_producer_fields(reasoning):
 
 
 def test_sanitizer_token_grammar_and_error_cap_match_the_transcript_producer():
-    """sanitize.py holds a payload to the producer's _SAFE_TOKEN grammar and
-    _MAX_API_ERRORS cap, which it reads from run_payload through
-    contracts; this pins that the source a payload comes from applies the
-    same. `manifest_sections` repeats the grammar for the efforts it
-    projects, since it cannot import the analysis package, and nothing
-    else pins that copy to the producer's."""
+    """sanitize.py repeats review_transcript.py's _SAFE_TOKEN pattern and
+    _MAX_API_ERRORS cap rather than importing them (the standalone
+    transcript module cannot import this package). Nothing else pins the
+    two copies together, so a producer-side change could drift silently
+    past the sanitizer that is supposed to mirror it. `manifest_sections`
+    repeats the grammar for the efforts it projects, pinned here too."""
     spec = importlib.util.spec_from_file_location(
         "review_transcript_for_termination_grammar",
         PLUGIN_ROOT / "scripts" / "analysis" / "review_transcript.py",

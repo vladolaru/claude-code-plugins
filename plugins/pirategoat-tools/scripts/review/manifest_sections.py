@@ -170,7 +170,7 @@ _USAGE_AVAILABILITY_STATES = frozenset({"complete", "partial", "missing"})
 # applies to run manifests via _SUPPORTED_MANIFEST_SCHEMA.
 _SUPPORTED_USAGE_SNAPSHOT_SCHEMA = 1
 # Mirrors the token-usage vocabulary the analysis package accumulates
-# (`run_payload._empty_usage()`), since this package cannot import it. The
+# (`usage_maps._empty_usage()`), since this package cannot import it. The
 # two halves of a snapshot are summed over the same field set, so a map
 # missing any of them is not a usable measurement. This, the reasoning
 # key's name and `_safe_usage_map`'s rule for its count are pinned to the
@@ -182,7 +182,7 @@ _USAGE_FIELDS = (
     "effective_input_tokens",
     "output_tokens",
 )
-# The optional sixth key (`run_payload.REASONING_OUTPUT_TOKENS`): the part of
+# The optional sixth key (`usage_maps.REASONING_OUTPUT_TOKENS`): the part of
 # `output_tokens` spent reasoning, present only when every response summed
 # into the map carried a usable count; absent means a response's count is
 # missing, never 0.
@@ -1380,7 +1380,7 @@ def _safe_usage_map(value: Any) -> Optional[Dict[str, int]]:
     with a zero would publish a fabricated measurement beside real ones.
     That holds for the five counted keys; the reasoning count is optional
     and kept when it is an integer count from 0 to `output_tokens`
-    (`run_payload._reasoning_count`'s rule, mirrored), otherwise left
+    (`usage_maps._reasoning_count`'s rule, mirrored), otherwise left
     out, which marks the map's count missing; it never invalidates the
     five.
     """

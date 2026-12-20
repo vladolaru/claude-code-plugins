@@ -157,7 +157,7 @@ every run whose window holds its start.
   (`run_payload.usage_by_step()`). A record whose counters cannot be
   read or map to a negative count makes the usage invalid, which the
   assembly reports as a parse gap. A record's `reasoning_output_tokens`
-  is passed to `run_payload._usage_from_counts`, which decides what the
+  is passed to `usage_maps._usage_from_counts`, which decides what the
   response's map carries.
 - Effort: the `effort` of each `turn_context` in the entries the usage
   is read from (`codex_rollout.turn_efforts()`), the orchestrator's
@@ -277,7 +277,7 @@ SUPPORTED_MULTI_AGENT_VERSION = "v2"
 
 
 def snapshot_usage(counters: dict[str, int]) -> dict[str, int] | None:
-    """One response's usage map (`run_payload._usage_from_counts`) from the
+    """One response's usage map (`usage_maps._usage_from_counts`) from the
     counters `codex_rollout.response_usage()` reads.
 
     Codex's `input_tokens` includes the cached input and the input written

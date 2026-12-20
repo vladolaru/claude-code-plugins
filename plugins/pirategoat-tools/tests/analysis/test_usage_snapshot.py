@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -1043,6 +1044,30 @@ class TestCliContract:
         assert result["availability"]["subagents"] == "complete"
         assert result["agents_measured"] == "2/2"
         assert run.snapshot()["schema"] == 1
+
+    @pytest.mark.parametrize("broken", ["run_payload.py", "review_transcript.py"])
+    def test_a_base_or_source_that_cannot_load_degrades_the_snapshot(self, tmp_path, broken):
+        """A session source and the base it imports are optional evidence:
+        one that cannot load leaves a snapshot that says why, never a
+        failed capture, so the run still carries a usage section. Run from
+        a copy of the scripts whose `broken` module raises at import,
+        through the real loader."""
+        run = _seed_two_agent_run(tmp_path)
+        scripts = tmp_path / "plugin" / "scripts"
+        shutil.copytree(PLUGIN_ROOT / "scripts", scripts, ignore=shutil.ignore_patterns("__pycache__"))
+        module = scripts / "analysis" / broken
+        module.write_text('raise ImportError("broken")\n' + module.read_text())
+
+        completed = subprocess.run(
+            [sys.executable, str(scripts / "analysis" / "usage_snapshot.py"),
+             "--output-dir", str(run.out), "--sessions-root", str(run.sessions), "--stdout"],
+            capture_output=True, text=True, cwd=tmp_path,
+        )
+
+        assert completed.returncode == 0, completed.stderr
+        snapshot = json.loads(completed.stdout)
+        assert snapshot["reason"] == "transcript_analysis_failed"
+        assert snapshot["availability"] == {"subagents": "missing", "orchestrator": "missing"}
 
     def test_unwritable_output_dir_fails_without_raising(self, tmp_path):
         missing = tmp_path / "nope"

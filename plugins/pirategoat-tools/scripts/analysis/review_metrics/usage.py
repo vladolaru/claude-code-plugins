@@ -20,7 +20,7 @@ def _empty_usage() -> dict[str, int]:
 def _safe_usage(value: object) -> dict[str, int] | None:
     """A usage map, or None when any of the five counted keys is missing or
     not a count. The reasoning count is kept when the producer's rule
-    (`run_payload._reasoning_count`) finds it usable, and otherwise left
+    (`usage_maps._reasoning_count`) finds it usable, and otherwise left
     out, which marks the map's count missing: an optional field never
     invalidates the five."""
     if not isinstance(value, dict):
@@ -51,7 +51,7 @@ def _add_usage(target: dict[str, int], value: object) -> bool:
 def _sum_usage(values: Iterable[object]) -> dict[str, int] | None:
     """The sum of stored usage maps, or None when there is none or any is
     not a valid map (`_safe_usage`). The summing is the producer's own
-    (`run_payload._sum_usage`, through `contracts`), so a stored sum that
+    (`usage_maps._sum_usage`, through `contracts`), so a stored sum that
     lost its reasoning count makes every sum it enters lose it too."""
     usages = []
     for value in values:
