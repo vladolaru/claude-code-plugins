@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import re
 import unicodedata
 from collections import Counter
 from datetime import datetime
@@ -47,7 +46,9 @@ from .contracts import (
     _SUPPORTED_MANIFEST_SCHEMA,
     _SUPPORTED_MANIFEST_STATUSES,
     _SYNTHESIS_ROW_KEYS,
+    _MAX_API_ERRORS,
     _REASONING_USAGE_FIELD,
+    _SAFE_TOKEN,
     _USAGE_FIELDS,
     _USAGE_SNAPSHOT_AVAILABILITY_STATES,
     _UNASSIGNED_REVIEWABLE_FILES_FIELD,
@@ -56,6 +57,7 @@ from .contracts import (
     _agent_name_from_review_stem,
     _derive_reviewer_name,
     _parse_time,
+    _reasoning_count,
 )
 
 
@@ -117,8 +119,9 @@ def _safe_usage_snapshot_map(value: object) -> dict[str, int] | None:
     guarantee of exact parity.
 
     The five counted keys are required; the reasoning count is kept when
-    it is an integer count no larger than `output_tokens`, and otherwise
-    left out (not recorded), as the producer does.
+    the producer's rule (`run_payload._reasoning_count`, through
+    `contracts`) finds it usable, and otherwise left out, which marks the
+    map's count missing.
     """
     if not isinstance(value, dict):
         return None
@@ -128,12 +131,8 @@ def _safe_usage_snapshot_map(value: object) -> dict[str, int] | None:
         if not isinstance(count, int) or isinstance(count, bool) or count < 0:
             return None
         usage[field] = count
-    reasoning = value.get(_REASONING_USAGE_FIELD)
-    if (
-        isinstance(reasoning, int)
-        and not isinstance(reasoning, bool)
-        and 0 <= reasoning <= usage["output_tokens"]
-    ):
+    reasoning = _reasoning_count(value.get(_REASONING_USAGE_FIELD), usage["output_tokens"])
+    if reasoning is not None:
         usage[_REASONING_USAGE_FIELD] = reasoning
     return usage
 
@@ -158,15 +157,14 @@ def _safe_string(value: object) -> str | None:
     return value if len(value) <= 4096 else None
 
 
-# Mirrors run_payload.py's producer-side token grammar and API-error
-# cap exactly: a stop reason or an API error kind is a short lowercase
-# identifier the harness writes, never reclassified here either, and the
-# error list is already bounded at the producer. The run's host and the
-# usage snapshot's reason (manifest `usage.reason` and step 9's
-# `reconciliation_verification.reason`) are held to the same grammar, which
-# drops the `capture_failed:<Type>` reason a crashed capture records.
-_SAFE_TOKEN = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
-_MAX_API_ERRORS = 20
+# `_SAFE_TOKEN` and `_MAX_API_ERRORS` are run_payload.py's own token
+# grammar and API-error cap (through `contracts`): a stop reason or an
+# API error kind is a short lowercase identifier the harness writes, never
+# reclassified here either, and the error list is already bounded at the
+# producer. The run's host and the usage snapshot's reason (manifest
+# `usage.reason` and step 9's `reconciliation_verification.reason`) are
+# held to the same grammar, which drops the `capture_failed:<Type>` reason
+# a crashed capture records.
 
 
 def _safe_token(value: object) -> str | None:

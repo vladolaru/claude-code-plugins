@@ -241,29 +241,48 @@ def test_metrics_uses_canonical_telemetry_contract():
     assert contracts._HAS_REVIEWABLE_FILES == pipeline_contract.HAS_REVIEWABLE_FILES
 
 
-def test_usage_fields_extend_transcript_producer_fields():
+@pytest.mark.parametrize(
+    "reasoning",
+    [0, 3, 5, 6, -1, True, 2.0, "3", None],
+    ids=["zero", "a-part", "the-whole", "above-the-output", "negative", "bool",
+         "float", "string", "absent"],
+)
+def test_usage_fields_extend_transcript_producer_fields(reasoning):
     """The consumer's usage vocabulary is the transcript producer's plus the
-    derived effective_input_tokens — the relationship is encoded nowhere in
-    code (the standalone transcript module cannot import this package), so
-    this guard is what keeps the two field sets from drifting."""
+    derived effective_input_tokens: the Claude source reads its own field
+    list, so this guard keeps the two from drifting. `manifest_sections`,
+    which cannot import the analysis package, mirrors the counted keys,
+    the reasoning key's name and the one validity rule of its count
+    (`run_payload._reasoning_count`), pinned here behaviour for
+    behaviour."""
     spec = importlib.util.spec_from_file_location(
         "review_transcript_for_usage_fields",
         PLUGIN_ROOT / "scripts" / "analysis" / "review_transcript.py",
     )
     transcript = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(transcript)
+    manifest_sections = contracts._MANIFEST_SECTIONS_CONTRACT
+    usage = {field: 1 for field in contracts._USAGE_FIELDS} | {"output_tokens": 5}
+    if reasoning is not None:
+        usage[contracts._REASONING_USAGE_FIELD] = reasoning
 
     assert set(contracts._USAGE_FIELDS) == set(transcript._USAGE_FIELDS) | {
         "effective_input_tokens"
     }
+    assert manifest_sections._USAGE_FIELDS == contracts._USAGE_FIELDS
+    assert manifest_sections._REASONING_USAGE_FIELD == contracts._REASONING_USAGE_FIELD
+    assert manifest_sections._safe_usage_map(usage).get(
+        contracts._REASONING_USAGE_FIELD
+    ) == contracts._reasoning_count(reasoning, 5)
 
 
 def test_sanitizer_token_grammar_and_error_cap_match_the_transcript_producer():
-    """sanitize.py repeats review_transcript.py's _SAFE_TOKEN pattern and
-    _MAX_API_ERRORS cap rather than importing them (the standalone
-    transcript module cannot import this package). Nothing else pins the
-    two copies together, so a producer-side change could drift silently
-    past the sanitizer that is supposed to mirror it."""
+    """sanitize.py holds a payload to the producer's _SAFE_TOKEN grammar and
+    _MAX_API_ERRORS cap, which it reads from run_payload through
+    contracts; this pins that the source a payload comes from applies the
+    same. `manifest_sections` repeats the grammar for the efforts it
+    projects, since it cannot import the analysis package, and nothing
+    else pins that copy to the producer's."""
     spec = importlib.util.spec_from_file_location(
         "review_transcript_for_termination_grammar",
         PLUGIN_ROOT / "scripts" / "analysis" / "review_transcript.py",
@@ -273,6 +292,7 @@ def test_sanitizer_token_grammar_and_error_cap_match_the_transcript_producer():
 
     assert sanitize._SAFE_TOKEN.pattern == transcript._SAFE_TOKEN.pattern
     assert sanitize._MAX_API_ERRORS == transcript._MAX_API_ERRORS
+    assert contracts._MANIFEST_SECTIONS_CONTRACT._SAFE_TOKEN.pattern == transcript._SAFE_TOKEN.pattern
 
 
 # Every module that writes a warning code into the transcript payload: the

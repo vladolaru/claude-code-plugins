@@ -24,7 +24,7 @@ The supported review-pipeline run and cohort interface. It prefers durable `*.ma
 contracts -> sanitize -> usage -> load -> {measure, cohort} -> render -> cli
 ```
 
-`contracts.py` loads external contracts (telemetry, dispatch_status) and shared constants; `sanitize.py` holds field-level sanitizers and strict validators; `usage.py` token-usage accumulation; `load.py` manifest and JSONL discovery, the lifecycle overlay, `load_runs`, and `load_shared_runs` (the `v1/<login>/` shared-clone reader, which reuses the local grouping, conflict-resolution and limit rules and follows no symlink); `measure.py` per-run measurement and transcript enrichment; `cohort.py` cross-run aggregation; `render.py` table and JSON rendering; `cli.py` argument parsing.
+`contracts.py` loads external contracts (telemetry, dispatch_status, and `run_payload.py` for the usage vocabulary and the one usage sum) and shared constants; `sanitize.py` holds field-level sanitizers and strict validators; `usage.py` token-usage accumulation; `load.py` manifest and JSONL discovery, the lifecycle overlay, `load_runs`, and `load_shared_runs` (the `v1/<login>/` shared-clone reader, which reuses the local grouping, conflict-resolution and limit rules and follows no symlink); `measure.py` per-run measurement and transcript enrichment; `cohort.py` cross-run aggregation; `render.py` table and JSON rendering; `cli.py` argument parsing.
 
 ```bash
 python3 scripts/analysis/review_run_metrics.py --last 30

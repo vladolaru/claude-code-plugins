@@ -169,9 +169,12 @@ _USAGE_AVAILABILITY_STATES = frozenset({"complete", "partial", "missing"})
 # mean what they mean here — the same rule the metrics consumer
 # applies to run manifests via _SUPPORTED_MANIFEST_SCHEMA.
 _SUPPORTED_USAGE_SNAPSHOT_SCHEMA = 1
-# Mirrors the token-usage vocabulary the analysis package accumulates. The
+# Mirrors the token-usage vocabulary the analysis package accumulates
+# (`run_payload._empty_usage()`), since this package cannot import it. The
 # two halves of a snapshot are summed over the same field set, so a map
-# missing any of them is not a usable measurement.
+# missing any of them is not a usable measurement. This, the reasoning
+# key's name and `_safe_usage_map`'s rule for its count are pinned to the
+# producer's by `test_usage_fields_extend_transcript_producer_fields`.
 _USAGE_FIELDS = (
     "input_tokens",
     "cache_creation_input_tokens",
@@ -186,7 +189,8 @@ _USAGE_FIELDS = (
 _REASONING_USAGE_FIELD = "reasoning_output_tokens"
 # Mirrors `run_payload._SAFE_TOKEN`, the grammar an effort token passes in
 # the analysis package: the manifest is the upload surface, so a snapshot
-# value outside it is not projected.
+# value outside it is not projected. Pinned by
+# `test_sanitizer_token_grammar_and_error_cap_match_the_transcript_producer`.
 _SAFE_TOKEN = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 
 
@@ -1375,8 +1379,10 @@ def _safe_usage_map(value: Any) -> Optional[Dict[str, int]]:
     non-integer count cannot be summed or compared, and filling the hole
     with a zero would publish a fabricated measurement beside real ones.
     That holds for the five counted keys; the reasoning count is optional
-    and kept when it is an integer count no larger than `output_tokens`,
-    otherwise left out (not recorded), so it never invalidates the five.
+    and kept when it is an integer count from 0 to `output_tokens`
+    (`run_payload._reasoning_count`'s rule, mirrored), otherwise left
+    out, which marks the map's count missing; it never invalidates the
+    five.
     """
     if not isinstance(value, dict):
         return None

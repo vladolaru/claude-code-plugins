@@ -616,7 +616,8 @@ def _reasoning_count(value: object, output_tokens: object) -> int | None:
     included. The one validity rule: the stored-map readers in
     `review_metrics/` reach it through `contracts`, and
     `manifest_sections._safe_usage_map`, which cannot import this
-    package, mirrors it under a parity test."""
+    package, mirrors it, pinned by
+    `test_usage_fields_extend_transcript_producer_fields`."""
     if type(value) is not int or type(output_tokens) is not int:
         return None
     return value if 0 <= value <= output_tokens else None
