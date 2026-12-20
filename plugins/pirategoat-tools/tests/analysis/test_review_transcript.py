@@ -2965,6 +2965,7 @@ class TestEnrichRunTranscript:
             "warnings": [],
             "orchestrator_usage_by_step": None,
             "orchestrator_usage_by_model": None,
+            "orchestrator_effort": None,
             "agent_usage": None,
             "usage": None,
             "tool_failures": None,
@@ -3019,6 +3020,7 @@ class TestEnrichRunTranscript:
             "warnings": [],
             "orchestrator_usage_by_step": None,
             "orchestrator_usage_by_model": None,
+            "orchestrator_effort": None,
             "agent_usage": None,
             "usage": None,
             "tool_failures": None,
@@ -3801,6 +3803,7 @@ class TestEnrichRunTranscript:
                 "patch_lines_read": None,
                 "in_scope_reads": None,
                 "termination": None,
+                "effort": None,
             }
         ]
         assert result["usage"]["output_tokens"] == 2
@@ -6414,3 +6417,55 @@ class TestTerminationOnAgentRows:
         assert [w for w in result["warnings"] if w["code"] == "synthesis_redispatch"] == [
             {"code": "synthesis_redispatch", "agent": "critic"}
         ]
+
+
+def _response_with(effort: str | None, thinking: int | None, message_id: str, output: int = 20) -> dict:
+    """An assistant response as Claude Code records one: the effort it ran at
+    on the entry itself, and the thinking tokens inside its usage."""
+    usage = _usage(1, output)
+    if thinking is not None:
+        usage["output_tokens_details"] = {"thinking_tokens": thinking}
+    entry = _assistant(usage=usage, message_id=message_id)
+    if effort is not None:
+        entry["effort"] = effort
+    return entry
+
+
+@pytest.mark.parametrize(
+    "responses,effort,reasoning",
+    [
+        pytest.param([("high", 10), ("high", 0), ("high", 5)], "high", 15, id="one-effort-and-every-count"),
+        pytest.param([("high", 10), ("high", None), ("high", 5)], "high", None, id="a-response-without-a-count"),
+        pytest.param([("high", 1), ("medium", 1)], "mixed", 2, id="two-efforts"),
+        pytest.param([(None, 1), (None, 1)], None, 2, id="no-effort-recorded"),
+        pytest.param([("High; rm -rf", 1)], None, 1, id="an-effort-that-is-not-a-safe-token"),
+    ],
+)
+def test_an_agents_effort_and_reasoning_count_are_read_from_its_responses(tmp_path, responses, effort, reasoning):
+    """The effort is the one value its responses recorded, or `mixed`; the
+    reasoning count is a part of `output_tokens`, kept only when every
+    response recorded one, in the row and in the run's total alike."""
+    sessions = tmp_path / "sessions"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    dispatch = _call("reviewer", "Agent", prompt=_agent_prompt(tmp_path / "run"))
+    _write_jsonl(sessions / "effort.jsonl", [
+        {**_assistant(dispatch, usage={**_usage(1, 3), "output_tokens_details": {"thinking_tokens": 1}},
+                      message_id="main-1"), "effort": "high"},
+        _result("reviewer", structured={"agentId": "rev-1"}),
+    ])
+    _write_jsonl(sessions / "effort" / "subagents" / "agent-rev-1.jsonl", [
+        _response_with(value, thinking, f"m-{index}") for index, (value, thinking) in enumerate(responses)
+    ])
+
+    payload = enrich_run_transcript(
+        _manifest("effort", repo, tmp_path / "run"), sessions, {"security-reviewer"}
+    )
+
+    [row] = payload["agent_usage"]
+    assert row["effort"] == effort
+    assert payload["orchestrator_effort"] == "high"
+    assert row["usage"]["output_tokens"] == 20 * len(responses)
+    assert row["usage"].get("reasoning_output_tokens") == reasoning
+    assert payload["usage"].get("reasoning_output_tokens") == (None if reasoning is None else reasoning + 1)
+    assert ("reasoning_output_tokens" in payload["usage"]) is (reasoning is not None)

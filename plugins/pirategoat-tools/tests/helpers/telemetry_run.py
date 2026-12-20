@@ -374,18 +374,20 @@ def write_complete_run(repo, output_dir, log_dir, *, run_id):
             {
                 "agent": name,
                 "model": "claude-sonnet-5",
-                "usage": _usage(output),
+                "effort": effort,
+                "usage": {**_usage(output), "reasoning_output_tokens": 1},
                 "tool_calls": tool_calls,
                 "repository_reads": repository_reads,
             }
-            for name, output, tool_calls, repository_reads in (
-                ("security-reviewer", 5, 12, 4),
-                ("performance-reviewer", 2, 8, 3),
+            for name, effort, output, tool_calls, repository_reads in (
+                ("security-reviewer", "high", 5, 12, 4),
+                ("performance-reviewer", "mixed", 2, 8, 3),
             )
         ],
-        "subagent_totals": _usage(7),
-        "usage_by_model": {"claude-sonnet-5": _usage(7)},
+        "subagent_totals": {**_usage(7), "reasoning_output_tokens": 2},
+        "usage_by_model": {"claude-sonnet-5": {**_usage(7), "reasoning_output_tokens": 2}},
         "orchestrator_usage": _usage(9),
+        "orchestrator_effort": "xhigh",
     })
     (output_dir / "scratch-customer-acme-notes.txt").write_text("x", encoding="utf-8")
     telemetry.finalize(step=12, phase="OUTPUT", title="Complete review")

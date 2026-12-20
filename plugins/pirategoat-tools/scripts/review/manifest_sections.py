@@ -21,6 +21,7 @@ reconciling the two unscoped/unassigned numbers. See test_telemetry.py.
 
 import json
 import os
+import re
 import sys
 from collections import Counter
 from typing import Any, Dict, List, Optional, Tuple
@@ -178,6 +179,15 @@ _USAGE_FIELDS = (
     "effective_input_tokens",
     "output_tokens",
 )
+# The optional sixth key (`run_payload.REASONING_OUTPUT_TOKENS`): the part of
+# `output_tokens` spent reasoning, present only when every response summed
+# into the map that produced output recorded it; absent reads as not
+# recorded.
+_REASONING_USAGE_FIELD = "reasoning_output_tokens"
+# Mirrors `run_payload._SAFE_TOKEN`, the grammar an effort token passes in
+# the analysis package: the manifest is the upload surface, so a snapshot
+# value outside it is not projected.
+_SAFE_TOKEN = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 
 
 def _read_json_path(path: str) -> Optional[dict]:
@@ -1364,6 +1374,9 @@ def _safe_usage_map(value: Any) -> Optional[Dict[str, int]]:
     All-or-nothing on purpose: a map missing a field or carrying a
     non-integer count cannot be summed or compared, and filling the hole
     with a zero would publish a fabricated measurement beside real ones.
+    That holds for the five counted keys; the reasoning count is optional
+    and kept when it is an integer count no larger than `output_tokens`,
+    otherwise left out (not recorded), so it never invalidates the five.
     """
     if not isinstance(value, dict):
         return None
@@ -1373,7 +1386,20 @@ def _safe_usage_map(value: Any) -> Optional[Dict[str, int]]:
         if not isinstance(count, int) or isinstance(count, bool) or count < 0:
             return None
         usage[field] = count
+    reasoning = value.get(_REASONING_USAGE_FIELD)
+    if (
+        isinstance(reasoning, int)
+        and not isinstance(reasoning, bool)
+        and 0 <= reasoning <= usage["output_tokens"]
+    ):
+        usage[_REASONING_USAGE_FIELD] = reasoning
     return usage
+
+
+def _safe_effort(value: Any) -> Optional[str]:
+    """An effort token (`_SAFE_TOKEN`), or None: absent on a snapshot
+    written before efforts were recorded, or not recorded at all."""
+    return value if isinstance(value, str) and _SAFE_TOKEN.fullmatch(value) else None
 
 
 def build_usage_manifest(output_dir: str) -> Optional[dict]:
@@ -1403,6 +1429,10 @@ def build_usage_manifest(output_dir: str) -> Optional[dict]:
     `reason` is the snapshot's own word for why nothing was measured
     (`manifest_unavailable`, a transcript reason, and so on), None when the
     snapshot measured something or predates the key.
+
+    `orchestrator_effort` and each row's `effort` are the reasoning effort
+    the session's responses ran at: one token, `mixed`, or None when none
+    recorded one or the snapshot predates the key.
     """
     data = read_artifact_file(output_dir, "usage_snapshot")
     if data is None:
@@ -1462,6 +1492,7 @@ def build_usage_manifest(output_dir: str) -> Optional[dict]:
                 "patch_lines": safe_nonnegative_int(row.get("patch_lines")),
                 "patch_lines_read": safe_nonnegative_int(row.get("patch_lines_read")),
                 "in_scope_reads": safe_nonnegative_int(row.get("in_scope_reads")),
+                "effort": _safe_effort(row.get("effort")),
             })
 
     counts = data.get("agents_measured")
@@ -1498,6 +1529,7 @@ def build_usage_manifest(output_dir: str) -> Optional[dict]:
         "subagent_totals": _safe_usage_map(data.get("subagent_totals")),
         "orchestrator_usage": _safe_usage_map(data.get("orchestrator_usage")),
         "orchestrator_usage_by_model": orchestrator_by_model,
+        "orchestrator_effort": _safe_effort(data.get("orchestrator_effort")),
         "usage_by_model": by_model,
         "by_agent": rows,
     }

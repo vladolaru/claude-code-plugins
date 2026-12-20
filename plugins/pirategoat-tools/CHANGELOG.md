@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The run manifest records which host ran the review (`run.host`).
 - A review run on Codex is now measured like a run on Claude Code: token usage per agent and model, repository reads, tool failures and how each agent ended, in the usage snapshot, the manifest and `review_run_metrics.py`.
 - On Codex, step 9 now reports how many repository files the reconciliator read.
+- Usage records now carry the effort each agent and the orchestrator ran at, and how many output tokens were reasoning, on both hosts.
 
 ### Changed
 

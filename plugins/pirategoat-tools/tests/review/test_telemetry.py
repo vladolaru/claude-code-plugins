@@ -3627,7 +3627,8 @@ class TestUsageManifest:
         assert section["by_agent"] == [
             {"agent": "code-reviewer", "model": None, "usage": self._usage(),
              "tool_calls": None, "repository_reads": None,
-             "patch_lines": None, "patch_lines_read": None, "in_scope_reads": None},
+             "patch_lines": None, "patch_lines_read": None, "in_scope_reads": None,
+             "effort": None},
         ]
 
     def test_non_integer_agent_counts_are_dropped(self, mod, tmp_path):
@@ -3686,16 +3687,20 @@ class TestUsageManifest:
         }
         assert section["usage_by_model"]["claude-opus-5[1m]"][
             "output_tokens"] == 5
+        # A snapshot written before efforts were recorded: none projected.
         assert section["by_agent"] == [
             {"agent": "code-reviewer", "model": "claude-opus-5[1m]",
              "usage": self._usage(output=5), "tool_calls": None,
              "repository_reads": None,
-             "patch_lines": None, "patch_lines_read": None, "in_scope_reads": None},
+             "patch_lines": None, "patch_lines_read": None, "in_scope_reads": None,
+             "effort": None},
             {"agent": "security-reviewer", "model": "claude-sonnet-5",
              "usage": self._usage(output=2), "tool_calls": None,
              "repository_reads": None,
-             "patch_lines": None, "patch_lines_read": None, "in_scope_reads": None},
+             "patch_lines": None, "patch_lines_read": None, "in_scope_reads": None,
+             "effort": None},
         ]
+        assert section["orchestrator_effort"] is None
         assert manifest["availability"]["usage"] is True
 
     def test_absent_artifact_is_recorded_as_unavailable(self, mod, tmp_path):
@@ -4209,6 +4214,7 @@ class TestReprojectUsage:
             "subagent_totals": None,
             "orchestrator_usage": None,
             "orchestrator_usage_by_model": None,
+            "orchestrator_effort": None,
             "usage_by_model": {},
             "by_agent": [],
         }

@@ -8749,17 +8749,19 @@ def _usage_snapshot_payload(**overrides) -> dict:
         "orchestrator_usage_by_model": {
             "claude-opus-5": dict(_USAGE_SNAPSHOT_FIELD_MAP),
         },
+        "orchestrator_effort": "high",
         "usage_by_model": {"claude-opus-5[1m]": dict(_USAGE_SNAPSHOT_FIELD_MAP)},
         "by_agent": [
             {
                 "agent": "security-reviewer",
                 "model": "claude-opus-5[1m]",
-                "usage": _usage(2),
+                "usage": {**_usage(2), "reasoning_output_tokens": 3},
                 "tool_calls": 12,
                 "repository_reads": 4,
                 "patch_lines": 120,
                 "patch_lines_read": 120,
                 "in_scope_reads": 3,
+                "effort": "high",
             },
             {
                 "agent": contracts._SYNTHESIS_RECONCILIATOR,
@@ -8770,6 +8772,7 @@ def _usage_snapshot_payload(**overrides) -> dict:
                 "patch_lines": None,
                 "patch_lines_read": None,
                 "in_scope_reads": None,
+                "effort": "mixed",
             },
             {
                 "agent": contracts._SYNTHESIS_DECISION_CRITIC,
@@ -8780,6 +8783,7 @@ def _usage_snapshot_payload(**overrides) -> dict:
                 "patch_lines": None,
                 "patch_lines_read": None,
                 "in_scope_reads": None,
+                "effort": None,
             },
         ],
     }
@@ -9465,8 +9469,8 @@ class TestUsageSnapshotSanitize:
     two/three-value enums; `agents_measured` and every usage map are
     plain non-negative token-count integers; `usage_by_model` keys are
     dispatched model identifiers; `by_agent` rows carry only a
-    reviewer-agent name, a model identifier, and a usage map. None of
-    this is user-authored or personally identifying text.
+    reviewer-agent name, a model identifier, an effort token, and a usage
+    map. None of this is user-authored or personally identifying text.
     """
 
     def test_a_well_formed_payload_survives_field_for_field(self):

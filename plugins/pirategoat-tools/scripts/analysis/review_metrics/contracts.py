@@ -160,6 +160,8 @@ _agent_name_from_review_stem = (
 )
 _derive_reviewer_name = _REVIEWER_NAMES_CONTRACT.derive_reviewer_name
 
+# The five counted keys every usage map carries. Mirrors
+# `run_payload._empty_usage()`; this package does not import the producer.
 _USAGE_FIELDS = (
     "input_tokens",
     "cache_creation_input_tokens",
@@ -167,6 +169,11 @@ _USAGE_FIELDS = (
     "effective_input_tokens",
     "output_tokens",
 )
+# The optional sixth key (`run_payload.REASONING_OUTPUT_TOKENS`): the part of
+# `output_tokens` spent reasoning, present only when every response summed
+# into the map that produced output recorded it. Absent reads as not
+# recorded, never as 0.
+_REASONING_USAGE_FIELD = "reasoning_output_tokens"
 _CHANGED_FILES_FIELD = _MANIFEST_SECTIONS_CONTRACT.CHANGED_FILES
 _REVIEWABLE_FILES_FIELD = _MANIFEST_SECTIONS_CONTRACT.REVIEWABLE_FILES
 _ASSIGNED_FILES_BY_AGENT_FIELD = (

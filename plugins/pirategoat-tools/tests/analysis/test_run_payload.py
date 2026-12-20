@@ -31,8 +31,9 @@ PAYLOAD_KEYS = {
     "available", "reason", "warnings", "correlation", "agent_data_complete",
     "usage_complete", "completeness", "orchestrator_usage_by_step",
     "orchestrator_usage_by_model", "agent_usage", "usage", "tool_failures",
-    "artifact_writes", "observed_reads",
+    "artifact_writes", "observed_reads", "orchestrator_effort",
 }
+REASONING = "reasoning_output_tokens"
 MEASURED = "security-reviewer"
 MISSING = "patterns-reviewer"
 DUPLICATE = "code-reviewer"
@@ -63,6 +64,7 @@ class FakeSource:
             time_gap=False,
             usage_by_step={"unattributed": _usage(0), "1": _usage(100)},
             stage_timeline_complete=True,
+            effort="high",
         )
 
     def expected_calls(self, output_dir, recognized):
@@ -86,6 +88,7 @@ class FakeSource:
             parse_gap=False,
             time_gap=False,
             termination=None,
+            effort="mixed",
         )
 
     def extra_warnings(self):
@@ -149,9 +152,52 @@ def test_a_missing_session_keeps_an_unmeasured_row_and_says_so(run):
     assert all(
         row[key] is None
         for key in ("usage", "usage_by_model", "tool_calls", "repository_reads",
-                    "patch_lines", "patch_lines_read", "in_scope_reads", "termination")
+                    "patch_lines", "patch_lines_read", "in_scope_reads", "termination",
+                    "effort")
     )
     assert {"code": "agent_transcript_missing", "agent": MISSING} in payload["warnings"]
+
+
+def test_the_sessions_effort_reaches_the_orchestrator_and_each_measured_row(run):
+    payload, _, _ = run
+    efforts = {row["agent"]: row["effort"] for row in payload["agent_usage"]}
+
+    assert payload["orchestrator_effort"] == "high"
+    assert efforts == {MEASURED: "mixed", MISSING: None}
+
+
+def _response(output: int, reasoning: int | None = None) -> dict[str, int]:
+    return run_payload._usage_from_counts(1, 0, 0, output, reasoning)
+
+
+@pytest.mark.parametrize(
+    "responses,total_reasoning,bucket_reasoning",
+    [
+        pytest.param([], None, {}, id="no-response-is-no-count-not-zero"),
+        pytest.param([(_response(5, 2), "a"), (_response(4, 0), "a")], 2, {"a": 2},
+                     id="every-response-carried-one"),
+        pytest.param([(_response(5, 2), "a"), (_response(4), "b")], None, {"a": 2, "b": None},
+                     id="a-response-without-one-leaves-its-sums-without"),
+        pytest.param([(_response(5, 2), "a"), (_response(4, 1), None)], 3, {"a": 2},
+                     id="a-response-in-no-bucket-still-counts-in-the-total"),
+        pytest.param([(_response(5, 6), "a")], None, {"a": None},
+                     id="a-count-above-the-output-is-no-count"),
+        pytest.param([(_response(5, 2), "a"), (_response(0), "a")], 2, {"a": 2},
+                     id="a-response-with-no-output-leaves-the-count-standing"),
+    ],
+)
+def test_a_usage_sum_carries_the_reasoning_count_only_when_every_response_did(
+    responses, total_reasoning, bucket_reasoning
+):
+    """The reasoning count is a part of the output, never added to it, and a
+    sum holds it only when every response summed into it that produced
+    output recorded one."""
+    total, by_model = run_payload._usage_totals(responses)
+
+    assert total.get(REASONING) == total_reasoning
+    assert (REASONING in total) is (total_reasoning is not None)
+    assert {model: usage.get(REASONING) for model, usage in by_model.items()} == bucket_reasoning
+    assert total["output_tokens"] == sum(usage["output_tokens"] for usage, _ in responses)
 
 
 def test_a_duplicate_session_is_ignored_without_a_row(run):

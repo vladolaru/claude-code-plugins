@@ -385,6 +385,10 @@ USAGE_COUNTERS = (
     "reasoning_output_tokens",
     "total_tokens",
 )
+# The one counter a record may leave out and still be read: the record then
+# has no reasoning count, which reads as not recorded, never as 0. Every
+# record of the three 2026-12-20 review runs carried it (918 of 918).
+OPTIONAL_USAGE_COUNTERS = frozenset({"reasoning_output_tokens"})
 
 
 @dataclass
@@ -392,9 +396,11 @@ class ResponseUsage:
     """One model response's usage, from a `token_usage_record` entry.
 
     `counters` holds the six `USAGE_COUNTERS` of the record's `usage`
-    block. Measured on every record at CLI 0.174 and later (51,400
-    records): `input_tokens` includes `cached_input_tokens`,
-    `output_tokens` includes `reasoning_output_tokens`, `total_tokens` is
+    block, or five when it carries no `reasoning_output_tokens`
+    (`OPTIONAL_USAGE_COUNTERS`). Measured on every record at CLI 0.174 and
+    later (51,400 records): `input_tokens` includes `cached_input_tokens`,
+    `output_tokens` includes `reasoning_output_tokens` (at most it on 918
+    of 918 records of three review runs on 2026-12-20), `total_tokens` is
     input plus output, and `cache_write_input_tokens` is always 0. The sum
     of a thread's `usage` blocks equals its last `thread_token_usage` in
     every rollout checked, a compacted one included; a compaction request
@@ -481,8 +487,9 @@ def response_usage(entry: dict) -> ResponseUsage | None:
     (not `turn_token_usage` or `thread_token_usage`, which are running
     sums). Returns None for any other entry, and for a record whose
     `response_id` is not a non-empty string or whose `usage` lacks one of
-    the six counters or holds one that is not a non-negative integer, so a
-    caller never sums a counter it could not read. `model` is set on every
+    the counters `OPTIONAL_USAGE_COUNTERS` does not name, or holds any
+    counter that is not a non-negative integer, so a caller never sums a
+    counter it could not read. `model` is set on every
     record from CLI 0.174.0 and on none before it; `turn_id` and `model`
     are None when absent.
     """
@@ -497,6 +504,8 @@ def response_usage(entry: dict) -> ResponseUsage | None:
         return None
     counters = {}
     for name in USAGE_COUNTERS:
+        if name in OPTIONAL_USAGE_COUNTERS and name not in usage:
+            continue
         value = _count_or_none(usage.get(name))
         if value is None:
             return None
@@ -818,6 +827,29 @@ def multi_agent_version(entries) -> str | None:
         if value is not None:
             return value
     return None
+
+
+def turn_efforts(entries) -> list[str | None]:
+    """The reasoning effort each turn ran at, one value per `turn_context`
+    entry, in order: the payload's `effort` as a non-empty string, None
+    when it records none.
+
+    A turn writes its `turn_context` after its `task_started` (53 of 53
+    turns of three review runs on 2026-12-20, orchestrators and children,
+    one context per turn), so entries cut at a turn's start hold its
+    context. Each response of a turn runs at that turn's effort; a
+    child's spawn also names the effort it asked for, which is not read,
+    because the turns are what ran. Pass `iter_own_entries()`'s output (a
+    None for an unparseable line is skipped), so a fork's copied parent
+    history is not read.
+    """
+    efforts: list[str | None] = []
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("type") != "turn_context":
+            continue
+        payload = entry.get("payload")
+        efforts.append(_text_or_none(payload.get("effort")) if isinstance(payload, dict) else None)
+    return efforts
 
 
 ITEM_MCP = "McpToolCall"

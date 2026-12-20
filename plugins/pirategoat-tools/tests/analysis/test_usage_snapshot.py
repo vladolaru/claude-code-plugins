@@ -23,6 +23,7 @@ import pytest
 from helpers.codex_rollout_lines import (
     child_started,
     event_line,
+    item_line,
     meta_line,
     spawn_call,
     subagent_source,
@@ -85,6 +86,17 @@ def _assistant(*blocks: dict, usage: dict | None = None,
     if usage is not None:
         message["usage"] = usage
     return {"type": "assistant", "message": message}
+
+
+def _reasoned(entry: dict, effort: str = "high", thinking: int = 1) -> dict:
+    """An assistant entry that also records its effort and thinking tokens,
+    as Claude Code writes both."""
+    usage = entry["message"]["usage"]
+    return {
+        **entry,
+        "effort": effort,
+        "message": {**entry["message"], "usage": {**usage, "output_tokens_details": {"thinking_tokens": thinking}}},
+    }
 
 
 def _call(tool_id: str, name: str, **tool_input: object) -> dict:
@@ -195,39 +207,42 @@ def _seed_run(tmp_path: Path, manifest: dict, *, session_id_in_config=None,
 
 def _seed_two_agent_run(
     tmp_path: Path, *, second_agent="code-reviewer",
-    second_orchestrator_model="claude-sonnet-5", **manifest_kwargs
+    second_orchestrator_model="claude-sonnet-5", reasoned: bool = False,
+    **manifest_kwargs
 ) -> Run:
-    """A session that dispatched two closed reviewers on two models."""
+    """A session that dispatched two closed reviewers on two models; with
+    `reasoned`, every response also records its effort and thinking tokens."""
+    mark = _reasoned if reasoned else (lambda entry: entry)
     out = tmp_path / "run"
     out.mkdir(exist_ok=True)
     sessions = tmp_path / "sessions"
     session_id = "session-1"
     entries = [
-        _at(_assistant(
+        _at(mark(_assistant(
             _call("d-1", "Agent",
                   prompt=_bootstrap_prompt(out, "security-reviewer"),
                   subagent_type="security-reviewer"),
             usage=_usage(10, 20),
-        ), 10),
+        )), 10),
         _at(_result("d-1", agent_id="agent-aaa", model="claude-sonnet-5"), 11),
-        _at(_assistant(
+        _at(mark(_assistant(
             _call("d-2", "Agent",
                   prompt=_bootstrap_prompt(out, second_agent),
                   subagent_type=second_agent),
             usage=_usage(5, 7), model=second_orchestrator_model,
-        ), 12),
+        )), 12),
         _at(_result("d-2", agent_id="agent-bbb",
                     model="claude-opus-5[1m]"), 13),
     ]
     _write_jsonl(sessions / f"{session_id}.jsonl", entries)
     _write_jsonl(
         sessions / session_id / "subagents" / "agent-aaa.jsonl",
-        [_at(_assistant(usage=_usage(100, 3, create=50, read=200)), 14)],
+        [_at(mark(_assistant(usage=_usage(100, 3, create=50, read=200))), 14)],
     )
     _write_jsonl(
         sessions / session_id / "subagents" / "agent-bbb.jsonl",
-        [_at(_assistant(usage=_usage(400, 9, create=10, read=90),
-                        model="claude-opus-5"), 15)],
+        [_at(mark(_assistant(usage=_usage(400, 9, create=10, read=90),
+                             model="claude-opus-5")), 15)],
     )
     manifest = _manifest(
         session_id, out, tmp_path,
@@ -264,6 +279,7 @@ ONE_CODEX_RESPONSE = {
     "cache_read_input_tokens": 80,
     "effective_input_tokens": 100,
     "output_tokens": 7,
+    "reasoning_output_tokens": 3,
 }
 
 
@@ -272,11 +288,25 @@ def _codex_time(seconds: int) -> str:
 
 
 def _times(usage: dict, count: int) -> dict:
-    return {key: value * count for key, value in usage.items()}
+    """`count` responses of `usage`, summed: the sum of none carries no
+    reasoning count, since no response recorded one."""
+    return {
+        key: value * count
+        for key, value in usage.items()
+        if count or key != "reasoning_output_tokens"
+    }
 
 
 def _codex_child_id(number: int) -> str:
     return f"019b4a5c-0000-7000-8000-0000000c{number:04d}"
+
+
+def _codex_turn_context(seconds: int, effort: str) -> str:
+    """The `turn_context` a turn writes after its `task_started`."""
+    return json.dumps({
+        "timestamp": _codex_time(seconds), "type": "turn_context",
+        "payload": {"model": CODEX_ORCHESTRATOR_MODEL, "multi_agent_version": "v2", "effort": effort},
+    })
 
 
 def _write_codex_run(root: Path, out: Path, thread: str = CODEX_THREAD) -> None:
@@ -293,6 +323,7 @@ def _write_codex_run(root: Path, out: Path, thread: str = CODEX_THREAD) -> None:
             "payload": {"model": CODEX_ORCHESTRATOR_MODEL, "multi_agent_version": "v2"},
         }),
         turn_started("turn-1", timestamp=_codex_time(-5)),
+        _codex_turn_context(-5, "high"),
         json.dumps(usage_record("resp-1", timestamp=_codex_time(1), model=CODEX_ORCHESTRATOR_MODEL)),
     ]
     for number, agent in enumerate(CODEX_SPAWN_MODELS, 1):
@@ -309,6 +340,11 @@ def _write_codex_run(root: Path, out: Path, thread: str = CODEX_THREAD) -> None:
             ),
             turn_started("child-turn", initiating_agent_path="/root", parent_turn_id="turn-1",
                          timestamp=_codex_time(12 + number)),
+            _codex_turn_context(12 + number, "medium"),
+            # A failing command, so both hosts' failure rows are compared.
+            item_line("CommandExecution", timestamp=_codex_time(13 + number),
+                      command=["/bin/zsh", "-lc", "false"], cwd="/work/repo",
+                      aggregated_output="boom", exit_code=1),
         ]
         child_lines += [
             json.dumps(usage_record(f"{agent}-resp-{index}", timestamp=_codex_time(20 + index),
@@ -433,19 +469,29 @@ def _merge(shapes: list[object]) -> object:
 
 def test_both_hosts_measure_a_run_into_the_same_keys(tmp_path):
     """A reader of the measured payload cannot tell the host from its keys:
-    every level matches, an agent's row and its termination included."""
+    every level matches, an agent's row, its termination, its effort, the
+    reasoning count in every usage map and the failure rows included."""
     (tmp_path / "claude").mkdir()
     (tmp_path / "codex").mkdir()
-    claude_run = _seed_two_agent_run(tmp_path / "claude")
+    claude_run = _seed_two_agent_run(tmp_path / "claude", reasoned=True)
     with (claude_run.sessions / "session-1" / "subagents" / "agent-aaa.jsonl").open("a") as transcript:
-        ended = _at(_assistant(usage=_usage(1, 1)), 16)
+        failing = _at(_reasoned(_assistant(_call("b-1", "Bash", command="false"), usage=_usage(1, 1))), 16)
+        failed = _at({
+            "type": "user", "toolUseResult": "Error: Exit code 1\nboom",
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "b-1", "content": "Exit code 1\nboom", "is_error": True},
+            ]},
+        }, 16)
+        ended = _at(_reasoned(_assistant(usage=_usage(1, 1))), 16)
         ended["message"]["stop_reason"] = "end_turn"
-        api_error = _at({
+        # A synthetic API-error entry records no thinking count; it is given
+        # one here so the reasoning key reaches every level on both hosts.
+        api_error = _at(_reasoned({
             "type": "assistant", "isApiErrorMessage": True, "apiErrorStatus": 529, "error": "overloaded",
             "message": {"role": "assistant", "model": "<synthetic>", "stop_reason": "stop_sequence",
                         "content": [], "usage": _usage(0, 0)},
-        }, 17)
-        transcript.write(json.dumps(ended) + "\n" + json.dumps(api_error) + "\n")
+        }, thinking=0), 17)
+        transcript.write("".join(json.dumps(entry) + "\n" for entry in (failing, failed, ended, api_error)))
     codex_run, codex_root = _seed_codex_run(tmp_path / "codex")
 
     measured = {
@@ -460,6 +506,9 @@ def test_both_hosts_measure_a_run_into_the_same_keys(tmp_path):
         assert transcript["available"] is True, host
         first_row = transcript["agent_usage"][0]
         assert first_row["available"] and first_row["termination"]["api_errors"], host
+        assert transcript["tool_failures"], host
+        assert "reasoning_output_tokens" in transcript["usage"], host
+        assert first_row["effort"] is not None and transcript["orchestrator_effort"] == "high", host
     data_keyed = frozenset({"orchestrator_usage_by_model", "orchestrator_usage_by_step", "stop_reasons"})
     assert _shape(measured["codex"], data_keyed) == _shape(measured["claude"], data_keyed)
 
@@ -502,6 +551,49 @@ class TestRowsCarryEvidenceCounts:
         [row] = snapshot["subagent_usage"]
         assert (row["patch_lines"], row["patch_lines_read"], row["in_scope_reads"]) == (120, 118, 3)
 
+    def test_effort_and_reasoning_ride_on_each_row_and_their_sums(self):
+        """A sum holds the reasoning count only when every map summed into it
+        that has output carried one: the model whose row lacks it loses it,
+        the others keep theirs, and the orchestrator's comes from its
+        steps, a step with no response among them."""
+        def reasoned(output, reasoning=None):
+            usage = {**_usage(1, output), "effective_input_tokens": 1}
+            if reasoning is not None:
+                usage["reasoning_output_tokens"] = reasoning
+            return usage
+
+        rows = [
+            {"agent": "security-reviewer", "model": "a", "available": True, "effort": "high",
+             "usage": reasoned(9, 4), "tool_calls": 1},
+            {"agent": "code-reviewer", "model": "a", "available": True, "effort": "mixed",
+             "usage": reasoned(5, 2), "tool_calls": 1},
+            {"agent": "critic", "model": "b", "available": True, "effort": None,
+             "usage": reasoned(3), "tool_calls": 1},
+        ]
+        snapshot = _mod._build_snapshot(
+            {"transcript": {
+                "available": True, "agent_usage": rows, "orchestrator_effort": "xhigh",
+                "correlation": {"expected_count": 3}, "warnings": [],
+                "orchestrator_usage_by_step": {
+                    "unattributed": {**_usage(0, 0), "effective_input_tokens": 0},
+                    "1": reasoned(6, 1), "2": reasoned(2, 2),
+                },
+                "completeness": {"orchestrator_data": True},
+            }},
+            "2026-09-05T00:00:00+00:00",
+            {"started_at": None, "ended_at": None, "closed": False},
+        )
+
+        assert [(row["agent"], row["effort"]) for row in snapshot["subagent_usage"]] == [
+            ("security-reviewer", "high"), ("code-reviewer", "mixed"), ("critic", None),
+        ]
+        assert snapshot["orchestrator_effort"] == "xhigh"
+        assert snapshot["usage_by_model"]["a"]["reasoning_output_tokens"] == 6
+        assert "reasoning_output_tokens" not in snapshot["usage_by_model"]["b"]
+        assert "reasoning_output_tokens" not in snapshot["subagent_totals"]
+        assert snapshot["subagent_totals"]["output_tokens"] == 17
+        assert snapshot["orchestrator_usage"]["reasoning_output_tokens"] == 3
+
     @pytest.mark.parametrize(
         "value",
         [
@@ -522,6 +614,47 @@ class TestRowsCarryEvidenceCounts:
         assert row["patch_lines"] is None
         assert row["patch_lines_read"] is None
         assert row["in_scope_reads"] is None
+
+
+@pytest.mark.parametrize(
+    "recorded",
+    [
+        pytest.param(True, id="with-effort-and-reasoning"),
+        pytest.param(False, id="a-snapshot-written-before-effort-and-reasoning"),
+    ],
+)
+def test_the_manifest_and_its_reader_keep_a_snapshots_effort_and_reasoning(tmp_path, recorded):
+    """A snapshot's effort tokens and reasoning counts reach the manifest
+    section and survive its reader; a snapshot written before either key
+    existed is still read whole, its efforts unrecorded."""
+    usage = {**_usage(4, 9, create=1, read=2), "effective_input_tokens": 7}
+    if recorded:
+        usage["reasoning_output_tokens"] = 5
+    row = {"agent": "security-reviewer", "model": "claude-sonnet-5", "usage": usage, "tool_calls": 3}
+    snapshot = {
+        "schema": 1, "captured_at": "2026-09-05T00:00:00+00:00",
+        "window": {"started_at": None, "ended_at": None, "closed": True},
+        "availability": {"subagents": "complete", "orchestrator": "complete"}, "reason": None,
+        "agents_measured": {"measured": 1, "expected": 1},
+        "subagent_usage": [{**row, "effort": "high"} if recorded else row],
+        "subagent_totals": usage, "usage_by_model": {"claude-sonnet-5": usage},
+        "orchestrator_usage": usage, "orchestrator_usage_by_model": {"claude-sonnet-5": usage},
+    }
+    if recorded:
+        snapshot["orchestrator_effort"] = "medium"
+    path = run_paths.artifact_path(tmp_path, "usage_snapshot")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(snapshot), encoding="utf-8")
+
+    section = _mod._MANIFEST_SECTIONS_CONTRACT.build_usage_manifest(str(tmp_path))
+    read_back = importlib.import_module("review_metrics.sanitize")._sanitize_usage_snapshot(section)
+
+    for view in (section, read_back):
+        [agent_row] = view["by_agent"]
+        assert (agent_row["usage"], agent_row["effort"]) == (usage, "high" if recorded else None)
+        assert view["orchestrator_effort"] == ("medium" if recorded else None)
+        assert (view["subagent_totals"], view["orchestrator_usage"]) == (usage, usage)
+        assert view["usage_by_model"] == view["orchestrator_usage_by_model"] == {"claude-sonnet-5": usage}
 
 
 class TestStdoutMode:

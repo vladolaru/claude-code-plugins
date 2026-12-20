@@ -50,6 +50,7 @@ from run_payload import (  # noqa: E402
     _run_window,
     _safe_model,
     _safe_token,
+    _session_effort,
     _usage_from_counts,
     _usage_totals,
     analyze_calls,
@@ -1268,6 +1269,17 @@ def _safe_token_count(value: object) -> int | None:
 
 
 def _entry_usage(entry: dict[str, Any]) -> dict[str, int] | None:
+    """One assistant record's usage map, None when it carries no usage, or
+    `_INVALID_USAGE` when a count is damaged.
+
+    The reasoning count is `usage.output_tokens_details.thinking_tokens`,
+    a part of `output_tokens` (at most it on 3,734 of 3,734 subagent
+    responses checked on 2026-12-21). A record without it (the harness's
+    synthetic API-error entries, and a few real responses) or with one
+    that is not an exact non-negative integer has no reasoning count; its
+    other counts stand, so a damaged optional field never invalidates
+    them.
+    """
     if entry.get("type") != "assistant":
         return None
     message = entry.get("message")
@@ -1278,7 +1290,26 @@ def _entry_usage(entry: dict[str, Any]) -> dict[str, int] | None:
     counts = {field: _safe_token_count(raw.get(field)) for field in _USAGE_FIELDS}
     if any(count is None for count in counts.values()):
         return _INVALID_USAGE
-    return _usage_from_counts(**counts)
+    details = raw.get("output_tokens_details")
+    thinking = details.get("thinking_tokens") if isinstance(details, dict) else None
+    return _usage_from_counts(
+        **counts,
+        reasoning_output_tokens=(
+            thinking if type(thinking) is int and thinking >= 0 else None
+        ),
+    )
+
+
+def _effort(entries: Iterable[dict[str, Any]]) -> str | None:
+    """The session's effort (`run_payload._session_effort`) from the
+    top-level `effort` Claude Code writes on each assistant record: what
+    the response ran at, which differs from the session's setting for a
+    subagent the harness ran at another level."""
+    return _session_effort(
+        entry.get("effort")
+        for entry in entries
+        if isinstance(entry, dict) and entry.get("type") == "assistant"
+    )
 
 
 def _termination(entries: Iterable[dict[str, Any]]) -> dict[str, Any]:
@@ -1575,6 +1606,7 @@ class ClaudeRunSource:
             time_gap=self._main_time_gap,
             usage_by_step=stages,
             stage_timeline_complete=timeline_complete,
+            effort=_effort(self._main_entries),
         )
 
     def expected_calls(
@@ -1625,6 +1657,7 @@ class ClaudeRunSource:
             parse_gap=parse_gap,
             time_gap=time_gap,
             termination=_termination(entries),
+            effort=_effort(entries),
         )
 
     def extra_warnings(self) -> list[dict[str, str]]:

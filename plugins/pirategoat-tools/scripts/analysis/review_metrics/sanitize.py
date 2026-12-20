@@ -47,6 +47,7 @@ from .contracts import (
     _SUPPORTED_MANIFEST_SCHEMA,
     _SUPPORTED_MANIFEST_STATUSES,
     _SYNTHESIS_ROW_KEYS,
+    _REASONING_USAGE_FIELD,
     _USAGE_FIELDS,
     _USAGE_SNAPSHOT_AVAILABILITY_STATES,
     _UNASSIGNED_REVIEWABLE_FILES_FIELD,
@@ -114,6 +115,10 @@ def _safe_usage_snapshot_map(value: object) -> dict[str, int] | None:
     checks read identically today, but nothing pins them to stay that
     way if one changes without the other, so this is a floor, not a
     guarantee of exact parity.
+
+    The five counted keys are required; the reasoning count is kept when
+    it is an integer count no larger than `output_tokens`, and otherwise
+    left out (not recorded), as the producer does.
     """
     if not isinstance(value, dict):
         return None
@@ -123,6 +128,13 @@ def _safe_usage_snapshot_map(value: object) -> dict[str, int] | None:
         if not isinstance(count, int) or isinstance(count, bool) or count < 0:
             return None
         usage[field] = count
+    reasoning = value.get(_REASONING_USAGE_FIELD)
+    if (
+        isinstance(reasoning, int)
+        and not isinstance(reasoning, bool)
+        and 0 <= reasoning <= usage["output_tokens"]
+    ):
+        usage[_REASONING_USAGE_FIELD] = reasoning
     return usage
 
 
@@ -1334,7 +1346,8 @@ def _sanitize_usage_snapshot(value: object) -> dict[str, Any] | None:
 
     PII: `captured_at` and the two window timestamps are ISO instants;
     `window.closed` and the two `availability` states are fixed
-    three/two-value enums; `reason` is a `_SAFE_TOKEN` or None;
+    three/two-value enums; `reason`, `orchestrator_effort` and each row's
+    `effort` are a `_SAFE_TOKEN` or None;
     `agents_measured` and every usage map are plain
     non-negative integers (token counts); `usage_by_model` keys are
     dispatched model identifiers and `orchestrator_usage_by_model` keys
@@ -1344,7 +1357,8 @@ def _sanitize_usage_snapshot(value: object) -> dict[str, Any] | None:
     accepts, the public `claude-*` and `gpt-*` families, so a private
     deployment alias never reaches these keys); and
     `by_agent` rows carry only a reviewer-agent name, a model identifier,
-    a usage map, and non-negative tool-call and repository-read counts.
+    an effort token, a usage map, and non-negative tool-call and
+    repository-read counts.
     None of this is user-authored or personally identifying text.
     """
     if not isinstance(value, dict):
@@ -1411,6 +1425,8 @@ def _sanitize_usage_snapshot(value: object) -> dict[str, Any] | None:
                 "patch_lines": _nonnegative_int(row.get("patch_lines")),
                 "patch_lines_read": _nonnegative_int(row.get("patch_lines_read")),
                 "in_scope_reads": _nonnegative_int(row.get("in_scope_reads")),
+                # Absent on a manifest written before efforts were recorded.
+                "effort": _safe_token(row.get("effort")),
             })
 
     captured_at = value.get("captured_at")
@@ -1435,6 +1451,7 @@ def _sanitize_usage_snapshot(value: object) -> dict[str, Any] | None:
             value.get("orchestrator_usage")
         ),
         "orchestrator_usage_by_model": orchestrator_by_model,
+        "orchestrator_effort": _safe_token(value.get("orchestrator_effort")),
         "usage_by_model": by_model,
         "by_agent": rows,
     }

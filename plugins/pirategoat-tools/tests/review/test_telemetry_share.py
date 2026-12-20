@@ -498,11 +498,14 @@ DECLARED_STRING_PATHS = frozenset({
     "manifest.assignment.reviewable_files[]",
     "manifest.assignment.semantics",
     "manifest.assignment.unassigned_reviewable_files[]",
-    # Token usage by model.
+    # Token usage by model, and the reasoning effort each agent and the
+    # orchestrator ran at.
     "manifest.usage.availability.orchestrator",
     "manifest.usage.availability.subagents",
     "manifest.usage.by_agent[].agent",
+    "manifest.usage.by_agent[].effort",
     "manifest.usage.by_agent[].model",
+    "manifest.usage.orchestrator_effort",
     "manifest.usage.captured_at",
     "manifest.usage.reason",
     "manifest.outcome.reconciliation_verification.reason",

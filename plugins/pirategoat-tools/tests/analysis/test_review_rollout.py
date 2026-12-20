@@ -51,21 +51,30 @@ ONE_RESPONSE = {
     "cache_read_input_tokens": 80,
     "effective_input_tokens": 100,
     "output_tokens": 7,
+    "reasoning_output_tokens": 3,
 }
 
 
 def _times(usage, count):
-    return {key: value * count for key, value in usage.items()}
+    """`count` responses of `usage`, summed: the sum of none carries no
+    reasoning count, since no response recorded one."""
+    return {
+        key: value * count
+        for key, value in usage.items()
+        if count or key != "reasoning_output_tokens"
+    }
 
 
 def _record(response_id, timestamp, **counters):
     return json.dumps(usage_record(response_id, timestamp=timestamp, model=MODEL, **counters))
 
 
-def _turn_context(timestamp, multi_agent_version="v2"):
+def _turn_context(timestamp, multi_agent_version="v2", effort=None):
     payload = {"model": MODEL}
     if multi_agent_version is not None:
         payload["multi_agent_version"] = multi_agent_version
+    if effort is not None:
+        payload["effort"] = effort
     return json.dumps({"timestamp": timestamp, "type": "turn_context", "payload": payload})
 
 
@@ -160,6 +169,7 @@ def test_snapshot_usage_maps_codex_counters_to_the_payloads_keys():
         "cache_read_input_tokens": 80,
         "effective_input_tokens": 100,
         "output_tokens": 7,
+        "reasoning_output_tokens": 3,
     }
     assert review_rollout.snapshot_usage({**counters, "cached_input_tokens": 101}) is None
 
@@ -904,3 +914,57 @@ def test_a_spawn_by_the_response_that_allocates_the_next_run_is_not_the_runs(tmp
 
     assert payload["usage"] == _times(ONE_RESPONSE, 3)
     assert (payload["agent_usage"], payload["correlation"]["expected_by_agent"]) == ([], {})
+
+
+def _turn_at(turn_id, minute, effort, reasoning):
+    """One child turn started by `/root` at 10:<minute>, its context
+    recording `effort` (None records none), and one response of 20 output
+    tokens whose record carries `reasoning` of them (None leaves it out)."""
+    def at(second):
+        return f"2026-12-20T10:{minute:02d}:{second:02d}.000Z"
+
+    return [
+        turn_started(turn_id, initiating_agent_path="/root", parent_turn_id="turn-1", timestamp=at(0)),
+        _turn_context(at(0), effort=effort),
+        _record(f"{turn_id}-resp", at(2), output_tokens=20, reasoning_output_tokens=reasoning),
+        event_line("task_complete", timestamp=at(5), turn_id=turn_id),
+    ]
+
+
+@pytest.mark.parametrize(
+    "turns,effort,reasoning",
+    [
+        pytest.param([("high", 10), ("high", 0), ("high", 5)], "high", 15, id="one-effort-and-every-count"),
+        pytest.param([("high", 10), ("high", None), ("high", 5)], "high", None, id="a-response-without-a-count"),
+        pytest.param([("high", 1), ("medium", 1)], "mixed", 2, id="two-efforts"),
+        pytest.param([(None, 1), (None, 1)], None, 2, id="no-effort-recorded"),
+        pytest.param([("High; rm -rf", 1)], None, 1, id="an-effort-that-is-not-a-safe-token"),
+    ],
+)
+def test_a_childs_effort_and_reasoning_count_are_read_from_its_turns(tmp_path, turns, effort, reasoning):
+    """The effort is what the child's own turns ran at, one value or
+    `mixed`; the reasoning count is a part of `output_tokens`, kept only
+    when every record carried one, in the row and the run's total alike.
+    The orchestrator's effort is its window's: the turn before the run ran
+    at another effort and is not counted."""
+    child_lines = []
+    for index, (value, count) in enumerate(turns):
+        child_lines += _turn_at(f"child-turn-{index}", 16 + index, value, count)
+    _write_child(tmp_path, _child_id(1), _task("code-reviewer"), child_lines)
+    lines = _lines()
+    lines[1] = _turn_context("2026-12-20T09:00:01.000Z", effort="low")
+    lines.insert(7, _turn_context("2026-12-20T10:00:00.500Z", effort="high"))
+    spawns = _spawn(_task("code-reviewer"), _child_id(1), "2026-12-20T10:15:01.000Z")
+
+    payload = _measure_run(tmp_path, _orchestrator(spawns, lines), started=["code-reviewer"])
+
+    row = _row(payload, "code-reviewer")
+    assert row["effort"] == effort
+    assert payload["orchestrator_effort"] == "high"
+    assert row["usage"]["output_tokens"] == 20 * len(turns)
+    assert row["usage"].get("reasoning_output_tokens") == reasoning
+    orchestrator_reasoning = 2 * ONE_RESPONSE["reasoning_output_tokens"]
+    assert payload["usage"].get("reasoning_output_tokens") == (
+        None if reasoning is None else reasoning + orchestrator_reasoning
+    )
+    assert ("reasoning_output_tokens" in payload["usage"]) is (reasoning is not None)

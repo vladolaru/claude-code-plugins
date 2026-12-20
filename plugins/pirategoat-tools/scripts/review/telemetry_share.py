@@ -127,6 +127,7 @@ CONSENT_DISCLOSURE = (
     "what the repository declares it requires, unresolved host reasons and "
     "versions, the banner reason, self-provided host names and scan-root count "
     "— never their local paths), and token usage by model and per agent with each agent's tool-call and repository-read counts, "
+    "how many output tokens were reasoning and the reasoning effort each agent and the orchestrator ran at, "
     "a short code for why token usage or the reconciliator's repository reads could not be measured, when they could not, "
     "the line count of each reviewer's scoped diff, how many of those lines it read "
     "and how many of its in-scope files it read, never file "

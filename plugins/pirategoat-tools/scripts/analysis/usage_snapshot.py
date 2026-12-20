@@ -106,7 +106,7 @@ from review_metrics.contracts import (  # noqa: E402
     _TELEMETRY_CONTRACT,
 )
 from review_metrics.measure import measure_run  # noqa: E402
-from review_metrics.usage import _add_usage, _empty_usage  # noqa: E402
+from review_metrics.usage import _sum_usage  # noqa: E402
 from review.run_paths import artifact_path  # noqa: E402
 
 
@@ -246,16 +246,6 @@ def _measurement_view(
     return view, window_closed
 
 
-def _sum_usage(values) -> dict[str, int] | None:
-    total = _empty_usage()
-    observed = False
-    for value in values:
-        if not _add_usage(total, value):
-            return None
-        observed = True
-    return total if observed else None
-
-
 def _unmeasured(captured_at: str, reason: str, window: dict) -> dict:
     """A recorded absence: the capture ran and found nothing to measure."""
     return {
@@ -270,6 +260,7 @@ def _unmeasured(captured_at: str, reason: str, window: dict) -> dict:
         "usage_by_model": None,
         "orchestrator_usage": None,
         "orchestrator_usage_by_model": None,
+        "orchestrator_effort": None,
     }
 
 
@@ -340,11 +331,16 @@ def _build_snapshot(
     # cannot be the bucket key either. Pricing correctness wins: the
     # per-agent rows below keep the dispatched model beside each total, so
     # a reader who suspects a fallback can still cross-check one agent.
-    by_model: dict[str, dict[str, int]] = {}
+    rows_by_model: dict[str, list[dict]] = {}
     for row in usable:
         model = row.get("model")
         key = model if isinstance(model, str) and model else "unknown"
-        _add_usage(by_model.setdefault(key, _empty_usage()), row["usage"])
+        rows_by_model.setdefault(key, []).append(row["usage"])
+    by_model = {
+        key: usage
+        for key, usages in rows_by_model.items()
+        if (usage := _sum_usage(usages)) is not None
+    }
 
     correlation = transcript.get("correlation")
     correlation = correlation if isinstance(correlation, dict) else {}
@@ -401,6 +397,10 @@ def _build_snapshot(
                 "in_scope_reads": _MANIFEST_SECTIONS_CONTRACT.safe_nonnegative_int(
                     row.get("in_scope_reads")
                 ),
+                # The effort the agent's responses ran at (a token, `mixed`,
+                # or None when none recorded one); the transcript sanitizer
+                # already held it to the token grammar.
+                "effort": row.get("effort"),
             }
             for row in usable
         ],
@@ -408,6 +408,7 @@ def _build_snapshot(
         "usage_by_model": by_model or None,
         "orchestrator_usage": orchestrator_usage,
         "orchestrator_usage_by_model": orchestrator_by_model,
+        "orchestrator_effort": transcript.get("orchestrator_effort"),
     }
 
 

@@ -32,6 +32,7 @@ from .sanitize import (
     _nonnegative_int,
     _safe_scalar_map,
     _safe_string,
+    _safe_token,
     _safe_wall_time_ms,
     _sanitize_manifest,
     _sanitize_termination,
@@ -105,6 +106,7 @@ def _unavailable_transcript(reason: str) -> dict[str, Any]:
         "warnings": [],
         "orchestrator_usage_by_step": None,
         "orchestrator_usage_by_model": None,
+        "orchestrator_effort": None,
         "agent_usage": None,
         "usage": None,
         "tool_failures": None,
@@ -175,6 +177,7 @@ def _sanitize_agent_usage(value: object) -> list[dict[str, Any]] | None:
             for name in ("patch_lines", "patch_lines_read", "in_scope_reads"):
                 safe[name] = _nonnegative_exact_int(item.get(name))
             safe["termination"] = _sanitize_termination(item.get("termination"))
+            safe["effort"] = _safe_token(item.get("effort"))
         else:
             safe["usage"] = None
             safe["tool_calls"] = None
@@ -182,6 +185,7 @@ def _sanitize_agent_usage(value: object) -> list[dict[str, Any]] | None:
             for name in ("patch_lines", "patch_lines_read", "in_scope_reads"):
                 safe[name] = None
             safe["termination"] = None
+            safe["effort"] = None
         result.append(safe)
     return result
 
@@ -546,6 +550,7 @@ def _sanitize_transcript(value: object) -> dict[str, Any]:
         "orchestrator_usage_by_model": _sanitize_usage_map(
             value.get("orchestrator_usage_by_model")
         ),
+        "orchestrator_effort": _safe_token(value.get("orchestrator_effort")),
         "agent_usage": _sanitize_agent_usage(value.get("agent_usage")),
         "usage": _safe_usage(value.get("usage")),
         "tool_failures": _sanitize_tool_failures(value.get("tool_failures")),

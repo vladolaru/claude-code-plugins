@@ -35,6 +35,13 @@ For the author of a second source:
   the source's; the summing is not.
   `usage_by_step()` is the exception: it takes the raw per-record
   triples and de-duplicates by response id itself.
+- The source passes `_usage_from_counts()` a response's reasoning count
+  when its host recorded one, and None when it did not; it never
+  substitutes a zero. Every sum is `_sum_usage()`'s, which keeps the
+  count only when every map summed that has output carried it.
+- The source reads each response's reasoning effort, as its host recorded
+  it, over the same entries its usage is read from, and hands the values
+  to `_session_effort()` for `SessionFacts.effort`.
 
 What this module owns:
 
@@ -54,9 +61,12 @@ What this module owns:
   (`_repo_relative_cwd`), the step timeline (`_manifest_step_timeline`,
   `usage_by_step()`);
 - usage: one response's usage map (`_usage_from_counts`, which defines
-  each key), the empty map and its sum (`_empty_usage`, `_add_usage`),
-  a session's totals from its responses (`_usage_totals`),
-  and the model-name grammar its per-model keys pass (`_safe_model`);
+  each key), the empty map and the one sum (`_empty_usage`,
+  `_sum_usage`), a session's totals from its responses
+  (`_usage_totals`), and the model-name grammar its per-model keys pass
+  (`_safe_model`);
+- effort: a session's effort from its responses' recorded values
+  (`_session_effort`, `MIXED_EFFORT`);
 - the retained-token grammar (`_SAFE_ID`, `_SAFE_TOKEN`, `_safe_token`,
   `_MAX_API_ERRORS`), the agent families
   (`_NON_SCOPE_COMPARABLE_AGENTS`, `_SCOPE_EXEMPT_REVIEWERS`,
@@ -153,11 +163,13 @@ total and in no bucket), whether every usage record was valid, and
 whether any was seen. Each response is counted once: a response the
 host records as several records sharing one response id is counted by
 its last record, which replaces the earlier ones rather than adding to
-them. A usage dict has the keys of `_empty_usage()`, each defined by
-`_usage_from_counts`. The rest of the result is `tool_calls`,
-`unresolved_calls`, `tool_failures` (one row per failure),
-`artifact_writes` (the builder attempts), `observed_reads` (`all`,
-`in_scope`, `out_of_scope`, `exhaustive`) and `patch_lines_read`.
+them. A usage dict has the five keys of `_empty_usage()` and, when
+every response summed into it that produced output recorded one, a sixth,
+`reasoning_output_tokens`; each is defined by `_usage_from_counts`. The
+rest of the result is `tool_calls`, `unresolved_calls`, `tool_failures`
+(one row per failure), `artifact_writes` (the builder attempts),
+`observed_reads` (`all`, `in_scope`, `out_of_scope`, `exhaustive`) and
+`patch_lines_read`.
 
 ## The source interface
 
@@ -167,8 +179,8 @@ them. A usage dict has the keys of `_empty_usage()`, each defined by
 1. `main(repo_path)`: the main session, bounded to the run window, as
    `SessionFacts` with `analysis` (`analyze_calls()` with no scope and
    no patch), `parse_gap`, `time_gap`, `usage_by_step` and
-   `stage_timeline_complete` (what `usage_by_step()` returns), and
-   `termination` None.
+   `stage_timeline_complete` (what `usage_by_step()` returns), `effort`,
+   and `termination` None.
 2. `expected_calls(output_dir, recognized)`: the dispatch calls the main
    session issued for this run's output directory, counted per
    recognized agent, and the set of agents with such a call the source
@@ -184,7 +196,8 @@ them. A usage dict has the keys of `_empty_usage()`, each defined by
    does not exist, `"duplicate"` when it points to a session already
    measured (the main session's included), or `SessionFacts` with
    `analysis` (`analyze_calls()` with these `scope_paths` and `patch`),
-   `parse_gap`, `time_gap` and `termination`, bounded to the run window.
+   `parse_gap`, `time_gap`, `termination` and `effort`, bounded to the
+   run window.
 5. `extra_warnings()`: the source's own warning codes, as `{"code": str}`
    or `{"code": str, "agent": str}` dicts, appended after every code
    the assembly raised. A new code must also be added to the
@@ -200,6 +213,17 @@ tell how it ended; the row then carries None and raises no
 `agent_api_error`. The assembly also drops it from a row whose session
 had a parse or time gap, since a cut-off record would read as a clean
 ending.
+
+`effort` is the reasoning effort the session's responses ran at, over the
+same entries its usage is read from: the one value they recorded, when
+they recorded one (`low`, `medium`, `high`, `xhigh` and the like, each
+kept only when `_safe_token` accepts it); `MIXED_EFFORT` when they
+recorded more than one; None when none recorded one. A response that
+recorded none does not count toward either. It is the effort the
+responses ran at, not the one a dispatch asked for: the two differ when
+the host overrides a request. The assembly carries it as the row's
+`effort` and, for the main session, as the payload's
+`orchestrator_effort`.
 
 A parse gap is a damaged record; a time gap is a record with no usable
 timestamp, which cannot be placed in the window. Either one makes the
@@ -264,6 +288,8 @@ class SessionFacts:
     stage_timeline_complete: bool = False
     # Subagent sessions only.
     termination: dict[str, Any] | None = None
+    # Every session: `_session_effort()` of its responses.
+    effort: str | None = None
 
 
 @dataclass(frozen=True)
@@ -501,9 +527,21 @@ def _run_settled(manifest: dict[str, Any]) -> bool:
 _RUN_ALLOCATION = re.compile(r"run_paths\.py[\"']?\s+allocate(?:-pr-test)?(?![\w-])")
 
 
+# The sixth usage key: the part of `output_tokens` the model spent
+# reasoning. Never added to `output_tokens` or to any total, and present in
+# a map only when every response summed into it that produced output
+# recorded the count (`_sum_usage`).
+REASONING_OUTPUT_TOKENS = "reasoning_output_tokens"
+# A session whose responses recorded more than one effort.
+MIXED_EFFORT = "mixed"
+
+
 def _empty_usage() -> dict[str, int]:
-    """A zero usage map, in the key order the payload carries; each key is
-    defined by `_usage_from_counts`."""
+    """The sum of no response: a zero map of the five counted keys, in the
+    key order the payload carries; each key is defined by
+    `_usage_from_counts`. It carries no reasoning count, because no
+    response recorded one: a session with no response reads "not
+    recorded", never "0 reasoning tokens"."""
     return {
         "input_tokens": 0,
         "cache_creation_input_tokens": 0,
@@ -518,8 +556,9 @@ def _usage_from_counts(
     cache_creation_input_tokens: int,
     cache_read_input_tokens: int,
     output_tokens: int,
+    reasoning_output_tokens: int | None = None,
 ) -> dict[str, int]:
-    """One response's usage map from its four token counts.
+    """One response's usage map from its token counts.
 
     - `input_tokens`: input neither served from nor written to the cache.
     - `cache_creation_input_tokens`: input written to the cache.
@@ -527,12 +566,20 @@ def _usage_from_counts(
     - `output_tokens`: all output, reasoning included.
     - `effective_input_tokens`, derived: input + cache creation + cache
       read, every input token the response processed.
+    - `reasoning_output_tokens` (`REASONING_OUTPUT_TOKENS`), only when the
+      host recorded it: how many of `output_tokens` the model spent
+      reasoning. A part of the output, never added to it or to any total.
+      Left out when the source passes None (the host recorded no count,
+      or one it cannot read), and when it exceeds `output_tokens`: a part
+      larger than its whole is not a count. Claude Code wrote that for 2
+      of 82,503 main-session responses on 2026-12-21, each a response
+      whose last record reset `output_tokens` to 0.
 
-    Each count is an exact non-negative integer. A source that finds a
-    count it cannot read as one reports the response's usage invalid
-    (`usage_valid` false) instead of calling this.
+    Each of the four counts is an exact non-negative integer. A source
+    that finds one it cannot read as one reports the response's usage
+    invalid (`usage_valid` false) instead of calling this.
     """
-    return {
+    usage = {
         "input_tokens": input_tokens,
         "cache_creation_input_tokens": cache_creation_input_tokens,
         "cache_read_input_tokens": cache_read_input_tokens,
@@ -541,6 +588,9 @@ def _usage_from_counts(
             input_tokens + cache_creation_input_tokens + cache_read_input_tokens
         ),
     }
+    if reasoning_output_tokens is not None and reasoning_output_tokens <= output_tokens:
+        usage[REASONING_OUTPUT_TOKENS] = reasoning_output_tokens
+    return usage
 
 
 def _safe_token(value: object) -> str | None:
@@ -551,9 +601,35 @@ def _safe_model(value: object) -> str | None:
     return value if isinstance(value, str) and _SAFE_MODEL.fullmatch(value) else None
 
 
-def _add_usage(target: dict[str, int], addition: dict[str, int]) -> None:
-    for key in target:
-        target[key] += addition.get(key, 0)
+def _sum_usage(usages: Iterable[dict[str, int]]) -> dict[str, int]:
+    """The sum of usage maps: the one way any two are added.
+
+    The five counted keys add. The reasoning count is all or nothing: the
+    sum carries it when at least one map carries it and every map without
+    it has no output, because a sum that left out the count of a response
+    that produced output would read as a measured total. A map with no
+    output has no reasoning either (the count is a part of the output),
+    so it adds nothing and leaves the count standing. That is what makes
+    `_empty_usage()` the sum's identity: it has no reasoning count of its
+    own, so a session or a step with no response reads "not recorded",
+    never "0 reasoning tokens", yet summing it into a total that has one
+    keeps the total's. Claude Code's synthetic API-error entries, which
+    record no count and no output (65 of 65 in 40 main sessions on
+    2026-12-21), leave their session's count standing the same way.
+    """
+    total = _empty_usage()
+    reasoning: int | None = None
+    vetoed = False
+    for usage in usages:
+        for key in total:
+            total[key] += usage[key]
+        if REASONING_OUTPUT_TOKENS in usage:
+            reasoning = (reasoning or 0) + usage[REASONING_OUTPUT_TOKENS]
+        elif usage["output_tokens"]:
+            vetoed = True
+    if reasoning is not None and not vetoed:
+        total[REASONING_OUTPUT_TOKENS] = reasoning
+    return total
 
 
 def _usage_totals(
@@ -565,15 +641,32 @@ def _usage_totals(
     the source so each response appears once: its `_usage_from_counts()`
     map, and its model as `_safe_model` returned it (None leaves the
     response in the total and in no bucket). The per-model map is sorted
-    by model name.
+    by model name. Each is a `_sum_usage()`, so the total and each bucket
+    carry the reasoning count only when every response summed into it
+    that produced output did: a bucket keeps its own when a response in
+    another one lacks it.
     """
-    total = _empty_usage()
-    by_model: dict[str, dict[str, int]] = {}
+    responses = list(responses)
+    grouped: dict[str, list[dict[str, int]]] = {}
     for usage, model in responses:
-        _add_usage(total, usage)
         if model:
-            _add_usage(by_model.setdefault(model, _empty_usage()), usage)
-    return total, dict(sorted(by_model.items()))
+            grouped.setdefault(model, []).append(usage)
+    return (
+        _sum_usage(usage for usage, _ in responses),
+        {model: _sum_usage(grouped[model]) for model in sorted(grouped)},
+    )
+
+
+def _session_effort(values: Iterable[object]) -> str | None:
+    """A session's effort from the efforts its responses recorded, one value
+    per response (None for one that recorded none): the one value they
+    recorded, `MIXED_EFFORT` when they recorded more than one, None when
+    none recorded one. A value `_safe_token` rejects counts as none
+    recorded, so it is neither kept nor able to make a session mixed."""
+    recorded = {token for value in values if (token := _safe_token(value)) is not None}
+    if not recorded:
+        return None
+    return recorded.pop() if len(recorded) == 1 else MIXED_EFFORT
 
 
 def _opaque_target(value: object) -> str:
@@ -1182,12 +1275,14 @@ def usage_by_step(
     session passed through without spending tokens still has its bucket.
     """
     transitions, timeline_complete = _manifest_step_timeline(manifest)
-    stages: dict[str, dict[str, int]] = {"unattributed": _empty_usage()}
+    # Each step's responses, summed once at the end (`_sum_usage`), so a
+    # step that spent no tokens is the empty sum.
+    stages: dict[str, list[dict[str, int]]] = {"unattributed": []}
     # With a complete timeline the bounded window opens at the run's
     # triggering turn, whose entries precede started_at — that opening
     # work is Step 1's, not unattributed.
     active = "1" if timeline_complete else "unattributed"
-    stages.setdefault(active, _empty_usage())
+    stages.setdefault(active, [])
     # Same repeated-message.id contract as _usage_summary: the last record per
     # ID carries the response's final cumulative usage. The response is
     # attributed to the stage active at its FIRST record (where it began), so
@@ -1202,7 +1297,7 @@ def usage_by_step(
                 and transitions[transition_index][0] <= timestamp
             ):
                 active = transitions[transition_index][1]
-                stages.setdefault(active, _empty_usage())
+                stages.setdefault(active, [])
                 transition_index += 1
         if usage is None:
             continue
@@ -1212,8 +1307,8 @@ def usage_by_step(
         else:
             unkeyed.append((active, usage))
     for stage, usage in (*keyed.values(), *unkeyed):
-        _add_usage(stages.setdefault(stage, _empty_usage()), usage)
-    return stages, timeline_complete
+        stages.setdefault(stage, []).append(usage)
+    return {stage: _sum_usage(usages) for stage, usages in stages.items()}, timeline_complete
 
 
 def unavailable(reason: str) -> dict[str, Any]:
@@ -1225,6 +1320,7 @@ def unavailable(reason: str) -> dict[str, Any]:
         "warnings": [],
         "orchestrator_usage_by_step": None,
         "orchestrator_usage_by_model": None,
+        "orchestrator_effort": None,
         "agent_usage": None,
         "usage": None,
         "tool_failures": None,
@@ -1376,8 +1472,8 @@ def assemble_run_payload(
     stage_timeline_complete = main.stage_timeline_complete
     if not stage_timeline_complete:
         warnings.append({"code": "orchestrator_stage_timeline_invalid"})
-    total_usage = _empty_usage()
-    _add_usage(total_usage, main_analysis["usage"])
+    # Every session's usage, summed once the last is read (`_sum_usage`).
+    session_usages = [main_analysis["usage"]]
     failures = [
         {"actor": "orchestrator", **failure}
         for failure in main_analysis["tool_failures"]
@@ -1461,6 +1557,7 @@ def assemble_run_payload(
                     "patch_lines_read": None,
                     "in_scope_reads": None,
                     "termination": None,
+                    "effort": None,
                 }
             )
             continue
@@ -1527,7 +1624,7 @@ def assemble_run_payload(
                     "agent": dispatch.agent,
                 }
             )
-        _add_usage(total_usage, analysis["usage"])
+        session_usages.append(analysis["usage"])
         termination = facts.termination
         agent_usage.append(
             {
@@ -1547,6 +1644,7 @@ def assemble_run_payload(
                     else len(analysis["observed_reads"]["in_scope"])
                 ),
                 "termination": termination,
+                "effort": facts.effort,
             }
         )
         # A source that cannot tell how a session ended gives None: the row
@@ -1713,12 +1811,12 @@ def assemble_run_payload(
     # Whole or None: a response whose model `_safe_model` rejects is in the
     # total and in no bucket, and a map that cannot account for the total
     # would be priced as if it could.
+    # The five counted keys decide it: the reasoning count is each map's
+    # own (a bucket keeps it when a response in no bucket lacked one).
     orchestrator_usage_by_model = main_analysis["usage_by_model"] or None
     if orchestrator_usage_by_model is not None:
-        accounted = _empty_usage()
-        for model_usage in orchestrator_usage_by_model.values():
-            _add_usage(accounted, model_usage)
-        if accounted != main_analysis["usage"]:
+        accounted = _sum_usage(orchestrator_usage_by_model.values())
+        if any(accounted[key] != main_analysis["usage"][key] for key in _empty_usage()):
             orchestrator_usage_by_model = None
     completeness = {
         "orchestrator_data": main_data_complete and stage_timeline_complete,
@@ -1740,8 +1838,9 @@ def assemble_run_payload(
         "completeness": completeness,
         "orchestrator_usage_by_step": orchestrator_usage_by_step,
         "orchestrator_usage_by_model": orchestrator_usage_by_model,
+        "orchestrator_effort": main.effort,
         "agent_usage": agent_usage,
-        "usage": total_usage,
+        "usage": _sum_usage(session_usages),
         "tool_failures": failures,
         "artifact_writes": artifact_writes,
         "observed_reads": observed_reads,

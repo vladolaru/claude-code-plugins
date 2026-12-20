@@ -156,7 +156,14 @@ every run whose window holds its start.
   record's `model`, through `run_payload._safe_model`) and per step
   (`run_payload.usage_by_step()`). A record whose counters cannot be
   read or map to a negative count makes the usage invalid, which the
-  assembly reports as a parse gap.
+  assembly reports as a parse gap. A record's `reasoning_output_tokens`
+  is the map's reasoning count (`run_payload._usage_from_counts`); a
+  record without it has none.
+- Effort: the `effort` of each `turn_context` in the entries the usage
+  is read from (`codex_rollout.turn_efforts()`), the orchestrator's
+  window or a child's entries up to its end, so the effort and the usage
+  describe the same responses (`run_payload._session_effort`). A
+  child's is what its turns ran at, not the effort its spawn asked for.
 - Calls: each `CommandExecution` in the window is a `Bash` call record
   (`run_payload`'s docstring) carrying its script, its exit code's state
   (0 success; non-zero a `structured_failure`, or `poll_outcome` when
@@ -169,8 +176,8 @@ every run whose window holds its start.
   the order they were issued except for commands that ran side by side.
   A child's calls are read the same way.
 - Not counted: a spawn or other collaboration call (`spawn_agent`,
-  `wait_agent`) as a call record, the usage of a child's own children
-  (`agent_nested_subagent_unmeasured`), and reasoning effort.
+  `wait_agent`) as a call record, and the usage of a child's own
+  children (`agent_nested_subagent_unmeasured`).
 
 A damaged line inside the window is a parse gap, except a half-written
 last line while the run is not settled (`run_payload._run_settled`),
@@ -238,6 +245,7 @@ from run_payload import (  # noqa: E402
     _run_window,
     _safe_model,
     _safe_token,
+    _session_effort,
     _usage_from_counts,
     _usage_totals,
     analyze_calls,
@@ -276,9 +284,10 @@ def snapshot_usage(counters: dict[str, int]) -> dict[str, int] | None:
     to the cache, so the non-cached input is what is left after both;
     `cached_input_tokens` is the cache read and `cache_write_input_tokens`
     the cache creation. `output_tokens` already includes the reasoning
-    tokens, which are not added again. None when the non-cached input
-    would be negative: counters that contradict each other are not a
-    count.
+    tokens, which are not added again: `reasoning_output_tokens` is the
+    map's reasoning count, absent when the record carries none. None when
+    the non-cached input would be negative: counters that contradict each
+    other are not a count.
     """
     non_cached = (
         counters["input_tokens"]
@@ -292,6 +301,7 @@ def snapshot_usage(counters: dict[str, int]) -> dict[str, int] | None:
         cache_creation_input_tokens=counters["cache_write_input_tokens"],
         cache_read_input_tokens=counters["cached_input_tokens"],
         output_tokens=counters["output_tokens"],
+        reasoning_output_tokens=counters.get("reasoning_output_tokens"),
     )
 
 
@@ -637,6 +647,7 @@ class CodexRunSource:
             time_gap=self._time_gap,
             usage_by_step=stages,
             stage_timeline_complete=timeline_complete,
+            effort=_session_effort(codex_rollout.turn_efforts(self._entries)),
         )
 
     def expected_calls(
@@ -720,6 +731,7 @@ class CodexRunSource:
             parse_gap=parse_gap,
             time_gap=time_gap,
             termination=_termination(bounded),
+            effort=_session_effort(codex_rollout.turn_efforts(bounded)),
         )
 
     def _warn(self, warning: dict[str, str]) -> None:
