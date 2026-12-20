@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Reviewers are now told before they save that looking and finding nothing is a review with no findings, not an abstention, so they no longer learn it from a refused save.
 - `review_run_metrics.py` and a re-run of `usage_snapshot.py` no longer count a `/pr-test` run as orchestrator usage of the review that preceded it in the same `/pr-review-and-test` turn.
 
 ## [1.127.2] - 2026-12-11
