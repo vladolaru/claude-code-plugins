@@ -30,8 +30,9 @@ For the author of a second source:
   `usage_by_model` and `Dispatch.model`.
 - The source de-duplicates usage. It hands `analyze_calls()` a finished
   `usage` tuple: one `_usage_from_counts()` map per response (a response
-  recorded several times counted once, by its last record), summed with
-  `_add_usage()` into `_empty_usage()` totals, overall and per model.
+  recorded several times counted once, by its last record), summed by
+  `_usage_totals()` into the totals, overall and per model. The keying is
+  the source's; the summing is not.
   `usage_by_step()` is the exception: it takes the raw per-record
   triples and de-duplicates by response id itself.
 
@@ -54,6 +55,7 @@ What this module owns:
   `usage_by_step()`);
 - usage: one response's usage map (`_usage_from_counts`, which defines
   each key), the empty map and its sum (`_empty_usage`, `_add_usage`),
+  a session's totals from its responses (`_usage_totals`),
   and the model-name grammar its per-model keys pass (`_safe_model`);
 - the retained-token grammar (`_SAFE_ID`, `_SAFE_TOKEN`, `_safe_token`,
   `_MAX_API_ERRORS`), the agent families
@@ -539,6 +541,26 @@ def _safe_model(value: object) -> str | None:
 def _add_usage(target: dict[str, int], addition: dict[str, int]) -> None:
     for key in target:
         target[key] += addition.get(key, 0)
+
+
+def _usage_totals(
+    responses: Iterable[tuple[dict[str, int], str | None]],
+) -> tuple[dict[str, int], dict[str, dict[str, int]]]:
+    """A session's total and per-model usage from its responses.
+
+    `responses` holds one `(usage, model)` per response, already keyed by
+    the source so each response appears once: its `_usage_from_counts()`
+    map, and its model as `_safe_model` returned it (None leaves the
+    response in the total and in no bucket). The per-model map is sorted
+    by model name.
+    """
+    total = _empty_usage()
+    by_model: dict[str, dict[str, int]] = {}
+    for usage, model in responses:
+        _add_usage(total, usage)
+        if model:
+            _add_usage(by_model.setdefault(model, _empty_usage()), usage)
+    return total, dict(sorted(by_model.items()))
 
 
 def _opaque_target(value: object) -> str:

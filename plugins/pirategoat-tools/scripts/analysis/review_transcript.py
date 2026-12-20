@@ -41,7 +41,6 @@ from run_payload import (  # noqa: E402
     _SAFE_ID,
     Dispatch,
     SessionFacts,
-    _add_usage,
     _aware_timestamp,
     _empty_usage,
     _is_poll_outcome,
@@ -51,6 +50,7 @@ from run_payload import (  # noqa: E402
     _safe_model,
     _safe_token,
     _usage_from_counts,
+    _usage_totals,
     analyze_calls,
     assemble_run_payload,
     unavailable,
@@ -1309,8 +1309,6 @@ def _termination(entries: Iterable[dict[str, Any]]) -> dict[str, Any]:
 def _usage_summary(
     entries: Iterable[dict[str, Any]],
 ) -> tuple[dict[str, int], dict[str, dict[str, int]], bool, bool]:
-    total = _empty_usage()
-    by_model: dict[str, dict[str, int]] = {}
     usage_valid = True
     # One assistant response split across records shares message.id; input and
     # cache fields repeat unchanged while output_tokens grows toward the final
@@ -1331,16 +1329,12 @@ def _usage_summary(
             keyed[message_id] = (usage, model)
         else:
             unkeyed.append((usage, model))
-    for usage, model in (*keyed.values(), *unkeyed):
-        _add_usage(total, usage)
-        if model:
-            model_usage = by_model.setdefault(model, _empty_usage())
-            _add_usage(model_usage, usage)
+    total, by_model = _usage_totals((*keyed.values(), *unkeyed))
     # usage_observed distinguishes a measured total from an absence of
     # evidence: an empty transcript, or one whose assistant records all lack
     # usage payloads, accumulates a "valid" zero that is not a measurement.
     usage_observed = bool(keyed or unkeyed)
-    return total, dict(sorted(by_model.items())), usage_valid, usage_observed
+    return total, by_model, usage_valid, usage_observed
 
 
 def usage_summary_for_transcript(path: str | Path) -> dict[str, Any]:

@@ -139,15 +139,14 @@ from run_payload import (  # noqa: E402
     _SAFE_ID,
     Dispatch,
     SessionFacts,
-    _add_usage,
     _aware_timestamp,
-    _empty_usage,
     _is_poll_outcome,
     _repo_relative_cwd,
     _run_settled,
     _run_window,
     _safe_model,
     _usage_from_counts,
+    _usage_totals,
     analyze_calls,
     assemble_run_payload,
     unavailable,
@@ -330,14 +329,8 @@ def _usage(
                 response_id = record.response_id
                 keyed[response_id] = (mapped, _safe_model(record.model))
         step_records.append((_timestamp(entry), response_id, mapped))
-    total = _empty_usage()
-    by_model: dict[str, dict[str, int]] = {}
-    for mapped, model in keyed.values():
-        _add_usage(total, mapped)
-        if model is not None:
-            _add_usage(by_model.setdefault(model, _empty_usage()), mapped)
-    summary = (total, dict(sorted(by_model.items())), usage_valid, bool(keyed))
-    return summary, step_records
+    total, by_model = _usage_totals(keyed.values())
+    return (total, by_model, usage_valid, bool(keyed)), step_records
 
 
 def _failure(category: str) -> tuple[str, str, str]:
