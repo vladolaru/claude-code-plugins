@@ -51,11 +51,13 @@ Codex places the child at the agent path `/root/<task name>`.
   to this run; Codex refuses a second spawn under one task name in a
   thread, so a bare name is spawned once per thread at most.
 - `dispatch_facts()` reads the child's own entries
-  (`codex_rollout.iter_own_entries()`). A tagged child is read whole: its
-  name ties every turn of it to this run, a follow-up after the run's end
-  included. A bare-named child is cut where its first later turn after
-  `run.ended_at` starts (`_bare_child_end`), the way a later prompt
-  closes a Claude Code subagent's window. The calls, the usage (each
+  (`codex_rollout.iter_own_entries()`) up to the first of its turns that
+  started after `run.ended_at` (`_child_end`), tagged or bare: work the
+  orchestrator asked for after the run delivered is not the run's, as a
+  later prompt closes a Claude Code subagent's window. A turn in flight
+  at the end stays whole, and a run with no end yet reads the child to
+  its end. The tag decides which run a child belongs to, not how much of
+  it is read. The calls, the usage (each
   response once, as for the orchestrator) and the gaps are read as for
   the orchestrator. `termination` comes from the child's own turns
   (`_termination`): each turn's ending is a stop reason
@@ -498,23 +500,22 @@ def _task_agent(task_name: str, candidates: list[str], tag: str) -> str | None:
     )
 
 
-def _bare_child_end(entries: list[dict[str, Any] | None], ended_at: datetime | None) -> int:
-    """Where a bare-named child's part in the run ends: at the first of its
-    turns after its first that started after `ended_at`, or at its second
-    turn when the run has no end yet. Every turn of a child is started by
-    its parent, so a later turn is the analogue of the later prompt that
-    closes a Claude Code subagent's window. A later turn with no usable
-    timestamp cannot be placed after the end, so it closes nothing when
-    the run has one; it is kept and flagged as a time gap."""
-    seen_a_turn = False
+def _child_end(entries: list[dict[str, Any] | None], ended_at: datetime | None) -> int:
+    """Where a child's part in the run ends: at the first of its turns that
+    started after `ended_at`, so a turn in flight at the end stays whole;
+    the whole thread while the run has no end. Every turn of a child is
+    started by its parent, so a turn started after the end is work asked
+    for after the run delivered, the way a later prompt is on Claude Code.
+    A turn with no usable timestamp cannot be placed after the end, so it
+    closes nothing; it is kept and flagged as a time gap."""
+    if ended_at is None:
+        return len(entries)
     for index, entry in enumerate(entries):
         if entry is None or not codex_rollout.own_turns([entry]):
             continue
-        if seen_a_turn:
-            ts = _timestamp(entry)
-            if ended_at is None or (ts is not None and ts > ended_at):
-                return index
-        seen_a_turn = True
+        ts = _timestamp(entry)
+        if ts is not None and ts > ended_at:
+            return index
     return len(entries)
 
 
@@ -549,8 +550,7 @@ class CodexRunSource:
     (this module's docstring). A child's rollout is looked up under
     `sessions_root` by thread id near the day it started
     (`codex_rollout.find_child_thread`); a dispatch's handle is `(thread
-    id, bare, start instant)`, bare when the child's task name carries no
-    run tag. A thread already read,
+    id, start instant)`. A thread already read,
     the orchestrator's included, is reported as a duplicate.
     """
 
@@ -638,9 +638,7 @@ class CodexRunSource:
                     dispatched_at=(
                         spawn.started_at.isoformat() if spawn.started_at is not None else None
                     ),
-                    # With no tag the bare name is the only spelling
-                    # `codex_task_attempt` accepts.
-                    handle=(spawn.thread_id, codex_task_attempt(task_name, agent, "") == 1, spawn.started_at),
+                    handle=(spawn.thread_id, spawn.started_at),
                 )
             )
         return found
@@ -652,7 +650,7 @@ class CodexRunSource:
         scope_paths: list[str],
         patch: tuple[str, int] | None,
     ) -> SessionFacts | Literal["missing", "duplicate"]:
-        thread_id, bare, started_at = dispatch.handle
+        thread_id, started_at = dispatch.handle
         if thread_id in self._read_threads:
             return "duplicate"
         child = codex_rollout.find_child_thread(self._sessions_root, thread_id, started_at)
@@ -663,8 +661,9 @@ class CodexRunSource:
         except OSError:
             return "missing"
         self._read_threads.add(thread_id)
-        end = _bare_child_end(entries, self._window[1]) if bare else len(entries)
-        bounded, parse_gap, time_gap = _slice(entries, 0, end, self._settled)
+        bounded, parse_gap, time_gap = _slice(
+            entries, 0, _child_end(entries, self._window[1]), self._settled
+        )
         if child.forked_from_id is not None:
             self._warn({"code": "agent_forked_context", "agent": dispatch.agent})
         if codex_rollout.child_spawns(bounded):
