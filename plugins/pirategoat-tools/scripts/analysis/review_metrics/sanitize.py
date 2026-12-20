@@ -1313,7 +1313,7 @@ def _sanitize_usage_snapshot(value: object) -> dict[str, Any] | None:
 
     None means the run never captured a snapshot — absent, unreadable, or
     the wrong shape. That is different from a captured snapshot that found
-    nothing to measure (a Codex host writes no Claude-format transcripts),
+    nothing to measure (no session file of the run could be found or read),
     which carries per-half `availability` of "missing" and survives as a
     section like any other outcome. Mirrors
     `manifest_sections.build_usage_manifest`'s own field-by-field

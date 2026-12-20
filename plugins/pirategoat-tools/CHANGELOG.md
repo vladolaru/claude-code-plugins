@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - The run manifest records which host ran the review (`run.host`).
+- A review run on Codex is now measured like a run on Claude Code: token usage per agent and model, repository reads, tool failures and how each agent ended, in the usage snapshot, the manifest and `review_run_metrics.py`.
+- On Codex, step 9 now reports how many repository files the reconciliator read.
 
 ### Changed
 
@@ -22,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A Codex run no longer records Claude model tiers for its reviewers.
 - A run whose usage could not be measured now says why in the manifest and in the step 9 note.
 - The Codex session tools now total a thread's tokens from its per-response records, which no longer undercounts a compacted thread.
+- The Codex session tools look for rollouts under `$CODEX_HOME/sessions` when `CODEX_HOME` is set, as the Codex CLI does.
 
 ## [1.128.1] - 2026-12-20
 

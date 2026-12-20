@@ -60,8 +60,9 @@ from run_payload import (  # noqa: E402
 from shell_reads import _UNRESOLVED_PATH  # noqa: E402
 # Re-exported: these moved to the base modules, and other modules and
 # tests still read them through this one (`cohort.py` reads
-# EXPECTED_EXIT_CATEGORIES from the module `contracts._transcript_contract`
-# loads; `session_analyzer.py` imports parse_builder_envelope from here).
+# EXPECTED_EXIT_CATEGORIES from the module `contracts._session_source`
+# loads for a run's host; `session_analyzer.py` imports
+# parse_builder_envelope from here).
 from run_payload import (  # noqa: E402,F401
     _SAFE_TOKEN,
     _SCOPE_EXEMPT_REVIEWERS,

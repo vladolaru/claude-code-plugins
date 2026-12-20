@@ -1,5 +1,5 @@
-"""Hand-built Codex rollout lines, shared by the rollout reader's tests and
-the Codex run source's tests.
+"""Hand-built Codex rollout lines, shared by the rollout reader's tests, the
+Codex run source's tests and the usage snapshot's tests.
 
 Each line builder returns one line's JSON text (`usage_record` returns
 the entry as a dict, `counters` a record's usage block), so a test

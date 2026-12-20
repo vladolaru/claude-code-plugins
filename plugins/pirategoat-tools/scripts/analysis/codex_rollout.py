@@ -46,15 +46,26 @@ asked for and `child_spawns()` what started.
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Iterator
+from typing import Iterator, Mapping
 from urllib.parse import unquote, urlsplit
 
-DEFAULT_SESSIONS_DIR = Path.home() / ".codex" / "sessions"
+
+def sessions_dir(environ: Mapping[str, str]) -> Path:
+    """Where the Codex CLI keeps its rollouts: `$CODEX_HOME/sessions` when
+    `CODEX_HOME` is set and not empty, as the CLI resolves its home, else
+    `~/.codex/sessions`. Mirrors `review_metrics.contracts._codex_sessions_root`,
+    the run measurement's default, which this module cannot import."""
+    home = environ.get("CODEX_HOME")
+    return (Path(home) if home else Path.home() / ".codex") / "sessions"
+
+
+DEFAULT_SESSIONS_DIR = sessions_dir(os.environ)
 
 # A rollout touched more recently than this is probably still being written.
 # Live rollouts grow while being read, so their numbers cannot be trusted.

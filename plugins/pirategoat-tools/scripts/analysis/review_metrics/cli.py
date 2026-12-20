@@ -6,7 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from .contracts import DEFAULT_LOG_DIR, DEFAULT_SESSIONS_ROOT
+from .contracts import DEFAULT_CODEX_SESSIONS_ROOT, DEFAULT_LOG_DIR, DEFAULT_SESSIONS_ROOT
 from .load import load_runs, load_shared_runs
 from .measure import measure_run
 from .cohort import aggregate_cohort
@@ -30,7 +30,14 @@ def _parser() -> argparse.ArgumentParser:
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--log-dir", default=str(DEFAULT_LOG_DIR))
     source.add_argument("--shared-dir")
-    parser.add_argument("--sessions-root", default=str(DEFAULT_SESSIONS_ROOT))
+    parser.add_argument(
+        "--sessions-root", default=str(DEFAULT_SESSIONS_ROOT),
+        help="Claude Code transcripts, for a run on Claude Code",
+    )
+    parser.add_argument(
+        "--codex-sessions-root", default=str(DEFAULT_CODEX_SESSIONS_ROOT),
+        help="Codex rollouts, for a run on Codex",
+    )
     parser.add_argument("--last", type=_positive_int)
     parser.add_argument("--run-id")
     parser.add_argument("--format", choices=("table", "json"), default="table")
@@ -88,6 +95,7 @@ def main(argv: list[str] | None = None) -> int:
                     manifest,
                     args.sessions_root,
                     include_transcripts=include_transcripts,
+                    codex_sessions_root=args.codex_sessions_root,
                 ),
                 "uploaded_by": uploaded_by,
             }

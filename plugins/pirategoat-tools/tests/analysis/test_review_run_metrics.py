@@ -13,8 +13,11 @@ from pathlib import Path
 
 import pytest
 
+from analysis import codex_rollout
 from analysis import review_metrics as _mod
 from analysis.review_metrics import cli, contracts, load, measure, render, sanitize
+# Many tests name their aggregate `cohort`; the module gets its own name.
+from analysis.review_metrics import cohort as cohort_module
 from helpers.pipeline_process import init_bare_repo
 from review import pipeline_contract, run_paths, telemetry_share
 
@@ -1155,7 +1158,7 @@ def _measure_fake_transcript(monkeypatch, tmp_path: Path, transcript: dict) -> d
     def enrich(_manifest, _sessions_root, _recognized_agents):
         return copy.deepcopy(transcript)
 
-    monkeypatch.setattr(measure, "_load_transcript_module", lambda: enrich)
+    monkeypatch.setattr(measure, "_enrichment_for", lambda _host: enrich)
     return measure_run(
         _manifest(session_id="session-1"),
         tmp_path,
@@ -2981,7 +2984,7 @@ class TestMeasureRun:
             observed["recognized"] = recognized
             return _complete_empty_transcript()
 
-        monkeypatch.setattr(measure, "_load_transcript_module", lambda: enrich)
+        monkeypatch.setattr(measure, "_enrichment_for", lambda _host: enrich)
 
         measure_run(_manifest(), tmp_path, registry_path=registry)
 
@@ -4949,26 +4952,172 @@ class TestInlineDiffLines:
         assert header.split("|")[6].strip() == "Inline diff lines"
 
 
-class TestTranscriptFamilyAvailability:
-    def test_transcript_parser_loads_adjacent_module_despite_sys_modules(self):
-        """In a long-lived process another checkout or version may already
-        occupy sys.modules['review_transcript'] — the loader must bypass it
-        and read the exact adjacent file, or transcript metrics silently
-        run with foreign semantics."""
-        foreign = types.ModuleType("review_transcript")
-        foreign.enrich_run_transcript = lambda *args, **kwargs: "FOREIGN"
-        original = sys.modules.get("review_transcript")
-        sys.modules["review_transcript"] = foreign
-        try:
-            enrich = measure._load_transcript_module()
-        finally:
-            if original is None:
-                sys.modules.pop("review_transcript", None)
-            else:
-                sys.modules["review_transcript"] = original
+class TestSourceByHost:
+    """Each run is measured by its own host's session source."""
 
-        assert enrich is not foreign.enrich_run_transcript
-        assert callable(enrich)
+    @pytest.mark.parametrize(
+        "host, module, entry_point",
+        [
+            ("claude", "review_transcript", "enrich_run_transcript"),
+            ("codex", "review_rollout", "enrich_run_rollout"),
+        ],
+    )
+    def test_each_source_loads_its_adjacent_module_despite_sys_modules(
+        self, monkeypatch, host, module, entry_point
+    ):
+        """In a long-lived process another checkout or version may already
+        occupy sys.modules under the source's name — the loader must bypass
+        it and read the exact adjacent file, or transcript metrics silently
+        run with foreign semantics."""
+        foreign = types.ModuleType(module)
+        setattr(foreign, entry_point, lambda *args, **kwargs: "FOREIGN")
+        monkeypatch.setitem(sys.modules, module, foreign)
+
+        enrich = measure._enrichment_for(host)
+
+        assert enrich is not getattr(foreign, entry_point)
+        assert enrich.__name__ == entry_point
+
+    def test_both_sources_share_one_base_module(self):
+        """A process that measures runs of both hosts (the cohort tool)
+        builds every payload with one `run_payload`, whose dataclasses the
+        two sources exchange."""
+        claude = contracts._session_source("claude")
+        codex = contracts._session_source("codex")
+
+        assert claude.Dispatch is codex.Dispatch
+        assert claude.assemble_run_payload is codex.assemble_run_payload
+
+    @pytest.mark.parametrize(
+        "host, source",
+        [
+            pytest.param("codex", "codex", id="codex"),
+            pytest.param("claude", "claude", id="claude"),
+            # Every manifest before 1.129.0.
+            pytest.param(None, "claude", id="unrecorded"),
+            # The pipeline reads any other host as Claude Code
+            # (`pipeline_contract._host`), and so does the measurement.
+            pytest.param("other", "claude", id="unknown-token"),
+        ],
+    )
+    def test_the_runs_host_chooses_the_source_and_its_sessions_root(
+        self, monkeypatch, tmp_path, host, source
+    ):
+        registry = tmp_path / "registry.json"
+        registry.write_text(json.dumps({"agents": {"code-reviewer": {}}}))
+        calls = []
+
+        def enrichment_for(chosen):
+            def enrich(_manifest, sessions_root, _recognized):
+                calls.append((chosen, sessions_root))
+                return _complete_empty_transcript()
+            return enrich
+
+        monkeypatch.setattr(measure, "_enrichment_for", enrichment_for)
+        manifest = _manifest(session_id="session-1")
+        manifest["run"]["host"] = host
+
+        measure_run(
+            manifest, tmp_path / "claude-root", registry_path=registry,
+            codex_sessions_root=tmp_path / "codex-root",
+        )
+
+        assert calls == [(source, tmp_path / f"{source}-root")]
+
+    def test_a_source_that_cannot_load_disables_only_its_hosts_runs(
+        self, monkeypatch, tmp_path
+    ):
+        registry = tmp_path / "registry.json"
+        registry.write_text(json.dumps({"agents": {"code-reviewer": {}}}))
+
+        def enrichment_for(host):
+            if host == "codex":
+                raise ImportError("run_payload was loaded from elsewhere")
+            return lambda *_args: _complete_empty_transcript()
+
+        monkeypatch.setattr(measure, "_enrichment_for", enrichment_for)
+        codex_manifest = _manifest("codex-run", session_id="session-1")
+        codex_manifest["run"]["host"] = "codex"
+
+        codex = measure_run(codex_manifest, tmp_path, registry_path=registry)
+        claude = measure_run(_manifest(session_id="session-1"), tmp_path, registry_path=registry)
+
+        assert codex["transcript"]["reason"] == "transcript_analysis_failed"
+        assert claude["transcript"]["available"] is True
+
+    def test_the_cohort_counts_a_runs_failures_with_its_own_sources_categories(
+        self, monkeypatch
+    ):
+        """A Codex run's search misses stay out of the counted failures
+        though the Claude Code source cannot load in this process."""
+        def session_source(host):
+            if host != "codex":
+                raise ImportError("review_transcript unavailable")
+            return contracts._session_source(host)
+
+        monkeypatch.setattr(cohort_module, "_session_source", session_source)
+        run = {
+            "run": {"host": "codex"},
+            "metric_availability": {"tool_failures": "complete"},
+            "transcript": {"tool_failures": [
+                {"category": "search_miss", "recovered": False},
+                {"category": "structured_failure", "recovered": True},
+            ]},
+        }
+
+        failures = cohort_module._aggregate_tool_failures(
+            [run], {"tool_failures": {"complete": 1, "partial": 0}}
+        )
+
+        assert (failures["total"], failures["recovered"]) == (1, 1)
+        assert failures["by_category"] == {"search_miss": 1, "structured_failure": 1}
+
+    def test_the_cli_passes_the_codex_sessions_root_to_codex_runs(
+        self, monkeypatch, tmp_path
+    ):
+        log_dir = tmp_path / "logs"
+        codex_manifest = _manifest("codex-run", session_id="session-1")
+        codex_manifest["run"]["host"] = "codex"
+        _write_manifest(log_dir / "codex.manifest.json", codex_manifest)
+        calls = []
+
+        def enrichment_for(host):
+            def enrich(_manifest, sessions_root, _recognized):
+                calls.append((host, sessions_root))
+                return _complete_empty_transcript()
+            return enrich
+
+        monkeypatch.setattr(measure, "_enrichment_for", enrichment_for)
+
+        result = main([
+            "--log-dir", str(log_dir),
+            "--sessions-root", str(tmp_path / "claude-root"),
+            "--codex-sessions-root", str(tmp_path / "codex-root"),
+            "--last", "1", "--format", "json", "--output", str(tmp_path / "report.json"),
+        ])
+
+        assert result == 0
+        assert calls == [("codex", tmp_path / "codex-root")]
+
+    @pytest.mark.parametrize(
+        "environ, expected",
+        [
+            pytest.param({}, Path.home() / ".codex" / "sessions", id="unset"),
+            pytest.param({"CODEX_HOME": ""}, Path.home() / ".codex" / "sessions", id="empty"),
+            pytest.param({"CODEX_HOME": "/elsewhere/codex"}, Path("/elsewhere/codex/sessions"), id="set"),
+        ],
+    )
+    def test_the_codex_sessions_root_follows_codex_home_like_the_rollout_reader(
+        self, environ, expected
+    ):
+        """Codex keeps its sessions under `$CODEX_HOME` when it is set and
+        not empty, else `~/.codex`; the measurement's default and the
+        session tools' (`codex_rollout`) must agree."""
+        assert contracts._codex_sessions_root(environ) == expected
+        assert codex_rollout.sessions_dir(environ) == expected
+
+
+class TestTranscriptFamilyAvailability:
 
     FAMILIES = (
         "usage",
@@ -6597,7 +6746,7 @@ class TestBudgetUtilization:
         def enrich(_manifest, _sessions_root, _recognized_agents):
             return copy.deepcopy(transcript)
 
-        monkeypatch.setattr(measure, "_load_transcript_module", lambda: enrich)
+        monkeypatch.setattr(measure, "_enrichment_for", lambda _host: enrich)
         return measure_run(manifest, tmp_path, registry_path=registry)
 
     def test_reports_per_agent_utilization_and_run_level_median_range(
@@ -8240,8 +8389,8 @@ class TestSynthesisDispatchLag:
 
         monkeypatch.setattr(
             measure,
-            "_load_transcript_module",
-            lambda: lambda *_args: copy.deepcopy(transcript),
+            "_enrichment_for",
+            lambda _host: lambda *_args: copy.deepcopy(transcript),
         )
         manifest = _synthesis_manifest("run-1", row, session_id="session-1")
         return measure_run(manifest, tmp_path, registry_path=registry)

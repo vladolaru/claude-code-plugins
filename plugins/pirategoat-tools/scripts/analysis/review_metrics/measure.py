@@ -11,16 +11,20 @@ from pathlib import Path
 from typing import Any
 
 from .contracts import (
+    DEFAULT_CODEX_SESSIONS_ROOT,
     DEFAULT_REGISTRY,
+    HOST_CODEX,
     _AVAILABILITY_FAMILIES,
     _CRITIC_VERDICTS,
     _HAS_REVIEWABLE_FILES,
+    _SESSION_SOURCES,
     _SYNTHESIS_DECISION_CRITIC,
     _SYNTHESIS_RECONCILIATOR,
     _TRANSCRIPT_FAMILIES,
     _OBSERVED_READS_SCHEMA,
     _parse_time,
-    _transcript_contract,
+    _run_host,
+    _session_source,
 )
 from .sanitize import (
     _exact_statistic,
@@ -45,19 +49,23 @@ _SYNTHESIS_AGENT_NAMES = frozenset({
 })
 
 
-def _load_transcript_module():
-    # Always load the adjacent parser by exact path, like the telemetry and
+def _enrichment_for(host: str):
+    """The entry point of `host`'s session source
+    (`enrich_run_transcript` or `enrich_run_rollout`), each called as
+    `enrich(measured, sessions_root, recognized_agents)`."""
+    # Always load the adjacent source by exact path, like the telemetry and
     # dispatch-status contracts. An ambient `import review_transcript`
     # would pick up whatever another checkout or version already put on
     # sys.path/sys.modules in a long-lived process — an incompatible module
     # disables transcript metrics; a compatible stale one silently measures
-    # with different semantics. The parser imports its base modules
+    # with different semantics. Each source imports its base modules
     # (`run_payload`, `shell_reads`) by name and refuses a copy loaded from
     # another directory with an ImportError, which lands in the caller's
-    # `transcript_analysis_failed`. `contracts._transcript_contract` caches the
-    # module, so a cohort sweep pays the exact-path execution once, not
-    # once per run, and cohort.py reads the same object.
-    return _transcript_contract().enrich_run_transcript
+    # `transcript_analysis_failed` for that host's runs only.
+    # `contracts._session_source` caches each module, so a cohort sweep pays
+    # the exact-path execution once per host, not once per run, and
+    # cohort.py reads the same objects.
+    return getattr(_session_source(host), _SESSION_SOURCES[host][1])
 
 
 @lru_cache(maxsize=None)
@@ -1335,8 +1343,19 @@ def measure_run(
     registry_path: str | Path = DEFAULT_REGISTRY,
     *,
     include_transcripts: bool = True,
+    codex_sessions_root: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Create one concise measured-run view without mutating the manifest."""
+    """Create one concise measured-run view without mutating the manifest.
+
+    The transcript family comes from the session source of the run's host
+    (`contracts._run_host` of the sanitized `run` section): a Codex run is
+    read from its rollouts under `codex_sessions_root`
+    (`contracts.DEFAULT_CODEX_SESSIONS_ROOT` when None), every other run
+    from its Claude Code transcripts under `sessions_root`. A manifest
+    from before `run.host` existed is read as Claude Code; a caller that
+    knows better from the run's own config says so in the manifest it
+    passes (`usage_snapshot._measurement_view`).
+    """
     duplicate_conflict = _is_duplicate_conflict(manifest)
     measured = _sanitize_manifest(copy.deepcopy(manifest))
     measured["wall_time_ms"] = _wall_time(measured)
@@ -1373,9 +1392,17 @@ def measure_run(
             transcript = _unavailable_transcript("registry_unavailable")
             warnings.append("registry_unavailable")
         else:
+            host = _run_host(measured.get("run"))
+            root = sessions_root
+            if host == HOST_CODEX:
+                root = (
+                    DEFAULT_CODEX_SESSIONS_ROOT
+                    if codex_sessions_root is None
+                    else codex_sessions_root
+                )
             try:
-                enrich = _load_transcript_module()
-                transcript = enrich(measured, Path(sessions_root).expanduser(), recognized)
+                enrich = _enrichment_for(host)
+                transcript = enrich(measured, Path(root).expanduser(), recognized)
             except Exception:
                 transcript = _unavailable_transcript("transcript_analysis_failed")
 

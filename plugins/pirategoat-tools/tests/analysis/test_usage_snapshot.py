@@ -4,9 +4,9 @@ The snapshot is captured at pipeline finalize (step 11). At that moment
 every SUBAGENT transcript is closed and completely measurable, while the
 ORCHESTRATOR is measuring its own still-open session — so the two halves
 carry independent availability labels and the orchestrator's can never
-read "complete" from a capture-time run. On a host that writes no
-Claude-format transcripts at all (Codex) there is nothing to measure, and
-the artifact records that absence rather than zeros.
+read "complete" from a capture-time run. A Codex run is measured from its
+rollouts instead (`--codex-sessions-root`), and a run with nothing to
+measure records that absence rather than zeros.
 """
 
 from __future__ import annotations
@@ -20,7 +20,18 @@ from pathlib import Path
 
 import pytest
 
+from helpers.codex_rollout_lines import (
+    child_started,
+    event_line,
+    meta_line,
+    spawn_call,
+    subagent_source,
+    turn_started,
+    usage_record,
+    write_lines,
+)
 from review import run_paths
+from review.pipeline_contract import _codex_task_name
 
 TESTS_DIR = Path(__file__).resolve().parent.parent
 PLUGIN_ROOT = TESTS_DIR.parent
@@ -158,7 +169,8 @@ class Run:
 
 
 def _seed_run(tmp_path: Path, manifest: dict, *, session_id_in_config=None,
-              write_marker: bool = True, write_manifest: bool = True) -> Run:
+              write_marker: bool = True, write_manifest: bool = True,
+              config_host: str = "claude") -> Run:
     out = tmp_path / "run"
     out.mkdir(exist_ok=True)
     logs = tmp_path / "logs"
@@ -172,7 +184,7 @@ def _seed_run(tmp_path: Path, manifest: dict, *, session_id_in_config=None,
         marker.write_text(str(log_path), encoding="utf-8")
     if write_manifest:
         manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-    config = {"mode": "pr", "host": "claude", "interactive": True}
+    config = {"mode": "pr", "host": config_host, "interactive": True}
     if session_id_in_config is not None:
         config["session_id"] = session_id_in_config
     run_paths.artifact_path(out, "run_config").write_text(
@@ -231,6 +243,225 @@ def _run_cli(run: Run, *extra: str) -> int:
         "--sessions-root", str(run.sessions),
         *extra,
     ])
+
+
+# ---------------------------------------------------------------------------
+# Codex: the orchestrator's rollout and one rollout per child, laid out the
+# way Codex lays out `~/.codex/sessions` (`YYYY/MM/DD/rollout-*.jsonl`).
+# ---------------------------------------------------------------------------
+
+CODEX_THREAD = "019b4a5c-0000-7000-8000-00000000abcd"
+# Three distinct names, so each map shows which model it is keyed by: the
+# orchestrator's records, the spawn of each child, and a child's records.
+CODEX_ORCHESTRATOR_MODEL = "gpt-6.4-orbit"
+CODEX_SPAWN_MODELS = {"security-reviewer": "gpt-6.2-nova", "code-reviewer": "gpt-6.3-astra"}
+CODEX_CHILD_RECORD_MODEL = "gpt-6.1-pebble"
+CODEX_CHILD_RESPONSES = {"security-reviewer": 2, "code-reviewer": 1}
+# One default record (`usage_record`) mapped by the Codex source.
+ONE_CODEX_RESPONSE = {
+    "input_tokens": 20,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 80,
+    "effective_input_tokens": 100,
+    "output_tokens": 7,
+}
+
+
+def _codex_time(seconds: int) -> str:
+    return (_START + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def _times(usage: dict, count: int) -> dict:
+    return {key: value * count for key, value in usage.items()}
+
+
+def _codex_child_id(number: int) -> str:
+    return f"019b4a5c-0000-7000-8000-0000000c{number:04d}"
+
+
+def _write_codex_run(root: Path, out: Path, thread: str = CODEX_THREAD) -> None:
+    """The orchestrator thread `thread`, which spawns both reviewers of
+    `CODEX_SPAWN_MODELS` under this run's task names, and their rollouts;
+    each child ends its one turn with an error token."""
+    day = root / f"{_START:%Y/%m/%d}"
+    day.mkdir(parents=True, exist_ok=True)
+    tag = run_paths.run_tag(out)
+    lines = [
+        meta_line(_codex_time(-60), id=thread, session_id=thread, history_mode="paginated"),
+        json.dumps({
+            "timestamp": _codex_time(-59), "type": "turn_context",
+            "payload": {"model": CODEX_ORCHESTRATOR_MODEL, "multi_agent_version": "v2"},
+        }),
+        turn_started("turn-1", timestamp=_codex_time(-5)),
+        json.dumps(usage_record("resp-1", timestamp=_codex_time(1), model=CODEX_ORCHESTRATOR_MODEL)),
+    ]
+    for number, agent in enumerate(CODEX_SPAWN_MODELS, 1):
+        task = _codex_task_name(agent, tag)
+        child = _codex_child_id(number)
+        lines += [
+            spawn_call(task, _codex_time(10 + number), call_id=f"call-{number}"),
+            child_started(child, f"/root/{task}", CODEX_SPAWN_MODELS[agent], _codex_time(10 + number)),
+        ]
+        child_lines = [
+            meta_line(
+                _codex_time(10 + number), id=child, session_id=thread, history_mode="paginated",
+                source=subagent_source(role=None, agent_path=f"/root/{task}", parent_thread_id=thread),
+            ),
+            turn_started("child-turn", initiating_agent_path="/root", parent_turn_id="turn-1",
+                         timestamp=_codex_time(12 + number)),
+        ]
+        child_lines += [
+            json.dumps(usage_record(f"{agent}-resp-{index}", timestamp=_codex_time(20 + index),
+                                    model=CODEX_CHILD_RECORD_MODEL))
+            for index in range(CODEX_CHILD_RESPONSES[agent])
+        ]
+        child_lines.append(event_line(
+            "task_complete", timestamp=_codex_time(30), turn_id="child-turn",
+            error={"codex_error_info": "usage_limit_exceeded"},
+        ))
+        write_lines(day / f"rollout-2026-07-20T10-00-1{number}-{child}.jsonl", child_lines)
+    lines += [
+        json.dumps(usage_record("resp-2", timestamp=_codex_time(40), model=CODEX_ORCHESTRATOR_MODEL)),
+        event_line("task_complete", timestamp=_codex_time(50), turn_id="turn-1"),
+    ]
+    write_lines(day / f"rollout-2026-07-20T09-59-00-{thread}.jsonl", lines)
+
+
+def _seed_codex_run(tmp_path: Path, *, manifest_host: str | None = "codex",
+                    config_host: str = "codex", rollouts: bool = True) -> tuple[Run, Path]:
+    """A Codex run directory and its sessions root (empty without `rollouts`)."""
+    out = tmp_path / "run"
+    out.mkdir(exist_ok=True)
+    codex_root = tmp_path / "codex-sessions"
+    codex_root.mkdir()
+    if rollouts:
+        _write_codex_run(codex_root, out)
+    manifest = _manifest(CODEX_THREAD, out, tmp_path, started=list(CODEX_SPAWN_MODELS))
+    if manifest_host is not None:
+        manifest["run"]["host"] = manifest_host
+    return _seed_run(tmp_path, manifest, config_host=config_host), codex_root
+
+
+def _stdout_snapshot(run: Run, codex_root: Path, capsys) -> dict:
+    assert _run_cli(run, "--codex-sessions-root", str(codex_root), "--stdout") == 0
+    return json.loads(capsys.readouterr().out)
+
+
+class TestCodexRun:
+    """A run on Codex is measured from its rollouts, like a run on Claude
+    Code from its transcripts."""
+
+    @pytest.mark.parametrize(
+        "manifest_host",
+        [
+            pytest.param("codex", id="manifest-records-the-host"),
+            # A run before `run.host` existed: only its run config says Codex.
+            pytest.param(None, id="run-config-records-the-host"),
+        ],
+    )
+    def test_each_child_is_a_row_keyed_by_its_spawns_model(self, tmp_path, capsys, manifest_host):
+        run, codex_root = _seed_codex_run(tmp_path, manifest_host=manifest_host)
+
+        snapshot = _stdout_snapshot(run, codex_root, capsys)
+
+        assert snapshot["availability"]["subagents"] == "complete"
+        assert snapshot["reason"] is None
+        assert {
+            row["agent"]: (row["model"], row["usage"]) for row in snapshot["subagent_usage"]
+        } == {
+            agent: (CODEX_SPAWN_MODELS[agent], _times(ONE_CODEX_RESPONSE, CODEX_CHILD_RESPONSES[agent]))
+            for agent in CODEX_SPAWN_MODELS
+        }
+        assert snapshot["usage_by_model"] == {
+            CODEX_SPAWN_MODELS[agent]: _times(ONE_CODEX_RESPONSE, CODEX_CHILD_RESPONSES[agent])
+            for agent in CODEX_SPAWN_MODELS
+        }
+        for field, total in snapshot["subagent_totals"].items():
+            assert sum(bucket[field] for bucket in snapshot["usage_by_model"].values()) == total
+        assert snapshot["orchestrator_usage_by_model"] == {
+            CODEX_ORCHESTRATOR_MODEL: _times(ONE_CODEX_RESPONSE, 2)
+        }
+
+    def test_a_run_whose_rollout_is_not_found_is_missing_with_its_reason(self, tmp_path, capsys):
+        run, codex_root = _seed_codex_run(tmp_path, rollouts=False)
+
+        snapshot = _stdout_snapshot(run, codex_root, capsys)
+
+        assert snapshot["availability"] == {"subagents": "missing", "orchestrator": "missing"}
+        assert snapshot["reason"] == "rollout_not_found"
+
+    def test_a_claude_code_run_is_not_looked_for_under_the_codex_root(self, tmp_path, capsys):
+        """A run with no recorded host is a Claude Code run, measured as
+        before even when a rollout of the same id sits under the Codex root."""
+        run = _seed_two_agent_run(tmp_path)
+        empty_root = tmp_path / "no-codex"
+        empty_root.mkdir()
+        planted_root = tmp_path / "codex-sessions"
+        _write_codex_run(planted_root, run.out, thread="session-1")
+        manifest = json.loads(run.manifest_path.read_text())
+        assert "host" not in manifest["run"]
+
+        baseline = _stdout_snapshot(run, empty_root, capsys)
+        planted = _stdout_snapshot(run, planted_root, capsys)
+
+        for key in ("availability", "subagent_usage", "usage_by_model", "orchestrator_usage"):
+            assert planted[key] == baseline[key]
+        assert set(planted["usage_by_model"]) == {"claude-sonnet-5", "claude-opus-5[1m]"}
+
+
+def _shape(value: object, data_keyed: frozenset[str], name: str = "") -> object:
+    """The key structure of a payload: a dict's keys, recursively, with the
+    maps in `data_keyed` (keyed by a model, a step or a stop reason, not by
+    the payload's schema) folded into one `*` entry, and a list as the
+    merged shape of its items."""
+    if isinstance(value, dict):
+        if name in data_keyed:
+            return {"*": _merge([_shape(item, data_keyed) for item in value.values()])}
+        return {key: _shape(item, data_keyed, key) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_merge([_shape(item, data_keyed) for item in value])]
+    return None
+
+
+def _merge(shapes: list[object]) -> object:
+    dicts = [shape for shape in shapes if isinstance(shape, dict)]
+    if not dicts:
+        return None
+    keys = {key for shape in dicts for key in shape}
+    return {key: _merge([shape[key] for shape in dicts if key in shape]) for key in keys}
+
+
+def test_both_hosts_measure_a_run_into_the_same_keys(tmp_path):
+    """A reader of the measured payload cannot tell the host from its keys:
+    every level matches, an agent's row and its termination included."""
+    (tmp_path / "claude").mkdir()
+    (tmp_path / "codex").mkdir()
+    claude_run = _seed_two_agent_run(tmp_path / "claude")
+    with (claude_run.sessions / "session-1" / "subagents" / "agent-aaa.jsonl").open("a") as transcript:
+        ended = _at(_assistant(usage=_usage(1, 1)), 16)
+        ended["message"]["stop_reason"] = "end_turn"
+        api_error = _at({
+            "type": "assistant", "isApiErrorMessage": True, "apiErrorStatus": 529, "error": "overloaded",
+            "message": {"role": "assistant", "model": "<synthetic>", "stop_reason": "stop_sequence",
+                        "content": [], "usage": _usage(0, 0)},
+        }, 17)
+        transcript.write(json.dumps(ended) + "\n" + json.dumps(api_error) + "\n")
+    codex_run, codex_root = _seed_codex_run(tmp_path / "codex")
+
+    measured = {
+        host: _mod.measure_run(
+            json.loads(run.manifest_path.read_text()), run.sessions, _mod.DEFAULT_REGISTRY,
+            codex_sessions_root=codex_root,
+        )["transcript"]
+        for host, run in (("claude", claude_run), ("codex", codex_run))
+    }
+
+    for host, transcript in measured.items():
+        assert transcript["available"] is True, host
+        first_row = transcript["agent_usage"][0]
+        assert first_row["available"] and first_row["termination"]["api_errors"], host
+    data_keyed = frozenset({"orchestrator_usage_by_model", "orchestrator_usage_by_step", "stop_reasons"})
+    assert _shape(measured["codex"], data_keyed) == _shape(measured["claude"], data_keyed)
 
 
 # ---------------------------------------------------------------------------
@@ -517,14 +748,17 @@ def _malformed_manifest_run(tmp_path):
 class TestRecordedAbsence:
     """An absent measurement is never a measured zero."""
 
-    def test_codex_host_without_a_session_records_missing(self, tmp_path):
-        """No session id at all — the Codex case. The artifact still lands,
-        because "we tried and there was nothing" differs from an older run
-        that never tried."""
+    def test_codex_run_without_a_session_records_missing(self, tmp_path):
+        """A Codex run with no session id cannot find its rollout. The
+        artifact still lands, because "we tried and there was nothing"
+        differs from an older run that never tried."""
         manifest = _manifest(None, tmp_path / "run", tmp_path)
-        run = _seed_run(tmp_path, manifest)
+        manifest["run"]["host"] = "codex"
+        run = _seed_run(tmp_path, manifest, config_host="codex")
+        codex_root = tmp_path / "codex-sessions"
+        codex_root.mkdir()
 
-        assert _run_cli(run) == 0
+        assert _run_cli(run, "--codex-sessions-root", str(codex_root)) == 0
         snapshot = run.snapshot()
 
         assert snapshot["availability"] == {

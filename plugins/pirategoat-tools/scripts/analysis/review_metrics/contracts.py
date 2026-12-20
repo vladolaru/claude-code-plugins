@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
+from typing import Mapping
 
 
 def _load_exact_path_module(name: str, path: Path, unavailable: str):
@@ -19,21 +21,44 @@ def _load_exact_path_module(name: str, path: Path, unavailable: str):
 
 
 @lru_cache(maxsize=None)
-def _transcript_contract():
-    """The adjacent transcript parser, loaded by exact path exactly once.
+def _session_source(host: str):
+    """The session source of `host` (`_SESSION_SOURCES`), loaded by exact
+    path once per process.
 
-    Lazy, unlike the contracts below: the parser is optional evidence, so
-    an unavailable one disables transcript metrics rather than the tool.
-    `measure.py` takes its enrichment entry point from here and `cohort.py`
-    the expected-exit categories, so both read one module object.
+    Lazy, unlike the contracts below: a source is optional evidence, so one
+    that cannot load disables transcript metrics for its own host's runs
+    (`measure.py` records `transcript_analysis_failed`), never the tool or
+    the other host's runs; a failed load is not cached and is retried on
+    the next run. Both sources import the host-neutral base modules
+    (`run_payload`, `shell_reads`) by name, so a process that measures runs
+    of both hosts builds every payload with one `run_payload` module, and
+    each source refuses a base module loaded from another directory with
+    an ImportError (`_require_sibling`). `measure.py` takes the entry point
+    from here and `cohort.py` a run's expected-exit categories, so each
+    reads the same module object.
     """
+    module_name = _SESSION_SOURCES[host][0]
     return _load_exact_path_module(
-        "review_transcript",
-        Path(__file__).resolve().parents[1] / "review_transcript.py",
-        "review transcript parser unavailable",
+        module_name,
+        _ANALYSIS_DIR / f"{module_name}.py",
+        f"{host} session source unavailable",
     )
 
 
+def _codex_sessions_root(environ: Mapping[str, str]) -> Path:
+    """Where the Codex CLI keeps its rollouts: `$CODEX_HOME/sessions` when
+    `CODEX_HOME` is set and not empty, as the CLI resolves its home, else
+    `~/.codex/sessions`.
+
+    Mirrored deliberately by `codex_rollout.sessions_dir`, the session
+    tools' default, which cannot import this package;
+    `tests/analysis/test_review_run_metrics.py` pins the two together.
+    """
+    home = environ.get("CODEX_HOME")
+    return (Path(home) if home else Path.home() / ".codex") / "sessions"
+
+
+_ANALYSIS_DIR = Path(__file__).resolve().parents[1]
 _REVIEW_DIR = Path(__file__).resolve().parents[2] / "review"
 _TELEMETRY_CONTRACT = _load_exact_path_module(
     "review_telemetry_contract",
@@ -104,6 +129,21 @@ _PIPELINE_CONTRACT = _load_exact_path_module(
 FULL_SHA_RE = _GIT_PATHS_CONTRACT.FULL_SHA_RE
 DEFAULT_LOG_DIR = Path(_TELEMETRY_CONTRACT.LOG_DIR)
 DEFAULT_SESSIONS_ROOT = Path("~/.claude/projects").expanduser()
+# Read from the environment of the process that measures, which on the
+# Codex host is the one the CLI ran the pipeline's step in.
+DEFAULT_CODEX_SESSIONS_ROOT = _codex_sessions_root(os.environ)
+HOST_CLAUDE = _PIPELINE_CONTRACT.HOST_CLAUDE
+HOST_CODEX = _PIPELINE_CONTRACT.HOST_CODEX
+# Each host's session source: the adjacent module that reads its session
+# files, and the entry point that returns a run's transcript payload.
+_SESSION_SOURCES = {
+    HOST_CLAUDE: ("review_transcript", "enrich_run_transcript"),
+    HOST_CODEX: ("review_rollout", "enrich_run_rollout"),
+}
+# The host of a (sanitized) run section, by the pipeline's own rule: a run
+# that recorded no host, or one this version does not know, is a Claude
+# Code run, as `pipeline_contract._host` reads a run's config.
+_run_host = _PIPELINE_CONTRACT._host
 DEFAULT_REGISTRY = _REVIEW_DIR / "agent_registry.json"
 SHARED_LAYOUT_PREFIX = _TELEMETRY_SHARE_CONTRACT.LAYOUT_PREFIX
 

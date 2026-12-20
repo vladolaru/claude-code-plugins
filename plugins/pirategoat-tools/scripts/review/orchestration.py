@@ -2324,9 +2324,9 @@ def _orchestrate_step_11(mode, config, state, context, output_dir):
     # subagent transcript is closed by now, so their usage is completely
     # measurable; the orchestrator is measuring its own still-open session
     # and says so. A failed or absent capture is silent for the same reason
-    # hygiene "unknown" is: a Codex host writes no Claude-format transcripts
-    # at all, and so does every run older than this feature, so a
-    # legacy-normal absence must never spend the `status` field.
+    # hygiene "unknown" is: every run older than this feature has no
+    # snapshot, and a run whose session files are gone has nothing to
+    # measure, so a legacy-normal absence must never spend the `status` field.
     usage_summary = _capture_usage_snapshot(output_dir)
 
     # The audience-facing report is the terminal handoff, not a best-effort

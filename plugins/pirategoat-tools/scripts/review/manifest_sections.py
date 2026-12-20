@@ -1382,10 +1382,9 @@ def build_usage_manifest(output_dir: str) -> Optional[dict]:
     None means the run never measured usage — the artifact is absent or
     unreadable, as on an older run, a run whose finalize never reached the
     capture, or one whose capture could not write. That is a different
-    fact from a snapshot that ran and found nothing to measure (a Codex
-    host writes no Claude-format transcripts at all), which carries
-    availability "missing" and projects as a section like any other
-    outcome.
+    fact from a snapshot that ran and found nothing to measure (no session
+    file of the run could be found or read), which carries availability
+    "missing" and projects as a section like any other outcome.
 
     The two halves keep separate availability labels because their
     warrants differ: every subagent transcript is closed when the snapshot
