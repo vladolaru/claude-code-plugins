@@ -134,6 +134,9 @@ DEFAULT_SESSIONS_ROOT = Path("~/.claude/projects").expanduser()
 DEFAULT_CODEX_SESSIONS_ROOT = _codex_sessions_root(os.environ)
 HOST_CLAUDE = _PIPELINE_CONTRACT.HOST_CLAUDE
 HOST_CODEX = _PIPELINE_CONTRACT.HOST_CODEX
+# How the report names each host; a host without a label is named by its
+# token (`render.format_table`).
+HOST_LABELS = {HOST_CLAUDE: "Claude Code", HOST_CODEX: "Codex"}
 # Each host's session source: the adjacent module that reads its session
 # files, and the entry point that returns a run's transcript payload.
 _SESSION_SOURCES = {

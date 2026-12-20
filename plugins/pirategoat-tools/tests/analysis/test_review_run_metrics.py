@@ -5232,6 +5232,35 @@ class TestCohortPerHost:
         rows, table = selection("single", ["claude", None, "claude"])
         assert table == format_table(rows, aggregate_cohort(rows))
 
+    def test_a_conflict_between_codex_manifests_stays_a_codex_row(self, tmp_path):
+        """A conflict row measures neither host, so it never makes a
+        selection mixed, and it reads as the host its manifests agree on."""
+        log_dir = tmp_path / "logs"
+        for name, run_id, mode in (
+            ("first", "shared-id", "pr"),
+            ("second", "shared-id", "full"),
+            ("other", "other-id", "pr"),
+        ):
+            manifest = _manifest(run_id)
+            manifest["run"]["host"] = "codex"
+            manifest["run"]["mode"] = mode
+            _write_manifest(log_dir / f"{name}.manifest.json", manifest)
+        output = tmp_path / "report.json"
+
+        assert main([
+            "--log-dir", str(log_dir), "--last", "2", "--no-transcripts",
+            "--format", "json", "--output", str(output),
+        ]) == 0
+
+        report = json.loads(output.read_text(encoding="utf-8"))
+        conflicts = [
+            run for run in report["runs"]
+            if "duplicate_run_id_conflict" in run["warnings"]
+        ]
+        assert set(report) == {"schema", "runs", "aggregate"}
+        assert report["aggregate"]["runs"] == 1
+        assert [run["host"] for run in conflicts] == ["codex"]
+
 
 class TestTranscriptFamilyAvailability:
 

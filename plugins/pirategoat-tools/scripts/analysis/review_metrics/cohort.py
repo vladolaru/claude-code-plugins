@@ -7,6 +7,7 @@ from collections import Counter
 from typing import Any, Iterable
 
 from .contracts import (
+    HOST_CLAUDE,
     _ASSIGNED_FILES_FIELD,
     _ASSIGNMENT_COUNTABLE_LIST_FIELDS,
     _AVAILABILITY_FAMILIES,
@@ -1048,17 +1049,34 @@ def aggregate_cohort(runs: Iterable[dict[str, Any]]) -> dict[str, Any]:
 
 
 def runs_by_host(runs: Iterable[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
-    """The runs grouped by the host that ran them, hosts in name order.
+    """The runs grouped by the host that ran them, hosts in name order,
+    each group in the order the runs came.
 
-    The host is `contracts._run_host` of each run section, the pipeline's
-    own rule: a run that recorded none is a Claude Code run, so a Codex run
-    made before `run.host` existed lands with the Claude Code runs (and is
-    read unmeasured there).
+    The host is the row's own `host` (`measure_run`; a row without one
+    reads as Claude Code), so a Codex run made before `run.host` existed
+    lands with the Claude Code runs (and is read unmeasured there).
+
+    The hosts are those of the rows a cohort counts. A duplicate-run-id
+    conflict row says "these manifests conflict" and measures neither
+    host (`aggregate_cohort` drops it), so it never opens a group of its
+    own: it joins its host's group when that host has counted runs, and
+    otherwise the first group, which is also where a conflict whose
+    manifests disagree on the host lands (it reads as Claude Code,
+    `load._duplicate_conflict`).
     """
-    groups: dict[str, list[dict[str, Any]]] = {}
-    for run in runs:
-        groups.setdefault(_run_host(run.get("run")), []).append(run)
-    return dict(sorted(groups.items()))
+    run_list = list(runs)
+
+    def host(run: dict[str, Any]) -> str:
+        return run.get("host", HOST_CLAUDE)
+
+    counted = sorted({host(run) for run in run_list if not _is_duplicate_conflict(run)})
+    if not counted:
+        return {host(run_list[0]): run_list} if run_list else {}
+    groups: dict[str, list[dict[str, Any]]] = {name: [] for name in counted}
+    for run in run_list:
+        name = host(run)
+        groups[name if name in groups else counted[0]].append(run)
+    return groups
 
 
 def aggregate_by_host(
@@ -1067,10 +1085,11 @@ def aggregate_by_host(
     """The report's cohorts: `(aggregate, cohorts_by_host)`.
 
     The hosts' models, token accounting and tools differ, so no figure may
-    add one host's runs to another's. A selection of one host (or of none)
-    is one cohort, `(aggregate_cohort(runs), None)`, exactly as before hosts
-    were told apart. A selection of several hosts has no cohort over all
-    of them: `(None, {host: aggregate_cohort(that host's runs)})`.
+    add one host's runs to another's. A selection whose counted runs are of
+    one host (or of none) is one cohort, `(aggregate_cohort(runs), None)`,
+    exactly as before hosts were told apart. A selection of several hosts
+    has no cohort over all of them: `(None, {host: aggregate_cohort(that
+    host's group)})`, the groups of `runs_by_host`.
     """
     run_list = list(runs)
     groups = runs_by_host(run_list)

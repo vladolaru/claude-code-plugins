@@ -8,8 +8,7 @@ from typing import Any
 
 from .cohort import runs_by_host
 from .contracts import (
-    HOST_CLAUDE,
-    HOST_CODEX,
+    HOST_LABELS,
     _ASSIGNMENT_TABLE_FIELDS,
     _ANSI_ESCAPE_RE,
     _CRITIC_VERDICTS,
@@ -18,9 +17,6 @@ from .contracts import (
     _SYNTHESIS_RECONCILIATOR,
     _TABLE_CELL_LIMIT,
 )
-
-# The heading over each host's block in a table of several hosts.
-_HOST_LABELS = {HOST_CLAUDE: "Claude Code", HOST_CODEX: "Codex"}
 
 
 def _build_identity(identity: dict) -> str:
@@ -263,7 +259,7 @@ def format_table(
     if cohorts_by_host is None:
         return _cohort_table(runs, aggregate)
     return "\n".join(
-        f"## {_HOST_LABELS[host]}\n\n"
+        f"## {_table_cell(HOST_LABELS.get(host, host))}\n\n"
         + _cohort_table(host_runs, cohorts_by_host[host])
         for host, host_runs in runs_by_host(runs).items()
     )
