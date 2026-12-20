@@ -22,11 +22,12 @@ For the author of a second source:
   source rather than borrow it, because a module cannot vouch for
   itself), so a copy another checkout loaded fails the load instead of
   measuring.
-- The model-name grammar is `_SAFE_MODEL` here. A source for another
-  host widens it here, never in a copy of its own. The base does not
-  apply it: a source passes every model name it emits through
-  `_safe_model`, and leaves a name it rejects out of `usage_by_model`
-  and `Dispatch.model`.
+- The model-name grammar is `_SAFE_MODEL` here, and it is a privacy
+  gate (see the constant): a source for another host widens it here,
+  never in a copy of its own, and only to that host's public model
+  family. The base does not apply it: a source passes every model name
+  it emits through `_safe_model`, and leaves a name it rejects out of
+  `usage_by_model` and `Dispatch.model`.
 - The source de-duplicates usage. It hands `analyze_calls()` a finished
   `usage` tuple: one `_usage_from_counts()` map per response (a response
   recorded several times counted once, by its last record), summed with
@@ -303,16 +304,23 @@ class RunSource(Protocol):
 
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
-# A model name from any host: lowercase letters, digits, ".", "_" and "-",
-# at most 120 of them, so Claude Code's "claude-opus-5" and Codex's
-# "gpt-5.6-terra" both pass while prose, paths and markup ("<synthetic>")
-# do not. Claude Code reports context-window variants with a bracketed
-# suffix (e.g. "claude-opus-5[1m]"), verified against real transcripts.
-# Admit ONE optional tag of safe characters and keep it: the tag names a
-# distinct variant the API actually resolved, so stripping it would
-# misreport attribution. Rejecting it nulled the model for every Opus-tier
-# dispatch.
-_SAFE_MODEL = re.compile(r"^[a-z0-9][a-z0-9._-]{0,119}(\[[a-z0-9._-]{1,16}\])?$")
+# A gate, not a format check: model names reach the opt-in shared
+# telemetry upload unchanged (`review_metrics/sanitize.py` and
+# `review/telemetry_share.py` pass them through), so this grammar is what
+# keeps a private deployment or gateway alias out of it. It admits the
+# two hosts' public model families, Claude Code's `claude-*` and the
+# Codex CLI's `gpt-*` (all nine models its picker listed on 2026-12-20;
+# one hidden entry of its model cache is named `codex-*` and would be
+# dropped), and nothing else; a name outside them leaves its bucket
+# unmeasured, as a Claude Code gateway alias already does.
+# Widening it is a privacy decision, not a formatting one.
+#
+# Claude Code reports context-window variants with a bracketed suffix
+# (e.g. "claude-opus-5[1m]"), verified against real transcripts. Admit ONE
+# optional tag of safe characters and keep it: the tag names a distinct
+# variant the API actually resolved, so stripping it would misreport
+# attribution. Rejecting it nulled the model for every Opus-tier dispatch.
+_SAFE_MODEL = re.compile(r"^(claude|gpt)-[a-z0-9][a-z0-9._-]{0,119}(\[[a-z0-9._-]{1,16}\])?$")
 
 
 # Raw harness tokens retained verbatim: a stop reason or an API error kind

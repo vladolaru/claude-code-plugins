@@ -1339,7 +1339,10 @@ def _sanitize_usage_snapshot(value: object) -> dict[str, Any] | None:
     non-negative integers (token counts); `usage_by_model` keys are
     dispatched model identifiers and `orchestrator_usage_by_model` keys
     the model identifiers the orchestrator's responses report (both a
-    fixed, non-personal vocabulary); and
+    fixed, non-personal vocabulary, which this function does not re-check:
+    every session source admits only names `run_payload._SAFE_MODEL`
+    accepts, the public `claude-*` and `gpt-*` families, so a private
+    deployment alias never reaches these keys); and
     `by_agent` rows carry only a reviewer-agent name, a model identifier,
     a usage map, and non-negative tool-call and repository-read counts.
     None of this is user-authored or personally identifying text.
