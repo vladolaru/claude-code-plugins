@@ -17,8 +17,8 @@ it:
   discovery, `scan_thread()` and `build_tree()`;
 - a run measurement, which reads one thread's own entries
   (`iter_own_entries()`) and passes them to the readers below it:
-  `is_usage_record()`, `response_usage()` and `is_model_output()` per
-  entry, `own_turns()`, `multi_agent_version()`,
+  `is_usage_record()`, `response_usage()`, `is_tool_call()` and
+  `is_model_output()` per entry, `own_turns()`, `multi_agent_version()`,
   `child_spawns()`, `spawn_requests()`, `commands()` and
   `other_tool_items()`. Each reader
   takes any iterable of entries, skips the `None` a parse gap yields, and
@@ -413,27 +413,51 @@ _MODEL_OUTPUT_PAYLOAD_TYPES = frozenset({"reasoning"})
 _CALL_SUFFIX = "_call"
 
 
+def _response_item_type(entry) -> tuple[str, dict] | None:
+    """A `response_item` entry's payload type and payload, or None."""
+    if not isinstance(entry, dict) or entry.get("type") != "response_item":
+        return None
+    payload = entry.get("payload")
+    if not isinstance(payload, dict) or not isinstance(payload.get("type"), str):
+        return None
+    return payload["type"], payload
+
+
+def is_tool_call(entry) -> bool:
+    """Whether the entry is a tool call the model emitted: a `response_item`
+    whose payload type ends in `_call` (`custom_tool_call` for `exec`,
+    `function_call` for `spawn_agent` and the other collaboration tools).
+
+    A call is the only record of which response asked for a command: a
+    `CommandExecution` item shares no id with its call or with any
+    `token_usage_record` (on the 2026-12-20 root rollouts, 3,001
+    commands: their item `id` matched no call's `id` or `call_id`, no
+    call field matched a record's `response_id`, and the one id they
+    share is the `turn_id`, which spans every response of a turn). A
+    response writes its calls before its record, so a call after a
+    record belongs to a later response.
+    """
+    found = _response_item_type(entry)
+    return found is not None and found[0].endswith(_CALL_SUFFIX)
+
+
 def is_model_output(entry) -> bool:
     """Whether the entry is something the model emitted in a response.
 
     Reads `response_item` entries: a `message` whose `role` is
-    `assistant`, a `reasoning` item, or a tool call (a payload type ending
-    in `_call`). A response writes these and then its `token_usage_record`
-    (CLI 0.153.2 and later; an older CLI writes no record), so a stretch of
-    entries holding model output and no record is a stretch whose usage
-    the rollout does not hold.
+    `assistant`, a `reasoning` item, or a tool call (`is_tool_call()`). A
+    response writes these and then its `token_usage_record` (CLI 0.153.2
+    and later; an older CLI writes no record), so a stretch of entries
+    holding model output and no record is a stretch whose usage the
+    rollout does not hold.
     """
-    if not isinstance(entry, dict) or entry.get("type") != "response_item":
+    found = _response_item_type(entry)
+    if found is None:
         return False
-    payload = entry.get("payload")
-    if not isinstance(payload, dict):
-        return False
-    kind = payload.get("type")
-    if not isinstance(kind, str):
-        return False
+    kind, payload = found
     if kind == "message":
         return payload.get("role") == "assistant"
-    return kind in _MODEL_OUTPUT_PAYLOAD_TYPES or kind.endswith(_CALL_SUFFIX)
+    return kind in _MODEL_OUTPUT_PAYLOAD_TYPES or is_tool_call(entry)
 
 
 def response_usage(entry: dict) -> ResponseUsage | None:

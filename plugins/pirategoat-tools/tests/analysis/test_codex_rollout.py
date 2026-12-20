@@ -642,6 +642,19 @@ def test_model_output_is_what_a_response_emits(entry, expected):
 
 
 @pytest.mark.parametrize(
+    "entry,expected",
+    [
+        pytest.param(_response_item(type="custom_tool_call", name="exec", input=""), True, id="exec-call"),
+        pytest.param(_response_item(type="function_call", name="spawn_agent", arguments="{}"), True,
+                     id="function-call"),
+        pytest.param(_response_item(type="reasoning", summary=[]), False, id="reasoning"),
+    ],
+)
+def test_a_tool_call_is_a_call_the_model_emitted(entry, expected):
+    assert codex_rollout.is_tool_call(entry) is expected
+
+
+@pytest.mark.parametrize(
     "initiating_agent_path,parent_turn_id,human",
     [
         pytest.param("/root", "parent-turn", False, id="agent-started"),

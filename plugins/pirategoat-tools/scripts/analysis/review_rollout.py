@@ -41,19 +41,33 @@ thread by position, with the manifest's bounds deciding where:
   A turn an agent started (a subagent's notification, `initiating_agent_path`
   `/root`) is part of the run and closes nothing.
 - After `run.ended_at` it also closes at a command that allocates
-  another run (`run_payload._RUN_ALLOCATION`), and earlier still, at the
-  usage record of the response that issued that command: a response
-  writes its `token_usage_record` before the commands it asked for
-  complete (3 of 3 allocations in the 2026-12-20 Codex runs), so the
-  last record before the command is the next run's first response, and
-  the commands between them are that response's too.
+  another run (`run_payload._RUN_ALLOCATION`), and earlier still, where
+  the response that issued that command begins
+  (`_allocating_response_start`), since that response is the next run's.
+  No field ties a command to its response (`codex_rollout.is_tool_call`
+  has the measurement), so the response is found by position. A
+  response writes its tool calls, then its `token_usage_record`, and
+  its commands usually complete after the record; on the 2026-12-20
+  root rollouts 97 of 3,001 command completions came before their
+  response's record. So when a tool call follows the last record before
+  the allocating command, the cut is at that call, and the record and
+  its response's later commands stay with this run; otherwise it is at
+  the last record. The cut never reaches back past the last entry at or
+  before `run.ended_at`.
 - A thread with no entry at or after `run.started_at` never reached the
   run, and its window is empty.
 
 Whole turns, not timestamps, because the run's opening turn starts
-before `started_at` and its presentation ends after `ended_at`; this is
+before `started_at` and its presentation ends after `ended_at`. This is
 the window `review_transcript._bounded_jsonl_entries` cuts on Claude
-Code.
+Code, with two differences: with no `run.ended_at` and no human turn
+before `started_at`, the first human turn closes this window but not the
+Claude Code one; and an entry without a timestamp is kept here and
+flagged for every entry type, where the Claude Code source drops it and
+flags only assistant and user records. One limit both hosts share: two
+runs started within one human turn share that turn as their opening, so
+the second run's window holds the first run's orchestrator usage and
+calls (not seen in real runs).
 
 ## What is counted
 
@@ -77,7 +91,8 @@ Code.
 
 A damaged line inside the window is a parse gap, except a half-written
 last line while the run is not settled (`run_payload._run_settled`),
-which is the thread still being written. An entry inside the window
+which is the thread still being written; the Claude Code source reports
+that line as a parse gap either way. An entry inside the window
 without a usable timestamp is a time gap. Entries outside the window
 are not read for either.
 
@@ -221,17 +236,57 @@ def _window_bounds(
         if ts is not None and ts <= started_at and _starts_a_human_turn(entry):
             start = index
     closes_after = ended_at if ended_at is not None else started_at
+    # The last entry at or before the run's end: an allocation's cut never
+    # reaches back past it.
+    floor = start
     for index, entry, ts in stamped:
         if index <= start or ts is None:
             continue
         if ts > closes_after and _starts_a_human_turn(entry):
             return start, index
+        if ended_at is not None and ts <= ended_at:
+            floor = index
         if ended_at is not None and ts > ended_at and _allocates_a_run(entry):
-            for earlier in range(index - 1, start, -1):
-                if codex_rollout.is_usage_record(entries[earlier]):
-                    return start, earlier
-            return start, index
+            return start, _allocating_response_start(entries, floor, index)
     return start, len(entries)
+
+
+def _allocating_response_start(
+    entries: list[dict[str, Any] | None], floor: int, command: int
+) -> int:
+    """Where the response that issued the allocating command at `command`
+    begins, searched only after `floor` (this module's docstring, "The
+    run's window").
+
+    No field ties a command to its response, so this goes by position. A
+    response writes its tool calls, then its usage record, and its
+    commands usually complete after the record. So when a tool call
+    follows the last record before the command, the allocating response
+    has no record yet and begins at that call (the record, and the
+    commands after it, are the previous response's); otherwise the last
+    record is the allocating response's own. With no record or call after
+    `floor` the cut is at the command itself.
+    """
+    record = next(
+        (
+            index
+            for index in range(command - 1, floor, -1)
+            if codex_rollout.is_usage_record(entries[index])
+        ),
+        None,
+    )
+    after = record if record is not None else floor
+    call = next(
+        (
+            index
+            for index in range(after + 1, command)
+            if codex_rollout.is_tool_call(entries[index])
+        ),
+        None,
+    )
+    if call is not None:
+        return call
+    return record if record is not None else command
 
 
 def _bounded_entries(

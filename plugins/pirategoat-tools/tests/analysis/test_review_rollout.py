@@ -64,6 +64,12 @@ def _reasoning(timestamp):
     return json.dumps({"timestamp": timestamp, "type": "response_item", "payload": {"type": "reasoning", "summary": []}})
 
 
+def _exec_call(timestamp):
+    """The `exec` tool call a response issues; its commands complete later."""
+    payload = {"type": "custom_tool_call", "name": "exec", "call_id": f"call-{timestamp}", "input": ""}
+    return json.dumps({"timestamp": timestamp, "type": "response_item", "payload": payload})
+
+
 def _command(script, timestamp, exit_code=0, output="", cwd="/work/repo"):
     fields = {"command": ["/bin/zsh", "-lc", script], "cwd": cwd, "aggregated_output": output}
     if exit_code is not None:
@@ -207,24 +213,55 @@ def test_the_next_human_turn_after_the_run_closes_the_window(tmp_path):
     assert _measure(tmp_path, lines)["usage"] == _times(ONE_RESPONSE, 2)
 
 
-def test_a_run_allocated_after_the_end_closes_the_window_at_the_response_that_allocated_it(tmp_path):
+# After the run's end: its last response, which issues a command that
+# completes after the response's record (failed, so a row shows it kept).
+_LAST_RESPONSE = [
+    _reasoning("2026-12-20T10:30:30.000Z"),
+    _exec_call("2026-12-20T10:30:30.200Z"),
+    _record("resp-3", "2026-12-20T10:30:30.500Z"),
+    _command("cat kept.txt", "2026-12-20T10:30:31.000Z", exit_code=1),
+]
+_ALLOCATING_CALL = [_reasoning("2026-12-20T10:31:00.000Z"), _exec_call("2026-12-20T10:31:00.200Z")]
+_ALLOCATING_RECORD = _record("resp-next-run", "2026-12-20T10:31:00.500Z")
+# The allocating response's commands; the first unresolved, so a warning
+# would show it.
+_ALLOCATING_COMMANDS = [
+    _command("ls dropped", "2026-12-20T10:31:01.000Z", exit_code=None),
+    _command(ALLOCATE.replace("allocate", "allocate-pr-test"), "2026-12-20T10:31:02.000Z"),
+]
+_LATER = [_record("resp-after", "2026-12-20T10:32:00.000Z")]
+
+
+@pytest.mark.parametrize(
+    "after_end,responses,failures",
+    [
+        pytest.param(
+            _LAST_RESPONSE + _ALLOCATING_CALL + [_ALLOCATING_RECORD] + _ALLOCATING_COMMANDS + _LATER,
+            3, 1, id="record-before-its-commands",
+        ),
+        # 97 of 3,001 real command completions came before their response's record.
+        pytest.param(
+            _LAST_RESPONSE + _ALLOCATING_CALL + _ALLOCATING_COMMANDS
+            + [_ALLOCATING_RECORD.replace("10:31:00.500", "10:31:03.000")] + _LATER,
+            3, 1, id="record-after-its-commands",
+        ),
+        # The cut never reaches back past the end: the run's last record,
+        # before the end, is the run's.
+        pytest.param(_ALLOCATING_COMMANDS[1:] + _LATER, 2, 0, id="no-response-between-the-end-and-the-allocation"),
+    ],
+)
+def test_a_run_allocated_after_the_end_closes_the_window_at_the_response_that_allocated_it(
+    tmp_path, after_end, responses, failures
+):
     """`/pr-review-and-test` starts `/pr-test` in the same turn; the
     response that issues the allocation is the next run's, and so is
     everything after it. The run's own allocation, before it started,
     closes nothing."""
-    lines = _lines() + [
-        _reasoning("2026-12-20T10:31:00.000Z"),
-        _record("resp-next-run", "2026-12-20T10:31:00.500Z"),
-        # The allocating response's earlier command, failed so it would show.
-        _command("ls missing", "2026-12-20T10:31:01.000Z", exit_code=1),
-        _command(ALLOCATE.replace("allocate", "allocate-pr-test"), "2026-12-20T10:31:02.000Z"),
-        _record("resp-after", "2026-12-20T10:32:00.000Z"),
-    ]
+    payload = _measure(tmp_path, _lines() + after_end)
 
-    payload = _measure(tmp_path, lines)
-
-    assert payload["usage"] == _times(ONE_RESPONSE, 2)
-    assert payload["tool_failures"] == []
+    assert payload["usage"] == _times(ONE_RESPONSE, responses)
+    assert len(payload["tool_failures"]) == failures
+    assert "orchestrator_transcript_unresolved_calls" not in _codes(payload)
 
 
 def test_each_tool_item_is_a_call_and_a_failed_one_a_failure_row(tmp_path):
