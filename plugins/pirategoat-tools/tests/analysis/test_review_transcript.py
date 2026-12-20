@@ -349,16 +349,16 @@ class TestFindSessionFile:
 
 
 class TestSafeModel:
-    """The model sanitizer admits real Claude model ids and nothing else.
+    """The model sanitizer admits model ids from any host and nothing else.
 
     It rejects rather than normalizes: a safe value is returned verbatim, so
     the bracketed context-window variant tag is preserved rather than stripped.
 
-    review_transcript.py:29 is ONE regex, so the params here are one per
+    `run_payload._SAFE_MODEL` is ONE regex, so the params here are one per
     distinct regex component rather than one per interesting-looking string:
     unbalanced and repeated brackets all fail the same optional-group anchor,
-    non-str values all die on the same isinstance, and shell metacharacters
-    die on the same literal `claude-` prefix that any non-model string does.
+    non-str values all die on the same isinstance, and markup, uppercase and
+    shell metacharacters die on the same character class.
     """
 
     @pytest.mark.parametrize(
@@ -366,7 +366,8 @@ class TestSafeModel:
         [
             "claude-sonnet-5",
             "claude-opus-5[1m]",
-            "claude-" + "a" * 119 + "[1m]",
+            "gpt-5.6-terra",
+            "a" * 120 + "[1m]",
         ],
     )
     def test_accepts_and_preserves_real_model_ids(self, value):
@@ -376,7 +377,7 @@ class TestSafeModel:
         "value",
         [
             None,
-            "evil-model",
+            "<synthetic>",
             "claude-opus 5",
             "claude-" + "a" * 200,
             "claude-x[]",
