@@ -1950,7 +1950,7 @@ def _pipeline_reader(simple: list[str]) -> tuple[list[str], list[str], bool]:
     target (`sed -n 1p < foo.php`) is read. A piped reader's exit status
     is masked by the last stage's (no pipefail), so the caller treats it as
     uncertain, except for the short pipe `_short_pipe_read` certifies from
-    the command's output: the status is masked, the reader's error line is
+    the command's output: the status is masked, the reader's diagnostic is
     not.
     """
     cut = len(simple)
@@ -1972,11 +1972,9 @@ def _pipeline_reader(simple: list[str]) -> tuple[list[str], list[str], bool]:
 
 _SED_LINE_RANGE = re.compile(r"([1-9]\d*)(?:,([1-9]\d*|\$))?p")
 _LINE_COUNT = re.compile(r"[1-9]\d*")
-# What `cat` or `nl` prints, and all it prints, when it cannot open a file.
-_READER_ERROR_LINE = re.compile(
-    r"^(cat|nl): .*: (No such file or directory|Is a directory|Permission denied)\s*$",
-    re.MULTILINE,
-)
+# The shape of every diagnostic `cat` or `nl` prints, whatever the message
+# or locale: the program name, a colon, the rest of the line.
+_READER_DIAGNOSTIC_LINE = re.compile(r"^(cat|nl): .+$", re.MULTILINE)
 _SHORT_PIPE_READERS = frozenset({"cat", "nl"})
 
 
@@ -2007,22 +2005,29 @@ def _line_range(tokens: list[str]) -> tuple[int, int | None] | None:
 
 def _short_pipe_read(
     simple: list[str], output: str | None
-) -> tuple[list[str], tuple[int, int | None]] | None:
-    """The file operands of a short piped read and the line range its
-    second stage keeps, or None when the pipe is not one.
+) -> tuple[str, tuple[int, int | None]] | None:
+    """The one file a short piped read reads and the line range its second
+    stage keeps, or None when the pipe is not one.
 
     A pipeline reports its last stage's exit status, so a reader that could
     not open its file is hidden by it: `nl -ba missing | sed -n 1,25p`
-    exits 0. What the failed reader cannot hide is its error line, so a
-    short pipe is a read only when its output is available and holds no
-    such line (`_READER_ERROR_LINE`). The shape is exactly two stages
-    joined by one `|`: `cat` or `nl`, with the options and literal file
-    operands the detector accepts for them, then one `_line_range` form.
-    Any redirect, `|&` or further stage could hide or swallow that error
-    line, so it leaves the pipe uncertified. The output is only checked,
-    never kept.
+    exits 0. What the failed reader cannot hide is its diagnostic, so a
+    short pipe is a read only when its output is available and no line of
+    it has a diagnostic's shape (`_READER_DIAGNOSTIC_LINE`), whatever the
+    message or locale. The reader must name exactly one file: its output
+    is then either the file's content or one short diagnostic line, never
+    both, and never so long that it is persisted elsewhere with only a
+    preview kept. With several files a diagnostic can hide behind content.
+    A file whose own content holds a line of that shape goes uncounted,
+    the safe direction for a measure that is a lower bound.
+
+    The shape is exactly two stages joined by one `|`: `cat` or `nl`, with
+    the options the detector accepts for them and one literal file
+    operand, then one `_line_range` form. Any redirect, `|&` or further
+    stage could hide or swallow the diagnostic, so it leaves the pipe
+    uncertified. The output is only checked, never kept.
     """
-    if output is None or _READER_ERROR_LINE.search(output):
+    if output is None or _READER_DIAGNOSTIC_LINE.search(output):
         return None
     operators = [token for token in simple if token and set(token) <= _OPERATOR_CHARS]
     if operators != ["|"]:
@@ -2033,9 +2038,9 @@ def _short_pipe_read(
         return None
     operands = _simple_command_read_paths(reader)
     line_range = _line_range(stage)
-    if not operands or line_range is None:
+    if len(operands) != 1 or line_range is None:
         return None
-    return operands, line_range
+    return operands[0], line_range
 
 
 def _may_end_shell_successfully(simple: list[str]) -> bool:
@@ -2119,18 +2124,15 @@ def _bash_read_paths(
     Relative operands resolve against `start_cwd`, the directory the shell
     was in when the call was issued, until the command's own `cd` moves it.
     `output` is the call's captured output, or None when it is not
-    available; it is only checked for a short pipe's reader error line,
+    available; it is only checked for a short pipe's reader diagnostic,
     never kept or returned.
 
     Compounds are walked as the shell would run them: lines and `;`, `&&`,
     `||`, `&` separate simple commands; the first segment of a pipeline is
     the reader, but a piped reader is not counted, because a pipeline's
     exit status is its last stage's and a reader that failed before
-    opening its file (`sed -n '[' a.php | head` exits 0) is masked. The
-    exception is the short pipe `_short_pipe_read` recognises (`cat` or
-    `nl` into one line-range stage): its reader's error line is not
-    masked, so an output without one certifies it like a single command;
-    a redirection ends the operand list (an output target is
+    opening its file (`sed -n '[' a.php | head` exits 0) is masked; a
+    redirection ends the operand list (an output target is
     written, an input target `< file` is read); `cd <dir>` moves the working
     directory for the relative operands that follow it, and a `cd` to an
     unresolvable directory (a variable, `~`, `-`) or to one that is not a
@@ -2139,6 +2141,12 @@ def _bash_read_paths(
     uncounted until the next literal `cd`. A heredoc body is opaque up to its own
     terminator word; a `<<<` here-string has no body. Every operand still has to
     be a literal path.
+
+    The one piped read that counts is the short pipe `_short_pipe_read`
+    recognises: `cat` or `nl` on one file into one line-range stage. Its
+    reader's exit status is masked but its diagnostic is not, so an
+    available output with no diagnostic line certifies it like a single
+    command.
 
     The caller counts reads only from calls that succeeded, and a success
     certifies exactly one thing: the last foreground and-or list ended in
@@ -2175,7 +2183,8 @@ def _bash_read_line_ranges(
     `_line_range` forms (`sed -n 'Ap'`, `sed -n 'A,Bp'`, `sed -n 'A,$p'`,
     `head -n N`, `head -N`, `tail -n +A`) on exactly one file operand, or
     on the one file a `cat` or `nl` feeds through a short pipe (`nl -ba`
-    numbers lines, it drops none). Anything else is the whole file:
+    numbers lines, it drops none; `cat -s` squeezes blank lines, so there
+    the range is a lower bound). Anything else is the whole file:
     a certified read with no range, several operands, several `-e`
     expressions, an input redirect, or a script not fully recognised. The
     same file read several times gathers every range, and one whole read
@@ -2239,9 +2248,8 @@ def _certified_bash_reads(
             if piped:
                 short_pipe = _short_pipe_read(simple, output) if every_command_ran else None
                 if short_pipe is not None:
-                    operands, stage_range = short_pipe
-                    line_range = stage_range if len(operands) == 1 else None
-                    reads.extend((operand, line_range) for operand in _cwd_operands(operands, cwd))
+                    operand, line_range = short_pipe
+                    reads.extend((joined, line_range) for joined in _cwd_operands([operand], cwd))
                 continue
             simple = reader
             if not simple:

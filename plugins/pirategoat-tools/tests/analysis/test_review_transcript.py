@@ -2311,12 +2311,21 @@ class TestAnalyzeSubagent:
         # reader that failed before opening its file (`sed -n '[' a.php |
         # head` exits 0) is masked, so a piped reader is uncertain and not
         # counted. `|&` is a pipeline separator like `|`. The one exception
-        # is a short `cat`/`nl` pipe into a line range whose output (here
-        # "ok") carries no reader error line; a redirect or `|&` that could
-        # hide or swallow that line leaves it uncounted.
+        # is a short `cat`/`nl` pipe of one file into a line range whose
+        # output (here "ok") carries no reader diagnostic; a redirect or
+        # `|&` that could hide or swallow that line, a second operand, a
+        # third stage or a stage that is not a line range leaves it
+        # uncounted, and so does the list gate: after `||` the pipe may
+        # have failed, and in an earlier list only the last one is
+        # certified.
         ("cat src/a.py | head -5", ["src/a.py"]),
         ("nl -ba src/a.py 2>/dev/null | sed -n '1,25p'", []),
         ("nl -ba src/a.py |& sed -n '2,5p'", []),
+        ("cat src/a.py src/b.py | head -5", []),
+        ("cat src/a.py | head -5 | cat", []),
+        ("nl -ba src/a.py | sed -n '/x/p'", []),
+        ("cat src/a.py | head -5 || true", []),
+        ("cat src/a.py | head -5; cat src/b.py", ["src/b.py"]),
         ("cat src/a.py |& grep x", []),
         ("head -5 src/a.py", ["src/a.py"]),
         # `cd -` is unknown, like a variable.
@@ -5210,8 +5219,10 @@ class TestBudgetAndEvidenceCounts:
     @pytest.mark.parametrize("output, counted", [
         ("     1\tline 0\n", True),
         # What a first stage that failed prints, and all it prints: the
-        # pipe's exit status hides the failure, its error line does not.
+        # pipe's exit status hides the failure, its diagnostic does not.
+        # The diagnostic is known by its shape, whatever the message.
         ("nl: {patch}: No such file or directory\n", False),
+        ("nl: {patch}: Not a directory\n", False),
         # No output to check: the reader's success stays unknown.
         (None, False),
     ])
@@ -5235,7 +5246,8 @@ class TestBudgetAndEvidenceCounts:
         read = ["run/reviewers/security/scoped-diff.patch"] if counted else []
         assert result["observed_reads"]["all"] == read
         assert entry["repository_reads"] == len(read)
-        assert (entry["patch_lines_read"] > 0) is counted
+        # `sed -n '1,25p'` clipped to the 10-line patch.
+        assert entry["patch_lines_read"] == (10 if counted else 0)
 
     def test_a_running_manifest_takes_the_scope_from_the_agent_start_event(self, tmp_path):
         """The step-11 usage snapshot measures a running manifest, which has
