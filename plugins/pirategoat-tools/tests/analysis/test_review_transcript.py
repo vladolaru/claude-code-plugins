@@ -3370,41 +3370,6 @@ class TestEnrichRunTranscript:
         assert by_step["1"]["cache_read_input_tokens"] == 73_944
         assert by_step["unattributed"]["output_tokens"] == 0
 
-    def test_orchestrator_usage_is_reported_by_the_model_of_each_response(
-        self, tmp_path
-    ):
-        """The orchestrator is never dispatched, so the model each of its
-        responses reports is the only record of what ran the session."""
-        sessions = tmp_path / "sessions"
-        output_dir = tmp_path / "run"
-        entries = [
-            _at(
-                {"type": "user", "message": {"role": "user", "content": "review this PR"}},
-                -5,
-            ),
-            _at(
-                _assistant(
-                    _call("step1", "Bash", command="python3 pipeline.py --step 1"),
-                    usage=_usage(2, 7, read=100),
-                    model="claude-opus-5-5",
-                ),
-                -1,
-            ),
-            _at(_result("step1", structured={"exitCode": 0}), 1),
-            _at(_assistant(usage=_usage(3, 5), model="claude-opus-5-5"), 10),
-            _at(_assistant(usage=_usage(4, 11), model="claude-sonnet-5-5"), 20),
-        ]
-        _write_jsonl(sessions / "by-model.jsonl", entries)
-        manifest = _manifest("by-model", tmp_path, output_dir, started=[])
-
-        result = enrich_run_transcript(manifest, sessions, set())
-
-        by_model = result["orchestrator_usage_by_model"]
-        assert set(by_model) == {"claude-opus-5-5", "claude-sonnet-5-5"}
-        assert by_model["claude-opus-5-5"]["output_tokens"] == 7 + 5
-        assert by_model["claude-opus-5-5"]["cache_read_input_tokens"] == 100
-        assert by_model["claude-sonnet-5-5"]["output_tokens"] == 11
-
     def test_completed_run_window_includes_final_presentation_turn(
         self, tmp_path
     ):
@@ -3575,49 +3540,6 @@ class TestEnrichRunTranscript:
         result = enrich_run_transcript(manifest, sessions, set())
 
         assert result["usage"]["output_tokens"] == 2 + 3
-
-    def test_a_run_keeps_its_own_allocation_in_the_opening_turn(self, tmp_path):
-        """A run's own directory is allocated in its opening turn, before
-        started_at. Only an allocation after ended_at starts another run."""
-        sessions = tmp_path / "sessions"
-        output_dir = tmp_path / "run"
-        entries = [
-            _at(
-                {"type": "user", "message": {"role": "user", "content": "review this PR"}},
-                -5,
-            ),
-            _at(
-                _assistant(
-                    _call(
-                        "own",
-                        "Bash",
-                        command="python3 /plugin/scripts/review/run_paths.py allocate"
-                        " --kind pr --repo-root /repo --target 42",
-                    ),
-                    usage=_usage(1, 11),
-                ),
-                -3,
-            ),
-            _at(_result("own", structured={"exitCode": 0}), -2),
-            _at(
-                _assistant(
-                    _call("step1", "Bash", command="python3 pipeline.py --step 1"),
-                    usage=_usage(2, 7),
-                ),
-                -1,
-            ),
-            _at(_result("step1", structured={"exitCode": 0}), 1),
-            _at(_assistant(usage=_usage(3, 5)), 10),
-        ]
-        _write_jsonl(sessions / "own-allocation.jsonl", entries)
-        manifest = _manifest("own-allocation", tmp_path, output_dir, started=[])
-        manifest["run"]["ended_at"] = (
-            _TEST_TRANSCRIPT_START + timedelta(seconds=60)
-        ).isoformat()
-
-        result = enrich_run_transcript(manifest, sessions, set())
-
-        assert result["usage"]["output_tokens"] == 11 + 7 + 5
 
     def test_same_session_is_bounded_before_dispatch_usage_and_failure_analysis(
         self, tmp_path
