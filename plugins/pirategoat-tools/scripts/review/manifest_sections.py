@@ -10,6 +10,9 @@ one of their kind:
 * `read_change_purpose()` is the one reader of the parsed change purpose.
 * `describe_reconciliation_verification()` is the one sentence the review
   record, the step-9 situation and the critic prompt all carry.
+* `recorded_model_tier()` is the one decision of whether a run records a
+  Claude model tier for an agent, shared by the `agent_start` event and
+  the dispatch section.
 
 `aggregate_file_review()` answers `build_assignment_manifest()`'s question
 over a different population; read that builder's DIVERGENCE NOTE before
@@ -32,6 +35,7 @@ try:
         review_paths,
     )
     from .change_purpose import parse_change_purpose
+    from .pipeline_contract import HOST_CODEX
     from .run_paths import REVIEWERS_SUBDIR, artifact_path
     from .dependency_refresh import (
         EXIT_STATUSES,
@@ -69,6 +73,7 @@ except ImportError:
         review_paths,
     )
     from review.change_purpose import parse_change_purpose
+    from review.pipeline_contract import HOST_CODEX
     from review.run_paths import REVIEWERS_SUBDIR, artifact_path
     from review.dependency_refresh import (
         EXIT_STATUSES,
@@ -206,6 +211,10 @@ def describe_reconciliation_verification(state: dict) -> str:
     transcript read detector recognises the Read tool and literal
     cat/head/tail/wc/sed/grep/rg/nl/git-show commands and is not
     exhaustive.
+
+    An unmeasured count names the usage snapshot's `reason` when step 9
+    recorded one, and names nothing otherwise: the cause is not always a
+    missing transcript, and a state written before 1.129.0 has no reason.
     """
     verification = state.get("reconciliation_verification")
     if not isinstance(verification, dict):
@@ -218,7 +227,9 @@ def describe_reconciliation_verification(state: dict) -> str:
     reads = verification.get("repository_reads")
     status = verification.get("status")
     if status == "unmeasured" or not isinstance(reads, int):
-        return f"{verified_text}, repository reads unmeasured (no transcript)."
+        reason = verification.get("reason")
+        cause = f" ({reason})" if isinstance(reason, str) and reason else ""
+        return f"{verified_text}, repository reads unmeasured{cause}."
     observed = f"{verified_text}, {reads} repository read(s) observed for the reconciliator"
     if status == "unverified":
         return f"{observed} — UNVERIFIED ({RECONCILIATION_UNVERIFIED_CAVEAT})."
@@ -241,6 +252,19 @@ def read_change_purpose(output_dir: str) -> Optional[dict]:
 def safe_dispatch_string(value: Any) -> Optional[str]:
     """Return a dispatch scalar only when it is a string."""
     return value if isinstance(value, str) else None
+
+
+def recorded_model_tier(host: Any, tier: Any) -> Any:
+    """The model tier a run records for an agent: `tier`, or None on Codex.
+
+    Registry tiers (`sonnet`, `opus`, `haiku`, `inherit`) name Claude Code
+    models and never map to another host, so on a Codex run they would say
+    a reviewer ran on a model it never touched: a real Codex run recorded
+    14 sonnet and 4 opus reviewers while every one ran on a Codex model.
+    `host` is the run's recorded host; an unrecorded one (every run before
+    1.129.0) reads as Claude Code and keeps its tier.
+    """
+    return None if host == HOST_CODEX else tier
 
 
 def safe_dispatch_signal(value: Any) -> Optional[str]:
@@ -447,8 +471,14 @@ def planner_signals(plan: dict, name: str, agent: dict) -> List[str]:
     return [reason] if reason else []
 
 
-def build_dispatch_manifest(output_dir: str, final_info: dict) -> dict:
-    """Compare the deterministic plan with main-orchestrator adjustments."""
+def build_dispatch_manifest(
+    output_dir: str, final_info: dict, host: Optional[str] = None
+) -> dict:
+    """Compare the deterministic plan with main-orchestrator adjustments.
+
+    `host` is the run's recorded host; each agent's `model_tier` passes
+    through `recorded_model_tier()`.
+    """
     initial_info = inspect_dispatch_plan(output_dir, "dispatch_plan_initial")
 
     initial_available = initial_info["available"]
@@ -588,7 +618,7 @@ def build_dispatch_manifest(output_dir: str, final_info: dict) -> dict:
                 initial_plan, name, initial
             ),
             "configured_planner_checks": configured_planner_checks,
-            "model_tier": (
+            "model_tier": recorded_model_tier(host, (
                 safe_dispatch_string(initial.get("model_tier"))
                 or safe_dispatch_string(final.get("model_tier"))
                 # Repo-contributed reviewer entries carry their explicit
@@ -599,7 +629,7 @@ def build_dispatch_manifest(output_dir: str, final_info: dict) -> dict:
                 or safe_dispatch_string(initial.get("model"))
                 or safe_dispatch_string(final.get("model"))
                 or safe_dispatch_string(registry_agent.get("model_tier"))
-            ),
+            )),
             "declared_model": (
                 safe_dispatch_string(initial.get("declared_model"))
                 or safe_dispatch_string(final.get("declared_model"))
@@ -1370,6 +1400,10 @@ def build_usage_manifest(output_dir: str) -> Optional[dict]:
     field run is that ambiguity made concrete — a CLOSED window whose
     orchestrator half is still partial, from an unresolved tool call.
     Without the flag a reader cannot tell those two runs apart.
+
+    `reason` is the snapshot's own word for why nothing was measured
+    (`manifest_unavailable`, a transcript reason, and so on), None when the
+    snapshot measured something or predates the key.
     """
     data = read_artifact_file(output_dir, "usage_snapshot")
     if data is None:
@@ -1434,6 +1468,7 @@ def build_usage_manifest(output_dir: str) -> Optional[dict]:
     counts = data.get("agents_measured")
     counts = counts if isinstance(counts, dict) else {}
     captured_at = data.get("captured_at")
+    reason = data.get("reason")
     window = data.get("window")
     window = window if isinstance(window, dict) else {}
 
@@ -1456,6 +1491,7 @@ def build_usage_manifest(output_dir: str) -> Optional[dict]:
             "subagents": state("subagents"),
             "orchestrator": state("orchestrator"),
         },
+        "reason": reason if isinstance(reason, str) else None,
         "agents_measured": {
             "measured": safe_nonnegative_int(counts.get("measured")),
             "expected": safe_nonnegative_int(counts.get("expected")),

@@ -357,8 +357,8 @@ DECLARED_STRING_PATHS = frozenset({
     "manifest.host_context.banner_reason",
     "manifest.host_context.self_provided[]",
     # Disclosed identifiers: repository, target, commit range and SHAs,
-    # run id, plugin version (output_dir and session_id are nulled, so
-    # absent here).
+    # run id, plugin version, the host that ran the review (output_dir and
+    # session_id are nulled, so absent here).
     "jsonl.agent_complete.run_id",
     "jsonl.agent_review_draft_saved.run_id",
     "jsonl.agent_start.run_id",
@@ -367,6 +367,7 @@ DECLARED_STRING_PATHS = frozenset({
     "jsonl.pipeline_start.pipeline.git.base_sha",
     "jsonl.pipeline_start.pipeline.git.head_sha",
     "jsonl.pipeline_start.pipeline.git.requested_range",
+    "jsonl.pipeline_start.pipeline.host",
     "jsonl.pipeline_start.pipeline.plugin_commit",
     "jsonl.pipeline_start.pipeline.plugin_version",
     "jsonl.pipeline_start.pipeline.repo",
@@ -385,6 +386,7 @@ DECLARED_STRING_PATHS = frozenset({
     "manifest.run.git.base_fetch.status",
     "manifest.run.git.base_fetch.sha",
     "manifest.run.git.scope_check.status",
+    "manifest.run.host",
     "manifest.run.id",
     "manifest.run.plugin_commit",
     "manifest.run.plugin_version",

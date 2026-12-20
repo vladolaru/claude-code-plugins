@@ -133,6 +133,7 @@ class TestRecordAssembly:
         )
         assert state["reconciliation_verification"] == {
             "verified_concern_count": 2, "repository_reads": reads, "status": status,
+            "reason": None,
         }
         assert state["review_record"]["status"] == "complete"
         assert ledger_path.read_bytes() == before

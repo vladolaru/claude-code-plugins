@@ -96,6 +96,25 @@ class TestStepNineReconciliationVerification:
         assert result["status"] == "unmeasured"
         assert result["repository_reads"] is None
 
+    @pytest.mark.parametrize(
+        "reads, reason",
+        [(None, "rollout_not_found"), (2, None)],
+        ids=["unmeasured", "measured"],
+    )
+    def test_an_unmeasured_count_carries_the_snapshot_reason(
+        self, tmp_path, monkeypatch, reads, reason
+    ):
+        """Only an unmeasured count has a reason to give; a measured one
+        never inherits the snapshot's."""
+        rows = [] if reads is None else [
+            {"agent": "review-reconciliator", "repository_reads": reads}
+        ]
+        snapshot = {"schema": 1, "reason": "rollout_not_found", "subagent_usage": rows}
+        monkeypatch.setattr(orchestration_mod, "_run_subprocess",
+                            lambda cmd, cwd=None, timeout=60: (json.dumps(snapshot), True))
+        result = orchestration_mod._reconciliation_verification(str(tmp_path), self._read_ok(1))
+        assert result["reason"] == reason
+
     def test_measures_through_stdout_mode(self, tmp_path, monkeypatch):
         seen = {}
 
@@ -703,6 +722,7 @@ class TestStepElevenUsageSnapshot:
             "subagents": "missing", "orchestrator": "missing",
         }
         assert result["usage"]["availability"] == snapshot["availability"]
+        assert result["usage"]["reason"] == snapshot["reason"] == "manifest_unavailable"
         assert result["usage"]["subagent_effective_input"] is None
         assert result["usage"]["subagent_output"] is None
         assert result["status"] == "success"
@@ -735,6 +755,7 @@ class TestStepElevenUsageSnapshot:
                 "subagents": "complete", "orchestrator": "partial",
             },
             "window_closed": True,
+            "reason": None,
         }
         assert result["status"] == "success"
         assert result["degradation_notes"] == []

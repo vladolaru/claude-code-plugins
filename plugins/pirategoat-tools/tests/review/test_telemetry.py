@@ -650,6 +650,19 @@ class TestRunManifest:
         }
         assert manifest["assignment"] is None
 
+    @pytest.mark.parametrize(
+        "host, recorded",
+        [("claude", "claude"), ("codex", "codex"), ("", None)],
+        ids=["claude", "codex", "unrecorded"],
+    )
+    def test_manifest_records_which_host_ran_the_review(self, telemetry, host, recorded):
+        """A Codex run is measured from Codex's own session files, so the
+        manifest has to say which host ran it. A run started without one
+        reads as unrecorded, which readers take as Claude Code."""
+        telemetry.start(run_id="run-1", host=host)
+        assert _read_events(telemetry.log_path)[0]["pipeline"]["host"] == host
+        assert _read_manifest(telemetry)["run"]["host"] == recorded
+
     def test_manifest_rebuild_projects_missing_repo_and_target_as_none(self, telemetry):
         """A JSONL log whose pipeline_start carries no repo or target still
         rebuilds, projecting both as None rather than failing."""
@@ -1870,6 +1883,36 @@ class TestRunManifest:
 
         dispatch = _read_manifest(telemetry)["dispatch"]
         assert dispatch["agents"]["repo-renewals-reviewer"]["model_tier"] == "opus"
+
+    @pytest.mark.parametrize(
+        "host, tier",
+        [("codex", None), ("claude", "sonnet"), ("", "sonnet")],
+        ids=["codex", "claude", "unrecorded"],
+    )
+    def test_a_codex_run_records_no_claude_model_tier(
+        self, telemetry, output_dir, host, tier
+    ):
+        """Registry tiers name Claude Code models. A Codex run recorded 14
+        sonnet and 4 opus reviewers while every one ran on a Codex model."""
+        entry = {
+            "name": "security-reviewer",
+            "domain": "security",
+            "status": "DISPATCH",
+            "reason": "always dispatch (domain has files)",
+            "signal": "always",
+        }
+        for key in ("dispatch_plan_initial", "dispatch_plan"):
+            _artifact(output_dir, key).write_text(json.dumps({"agents": [entry]}))
+
+        telemetry.start(run_id="run-1", host=host)
+        telemetry.log_agent_start(
+            "security-reviewer", domain="security", model_tier="sonnet"
+        )
+        telemetry.finalize(step=11, phase="OUTPUT", title="Present Results")
+
+        manifest = _read_manifest(telemetry)
+        assert manifest["agents"]["started"][0]["model_tier"] == tier
+        assert manifest["dispatch"]["agents"]["security-reviewer"]["model_tier"] == tier
 
     def test_repo_reviewer_declared_model_reaches_dispatch_telemetry(
         self, telemetry, output_dir
@@ -3530,6 +3573,25 @@ class TestUsageManifest:
         assert section["by_agent"] == []
         assert section["agents_measured"] == {"measured": 0, "expected": None}
 
+    @pytest.mark.parametrize(
+        "reason, projected",
+        [("rollout_not_found", "rollout_not_found"), (None, None)],
+        ids=["recorded", "absent"],
+    )
+    def test_the_reason_usage_went_unmeasured_is_carried(
+        self, mod, tmp_path, reason, projected
+    ):
+        """The snapshot already says why nothing was measured; the manifest
+        dropped it, so every unmeasured run looked alike."""
+        snapshot = self._snapshot(reason=reason)
+        if reason is None:
+            del snapshot["reason"]
+        self._write(tmp_path, snapshot)
+
+        section = mod.manifest_sections.build_usage_manifest(str(tmp_path))
+
+        assert section["reason"] == projected
+
     def test_unrecognized_availability_degrades_to_missing(self, mod, tmp_path):
         """A well-typed label outside the vocabulary is not a measurement."""
         self._write(tmp_path, self._snapshot(
@@ -4142,6 +4204,7 @@ class TestReprojectUsage:
                 "closed": True,
             },
             "availability": {"subagents": "complete", "orchestrator": "complete"},
+            "reason": None,
             "agents_measured": {"measured": 1, "expected": 1},
             "subagent_totals": None,
             "orchestrator_usage": None,

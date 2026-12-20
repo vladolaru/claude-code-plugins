@@ -5,6 +5,17 @@ All notable changes to the pirategoat-tools plugin will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.129.0] - 2026-12-20
+
+### Added
+
+- The run manifest records which host ran the review (`run.host`).
+
+### Fixed
+
+- A Codex run no longer records Claude model tiers for its reviewers.
+- A run whose usage could not be measured now says why in the manifest and in the step 9 note.
+
 ## [1.128.1] - 2026-12-20
 
 ### Fixed

@@ -306,13 +306,16 @@ class ReviewTelemetry:
               session_id: str = "", plugin_version: str = "",
               plugin_commit: str = "",
               git_range: str = "", base_sha: str = "",
-              head_sha: str = "") -> str:
+              head_sha: str = "", host: str = "") -> str:
         """Create log file + marker. Write pipeline_start. Return log path.
 
         Args:
             mode: Review mode (``pr``, ``full``, ``incremental``).
             repo_path: Absolute path to the repo being reviewed.
             identifier: PR number or branch name.
+            host: Orchestration host (``claude`` or ``codex``). Empty is
+                unrecorded, which readers take as Claude Code; it also
+                decides whether agents record a Claude model tier.
         """
         os.makedirs(self.log_dir, exist_ok=True)
 
@@ -360,6 +363,7 @@ class ReviewTelemetry:
                 # dev-mount run between two releases stamps the same
                 # number; this is the only field that tells them apart.
                 "plugin_commit": plugin_commit,
+                "host": host,
                 "mode": mode,
                 "repo_path": repo_path,
                 "repo": repo,
@@ -424,6 +428,12 @@ class ReviewTelemetry:
         says the reviewer got no diff. It is optional because manifests
         written before it exists carry no such measurement — an absent key
         is unmeasured, never zero.
+
+        ``model_tier`` is recorded through
+        ``manifest_sections.recorded_model_tier()``, so a Codex run's event
+        carries None. The decision is made here, not in the manifest
+        projection, because a running manifest's lifecycle must equal the
+        projection of these raw events.
         """
         if self.log_path is None:
             return
@@ -434,7 +444,9 @@ class ReviewTelemetry:
             "timestamp": now.isoformat(),
             "agent": agent_name,
             "domain": "" if domain is None else domain,
-            "model_tier": model_tier,
+            "model_tier": manifest_sections.recorded_model_tier(
+                self._pipeline_start_string("host"), model_tier
+            ),
             "scope": {
                 "files": scope_files,
                 "lines": scope_lines,
@@ -445,7 +457,7 @@ class ReviewTelemetry:
         if scope_paths is not None:
             event["scope"]["paths"] = normalize_repo_paths(
                 scope_paths,
-                repo_path=self._pipeline_repo_path(),
+                repo_path=self._pipeline_start_string("repo_path"),
             )
         if budget_target is not None:
             event["budget_target"] = budget_target
@@ -671,16 +683,16 @@ class ReviewTelemetry:
             )
         }
 
-    def _pipeline_repo_path(self) -> str:
-        """Read the repository root recorded by the pipeline start event."""
+    def _pipeline_start_string(self, name: str) -> str:
+        """Read one string the pipeline start event recorded, or ""."""
         start = self._read_first_event()
         if start is None or start.get("event") != "pipeline_start":
             return ""
         pipeline = start.get("pipeline", {})
         if not isinstance(pipeline, dict):
             return ""
-        repo_path = pipeline.get("repo_path")
-        return repo_path if isinstance(repo_path, str) else ""
+        value = pipeline.get(name)
+        return value if isinstance(value, str) else ""
 
     def _manifest_step_event(self, event: dict) -> dict:
         """Sanitize one step event for the durable manifest."""
@@ -859,6 +871,7 @@ class ReviewTelemetry:
                 "session_id": pipeline.get("session_id") or None,
                 "plugin_version": pipeline.get("plugin_version") or None,
                 "plugin_commit": pipeline.get("plugin_commit") or None,
+                "host": pipeline.get("host") or None,
                 "mode": pipeline.get("mode") or None,
                 "repo_path": pipeline.get("repo_path") or None,
                 "repo": pipeline.get("repo") or None,
@@ -894,7 +907,7 @@ class ReviewTelemetry:
             self.output_dir, "dispatch_plan"
         )
         manifest["dispatch"] = manifest_sections.build_dispatch_manifest(
-            self.output_dir, final_info
+            self.output_dir, final_info, host=manifest["run"]["host"]
         )
         assignment = (
             manifest_sections.build_assignment_manifest(

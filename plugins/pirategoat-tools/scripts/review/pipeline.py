@@ -952,7 +952,7 @@ def main():
                                 plugin_version=plugin_version or "",
                                 plugin_commit=config.get("plugin_commit") or "",
                                 git_range=git_range, base_sha=base_sha,
-                                head_sha=head_sha)
+                                head_sha=head_sha, host=_host(config))
             except Exception:
                 pass
 

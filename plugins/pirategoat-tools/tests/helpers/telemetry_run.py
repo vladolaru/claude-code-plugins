@@ -233,6 +233,7 @@ def write_complete_run(repo, output_dir, log_dir, *, run_id):
         session_id="local-session-1234",
         plugin_version="1.116.0",
         plugin_commit="0123abcd",
+        host="claude",
         git_range="main..fix/ACME-9-enterprise-customer-rounding",
         base_sha="a" * 40,
         head_sha="b" * 40,

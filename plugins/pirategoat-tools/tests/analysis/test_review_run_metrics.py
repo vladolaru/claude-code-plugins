@@ -2428,6 +2428,36 @@ class TestLoadRuns:
             "security-reviewer"
         ]
 
+    @pytest.mark.parametrize(
+        "finalized, lifecycle",
+        [(True, "complete"), (False, "partial")],
+        ids=["settled", "running-overlay"],
+    )
+    def test_a_codex_run_without_model_tiers_keeps_its_lifecycle(
+        self, tmp_path, finalized, lifecycle
+    ):
+        """A Codex run records no Claude tier, so its starts carry a null
+        `model_tier`; the strict lifecycle reader, on the settled manifest
+        and on the running JSONL overlay alike, must still accept them."""
+        telemetry_module = _load_telemetry_module()
+        output_dir = tmp_path / "output"
+        log_dir = tmp_path / "logs"
+        output_dir.mkdir()
+        telemetry = telemetry_module.ReviewTelemetry(
+            str(output_dir), log_dir=str(log_dir)
+        )
+        telemetry.start(run_id="codex-run", repo_path="/safe/repo", host="codex")
+        telemetry.log_agent_start(
+            "code-reviewer", model_tier="sonnet", scope_paths=["src/a.py"]
+        )
+        if finalized:
+            telemetry.finalize(step=11, phase="OUTPUT", title="Present Results")
+
+        [run] = load_runs(log_dir)
+        measured = measure_run(run, tmp_path, include_transcripts=False)
+
+        assert measured["metric_availability"]["lifecycle"] == lifecycle
+
     def test_agent_set_mismatch_sidecar_remains_authoritative_and_partial(
         self, tmp_path
     ):
@@ -8376,6 +8406,7 @@ def _usage_snapshot_payload(**overrides) -> dict:
             "closed": True,
         },
         "availability": {"subagents": "complete", "orchestrator": "complete"},
+        "reason": None,
         "agents_measured": {"measured": 3, "expected": 3},
         "subagent_totals": dict(_USAGE_SNAPSHOT_FIELD_MAP),
         "orchestrator_usage": dict(_USAGE_SNAPSHOT_FIELD_MAP),
@@ -9183,6 +9214,59 @@ class TestUsageSnapshotSanitize:
         assert sanitized["usage"]["by_agent"] == []
 
 
+class TestHostAndReasonTokens:
+    """`run.host`, `usage.reason` and step 9's `reason` (since 1.129.0) are
+    short lowercase tokens the pipeline writes. Anything else reads as None,
+    including the `capture_failed:<Type>` reason a crashed capture records
+    (dropped before 1.129.0 too, when no reason was kept at all), and so does
+    a manifest written before the keys existed."""
+
+    @staticmethod
+    def _place(manifest, field, value):
+        if field == "usage.reason":
+            manifest["availability"]["usage"] = True
+            manifest["usage"] = _usage_snapshot_payload()
+            target = manifest["usage"]
+        elif field == "reconciliation_verification.reason":
+            target = manifest["outcome"]["reconciliation_verification"] = {
+                "status": "unmeasured", "repository_reads": None,
+                "verified_concern_count": 2,
+            }
+        else:
+            target = manifest["run"]
+        key = field.rsplit(".", 1)[1]
+        target.pop(key, None)
+        if value is not None:
+            target[key] = value
+
+    @staticmethod
+    def _read(sanitized, field):
+        if field == "usage.reason":
+            return sanitized["usage"]["reason"]
+        if field == "reconciliation_verification.reason":
+            return sanitized["outcome"]["reconciliation_verification"]["reason"]
+        return sanitized["run"]["host"]
+
+    @pytest.mark.parametrize(
+        "value, kept",
+        [("rollout_not_found", "rollout_not_found"),
+         ("capture_failed:ValueError", None),
+         (None, None)],
+        ids=["token", "not-a-token", "absent"],
+    )
+    @pytest.mark.parametrize(
+        "field",
+        ["run.host", "usage.reason", "reconciliation_verification.reason"],
+    )
+    def test_only_a_token_survives(self, field, value, kept):
+        manifest = _manifest("run-1")
+        self._place(manifest, field, value)
+
+        sanitized = sanitize._sanitize_manifest(manifest)
+
+        assert self._read(sanitized, field) == kept
+
+
 class TestUsageShares:
     def _measure(self, manifest: dict) -> dict:
         return measure_run(
@@ -9931,6 +10015,7 @@ class TestOutcomeReconciliationVerification:
         })
         assert outcome["reconciliation_verification"] == {
             "status": "unverified", "repository_reads": 0, "verified_concern_count": 7,
+            "reason": None,
         }
 
     def test_unknown_status_and_bad_counts_read_as_missing_values(self):
@@ -9939,6 +10024,7 @@ class TestOutcomeReconciliationVerification:
         })
         assert outcome["reconciliation_verification"] == {
             "status": None, "repository_reads": None, "verified_concern_count": None,
+            "reason": None,
         }
 
     @pytest.mark.parametrize(
@@ -9955,4 +10041,5 @@ class TestOutcomeReconciliationVerification:
         })
         assert outcome["reconciliation_verification"] == {
             "status": None, "repository_reads": 0, "verified_concern_count": 0,
+            "reason": None,
         }

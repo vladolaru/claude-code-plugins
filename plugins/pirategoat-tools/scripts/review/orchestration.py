@@ -892,6 +892,9 @@ def _usage_summary(output_dir):
         # still partial is the other story — damaged transcript evidence —
         # and a consumer cannot tell them apart without this.
         "window_closed": section["window"]["closed"],
+        # Why nothing was measured, in the snapshot's own word; None when
+        # it measured something. pirategoat-bot ignores this block.
+        "reason": section["reason"],
     }
 
 
@@ -973,6 +976,9 @@ def _reconciliation_verification(output_dir, read):
     Measure the reconciliator's own transcript through stdout mode so step 9
     cannot replace or reproject the durable usage snapshot. Missing evidence
     stays unmeasured; measured zero reads is unverified, never a save gate.
+    An unmeasured count carries the candidate snapshot's `reason` (None
+    when the snapshot gave none or could not be read), so the step-9 note
+    can say why.
     """
     verified = None
     if read.status == critic_adjustments.FINDINGS_READ_OK:
@@ -989,6 +995,7 @@ def _reconciliation_verification(output_dir, read):
         timeout=USAGE_SNAPSHOT_TIMEOUT,
     )
     reads = None
+    snapshot = None
     if ok and stdout:
         try:
             snapshot = json.loads(stdout)
@@ -999,10 +1006,12 @@ def _reconciliation_verification(output_dir, read):
             if isinstance(row, dict) and row.get("agent") == synthesis_lifecycle.RECONCILIATOR:
                 reads = manifest_sections.safe_nonnegative_int(row.get("repository_reads"))
     status = "unmeasured" if reads is None else "unverified" if reads == 0 else "verified"
+    reason = snapshot.get("reason") if isinstance(snapshot, dict) else None
     return {
         "verified_concern_count": verified,
         "repository_reads": reads,
         "status": status,
+        "reason": reason if status == "unmeasured" and isinstance(reason, str) else None,
     }
 
 
