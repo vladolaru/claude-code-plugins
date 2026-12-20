@@ -1056,7 +1056,12 @@ class TestCliContract:
         scripts = tmp_path / "plugin" / "scripts"
         shutil.copytree(PLUGIN_ROOT / "scripts", scripts, ignore=shutil.ignore_patterns("__pycache__"))
         module = scripts / "analysis" / broken
-        module.write_text('raise ImportError("broken")\n' + module.read_text())
+        # After the __future__ import, which must stay first: a raise above
+        # it would make the module a SyntaxError, not an ImportError.
+        future = "from __future__ import annotations\n"
+        source = module.read_text()
+        assert future in source
+        module.write_text(source.replace(future, future + 'raise ImportError("broken")\n', 1))
 
         completed = subprocess.run(
             [sys.executable, str(scripts / "analysis" / "usage_snapshot.py"),
