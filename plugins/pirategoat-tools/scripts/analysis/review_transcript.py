@@ -263,8 +263,15 @@ def _bounded_jsonl_entries(
     likewise precedes the orchestrator's presentation response. The window
     therefore spans whole turns: it opens at the last human prompt at or
     before ``started_at`` (the run's trigger) and closes at the first human
-    prompt after ``ended_at``. Foreign work in a reused session always sits
+    prompt after ``ended_at``. Foreign work in a reused session usually sits
     on the far side of one of those prompts.
+
+    The exception is a command that chains two runs in one turn:
+    `/pr-review-and-test` runs the review and then `/pr-test` with no human
+    prompt between them. After ``ended_at`` the window therefore also closes
+    at the response that allocates another run (see `_allocates_a_run`),
+    keeping the presentation that came before it. Without that bound the
+    whole runtime test was counted as the review's orchestrator usage.
     """
     started_at, ended_at = window
     entries: list[dict[str, Any]] = []
@@ -349,10 +356,54 @@ def _bounded_jsonl_entries(
                     # partial evidence and unbounded absorption of foreign
                     # turns is worse.
                     break
+                if (
+                    ended_at is not None
+                    and timestamp > ended_at
+                    and _allocates_a_run(value)
+                ):
+                    # The response is several records sharing one message
+                    # id; the ones already taken belong to the next run too.
+                    next_run_response = _message_id(value)
+                    if next_run_response is not None:
+                        entries = [
+                            entry
+                            for entry in entries
+                            if _message_id(entry) != next_run_response
+                        ]
+                    break
                 entries.append(value)
     except OSError:
         parse_gap = True
     return entries, parse_gap, time_gap
+
+
+# Every pirategoat run (a review, a branch review, an iterative review, a
+# runtime test) gets its directory from one of these two `run_paths.py`
+# commands, issued by the orchestrator before the run's first step. The
+# match is on the command's text, which the one-line form the commands and
+# the skill document always satisfies; a form it misses leaves the window
+# closing at the next human prompt, as before.
+_RUN_ALLOCATION = re.compile(r"run_paths\.py[\"']?\s+allocate(?:-pr-test)?(?![\w-])")
+
+
+def _message_id(entry: dict[str, Any]) -> str | None:
+    message = entry.get("message")
+    value = message.get("id") if isinstance(message, dict) else None
+    return value if isinstance(value, str) else None
+
+
+def _allocates_a_run(entry: dict[str, Any]) -> bool:
+    """Return whether an assistant entry issues a run-allocating command."""
+    if entry.get("type") != "assistant":
+        return False
+    for block in _content_blocks(entry):
+        if block.get("type") != "tool_use" or block.get("name") != "Bash":
+            continue
+        tool_input = block.get("input")
+        command = tool_input.get("command") if isinstance(tool_input, dict) else None
+        if isinstance(command, str) and _RUN_ALLOCATION.search(command):
+            return True
+    return False
 
 
 # User-role text records the harness synthesizes without an isMeta flag:
@@ -2517,6 +2568,7 @@ def _unavailable(reason: str) -> dict[str, Any]:
         "reason": reason,
         "warnings": [],
         "orchestrator_usage_by_step": None,
+        "orchestrator_usage_by_model": None,
         "agent_usage": None,
         "usage": None,
         "tool_failures": None,
@@ -3022,6 +3074,19 @@ def enrich_run_transcript(
             usage_complete and scope_comparable_reads_complete
         ),
     }
+    # Keyed by the model each response reports. The orchestrator is not
+    # dispatched, so this per-message spelling is the only record of its
+    # model; it drops the context-window variant tag a dispatch carries.
+    # Whole or None: a response whose model `_safe_model` rejects is in the
+    # total and in no bucket, and a map that cannot account for the total
+    # would be priced as if it could.
+    orchestrator_usage_by_model = main_analysis["usage_by_model"] or None
+    if orchestrator_usage_by_model is not None:
+        accounted = _empty_usage()
+        for model_usage in orchestrator_usage_by_model.values():
+            _add_usage(accounted, model_usage)
+        if accounted != main_analysis["usage"]:
+            orchestrator_usage_by_model = None
     completeness = {
         "orchestrator_data": main_data_complete and stage_timeline_complete,
         "agent_data": agent_data_complete,
@@ -3041,6 +3106,7 @@ def enrich_run_transcript(
         "usage_complete": usage_complete,
         "completeness": completeness,
         "orchestrator_usage_by_step": orchestrator_usage_by_step,
+        "orchestrator_usage_by_model": orchestrator_usage_by_model,
         "agent_usage": agent_usage,
         "usage": total_usage,
         "tool_failures": failures,

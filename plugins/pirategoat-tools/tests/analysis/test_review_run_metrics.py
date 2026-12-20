@@ -8379,6 +8379,9 @@ def _usage_snapshot_payload(**overrides) -> dict:
         "agents_measured": {"measured": 3, "expected": 3},
         "subagent_totals": dict(_USAGE_SNAPSHOT_FIELD_MAP),
         "orchestrator_usage": dict(_USAGE_SNAPSHOT_FIELD_MAP),
+        "orchestrator_usage_by_model": {
+            "claude-opus-5": dict(_USAGE_SNAPSHOT_FIELD_MAP),
+        },
         "usage_by_model": {"claude-opus-5[1m]": dict(_USAGE_SNAPSHOT_FIELD_MAP)},
         "by_agent": [
             {
@@ -9119,6 +9122,24 @@ class TestUsageSnapshotSanitize:
 
         assert sanitized["usage"]["by_agent"][0]["patch_lines_read"] is None
         assert sanitized["usage"]["by_agent"][0]["patch_lines"] == 120
+
+    @pytest.mark.parametrize("unusable", ["absent", "bucket_missing_a_counter"])
+    def test_an_unusable_orchestrator_model_map_reads_as_none(self, unusable):
+        """A manifest written before the map existed, or one with a damaged
+        bucket, stays readable and says the orchestrator's models were not
+        measured."""
+        manifest = _manifest("run-1")
+        manifest["availability"]["usage"] = True
+        payload = _usage_snapshot_payload()
+        if unusable == "absent":
+            del payload["orchestrator_usage_by_model"]
+        else:
+            del payload["orchestrator_usage_by_model"]["claude-opus-5"]["output_tokens"]
+        manifest["usage"] = payload
+
+        sanitized = sanitize._sanitize_manifest(manifest)
+
+        assert sanitized["usage"]["orchestrator_usage_by_model"] is None
 
     def test_an_incomplete_usage_map_reads_as_none_not_a_zero(self):
         """All-or-nothing: a map missing a field cannot be summed or

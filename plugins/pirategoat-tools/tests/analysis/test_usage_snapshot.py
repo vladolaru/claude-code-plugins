@@ -182,7 +182,8 @@ def _seed_run(tmp_path: Path, manifest: dict, *, session_id_in_config=None,
 
 
 def _seed_two_agent_run(
-    tmp_path: Path, *, second_agent="code-reviewer", **manifest_kwargs
+    tmp_path: Path, *, second_agent="code-reviewer",
+    second_orchestrator_model="claude-sonnet-5", **manifest_kwargs
 ) -> Run:
     """A session that dispatched two closed reviewers on two models."""
     out = tmp_path / "run"
@@ -201,7 +202,7 @@ def _seed_two_agent_run(
             _call("d-2", "Agent",
                   prompt=_bootstrap_prompt(out, second_agent),
                   subagent_type=second_agent),
-            usage=_usage(5, 7),
+            usage=_usage(5, 7), model=second_orchestrator_model,
         ), 12),
         _at(_result("d-2", agent_id="agent-bbb",
                     model="claude-opus-5[1m]"), 13),
@@ -531,6 +532,7 @@ class TestRecordedAbsence:
         }
         assert snapshot["subagent_totals"] is None
         assert snapshot["orchestrator_usage"] is None
+        assert snapshot["orchestrator_usage_by_model"] is None
         assert snapshot["usage_by_model"] is None
         assert snapshot["subagent_usage"] == []
         assert snapshot["agents_measured"] == {"measured": 0, "expected": None}
@@ -591,6 +593,39 @@ class TestTotals:
 
         assert orchestrator["output_tokens"] == 20 + 7
         assert orchestrator["input_tokens"] == 10 + 5
+
+    def test_orchestrator_usage_is_split_by_the_model_each_response_reports(
+        self, tmp_path
+    ):
+        """The orchestrator is not dispatched, so no envelope names its
+        model: the model each response reports is the only record, and a
+        `/model` switch in the middle of a run shows as a second key."""
+        run = _seed_two_agent_run(
+            tmp_path, second_orchestrator_model="claude-opus-5"
+        )
+
+        _run_cli(run)
+        by_model = run.snapshot()["orchestrator_usage_by_model"]
+
+        assert set(by_model) == {"claude-sonnet-5", "claude-opus-5"}
+        assert by_model["claude-sonnet-5"]["output_tokens"] == 20
+        assert by_model["claude-opus-5"]["output_tokens"] == 7
+
+    def test_the_orchestrator_model_map_is_withheld_when_it_misses_a_response(
+        self, tmp_path
+    ):
+        """A response whose model the reader does not accept is in the total
+        and in no bucket. A map that cannot account for the total would be
+        priced as if it could, so it is recorded as not measured."""
+        run = _seed_two_agent_run(
+            tmp_path, second_orchestrator_model="<synthetic>"
+        )
+
+        _run_cli(run)
+        snapshot = run.snapshot()
+
+        assert snapshot["orchestrator_usage_by_model"] is None
+        assert snapshot["orchestrator_usage"]["output_tokens"] == 20 + 7
 
     def test_by_model_keys_on_the_dispatched_model_variant(self, tmp_path):
         """The bracketed variant tag is the priced identity; the per-message

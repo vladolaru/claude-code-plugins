@@ -70,6 +70,8 @@ Scan the diff hunks (changed lines, not just file names): does anything relate t
 
 If nothing is relevant, call `builder.mark_not_applicable("No changes relevant to [your domain] — diff contains only [brief description]")`, then `builder.save_draft()` and finalize as OUTPUT INSTRUCTIONS says.
 
+Abstaining belongs to this check alone, before you record anything. A review that looked and found nothing is a review with no findings: record what you checked and finish with the verdict your findings give, an approval when there are none. The builder refuses `mark_not_applicable` once a check, an observation or a finding is recorded, because an abstention would drop you from the run's reviewing agents and understate what the review covered.
+
 Small changes still warrant review: a one-line change in a security-sensitive function needs full review. The check is domain relevance, not change size.
 
 ## RULE: Reviewing vs Exploring

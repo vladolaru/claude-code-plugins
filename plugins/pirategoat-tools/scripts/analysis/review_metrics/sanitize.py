@@ -1322,7 +1322,9 @@ def _sanitize_usage_snapshot(value: object) -> dict[str, Any] | None:
     `window.closed` and the two `availability` states are fixed
     three/two-value enums; `agents_measured` and every usage map are plain
     non-negative integers (token counts); `usage_by_model` keys are
-    dispatched model identifiers (a fixed, non-personal vocabulary); and
+    dispatched model identifiers and `orchestrator_usage_by_model` keys
+    the model identifiers the orchestrator's responses report (both a
+    fixed, non-personal vocabulary); and
     `by_agent` rows carry only a reviewer-agent name, a model identifier,
     a usage map, and non-negative tool-call and repository-read counts.
     None of this is user-authored or personally identifying text.
@@ -1358,6 +1360,18 @@ def _sanitize_usage_snapshot(value: object) -> dict[str, Any] | None:
             safe = _safe_usage_snapshot_map(usage)
             if safe is not None:
                 by_model[model] = safe
+
+    # Whole or None: a manifest written before the map existed, or one with
+    # a damaged bucket, says the orchestrator's models were not measured.
+    orchestrator_by_model_raw = value.get("orchestrator_usage_by_model")
+    orchestrator_by_model: dict[str, dict[str, int]] | None = None
+    if isinstance(orchestrator_by_model_raw, dict):
+        orchestrator_by_model = {
+            model: _safe_usage_snapshot_map(usage)
+            for model, usage in orchestrator_by_model_raw.items()
+        }
+        if None in orchestrator_by_model.values():
+            orchestrator_by_model = None
 
     rows_raw = value.get("by_agent")
     rows: list[dict[str, Any]] = []
@@ -1401,6 +1415,7 @@ def _sanitize_usage_snapshot(value: object) -> dict[str, Any] | None:
         "orchestrator_usage": _safe_usage_snapshot_map(
             value.get("orchestrator_usage")
         ),
+        "orchestrator_usage_by_model": orchestrator_by_model,
         "usage_by_model": by_model,
         "by_agent": rows,
     }

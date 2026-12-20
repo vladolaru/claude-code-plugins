@@ -3403,6 +3403,9 @@ class TestUsageManifest:
             "usage_by_model": {"claude-opus-5[1m]": self._usage(output=5),
                                "claude-sonnet-5": self._usage(output=2)},
             "orchestrator_usage": self._usage(output=9),
+            "orchestrator_usage_by_model": {
+                "claude-opus-5": self._usage(output=9),
+            },
         }
         snapshot.update(overrides)
         return snapshot
@@ -3576,6 +3579,24 @@ class TestUsageManifest:
             "measured": None, "expected": None,
         }
 
+    @pytest.mark.parametrize("unusable", ["absent", "bucket_missing_a_counter"])
+    def test_an_unusable_orchestrator_model_map_projects_none(
+        self, mod, tmp_path, unusable
+    ):
+        """A snapshot captured before the map existed, or one with a damaged
+        bucket, says nothing about the orchestrator's models: None, never an
+        empty or a partial measurement."""
+        snapshot = self._snapshot()
+        if unusable == "absent":
+            del snapshot["orchestrator_usage_by_model"]
+        else:
+            del snapshot["orchestrator_usage_by_model"]["claude-opus-5"]["output_tokens"]
+        self._write(tmp_path, snapshot)
+
+        section = mod.manifest_sections.build_usage_manifest(str(tmp_path))
+
+        assert section["orchestrator_usage_by_model"] is None
+
     def test_manifest_wires_the_section_and_availability_flag(
         self, mod, tmp_path
     ):
@@ -3598,6 +3619,9 @@ class TestUsageManifest:
         assert section["agents_measured"] == {"measured": 2, "expected": 2}
         assert section["subagent_totals"]["output_tokens"] == 7
         assert section["orchestrator_usage"]["output_tokens"] == 9
+        assert section["orchestrator_usage_by_model"] == {
+            "claude-opus-5": self._usage(output=9),
+        }
         assert section["usage_by_model"]["claude-opus-5[1m]"][
             "output_tokens"] == 5
         assert section["by_agent"] == [
@@ -4121,6 +4145,7 @@ class TestReprojectUsage:
             "agents_measured": {"measured": 1, "expected": 1},
             "subagent_totals": None,
             "orchestrator_usage": None,
+            "orchestrator_usage_by_model": None,
             "usage_by_model": {},
             "by_agent": [],
         }

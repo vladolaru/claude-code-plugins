@@ -93,6 +93,7 @@ def _unavailable_transcript(reason: str) -> dict[str, Any]:
         "reason": reason,
         "warnings": [],
         "orchestrator_usage_by_step": None,
+        "orchestrator_usage_by_model": None,
         "agent_usage": None,
         "usage": None,
         "tool_failures": None,
@@ -119,7 +120,9 @@ def _sanitize_agent_usage(value: object) -> list[dict[str, Any]] | None:
     The enrichment's own `usage_by_model` (per-MESSAGE model spellings,
     one map per agent) is deliberately not carried through. Nothing in
     this layer reads it: the cohort groups on `model`, the dispatched
-    spelling, and so does `_model_usage_availability`. It stays in
+    spelling, and so does `_model_usage_availability`. The orchestrator
+    is the exception, carried as `orchestrator_usage_by_model`: it is
+    never dispatched, so the per-message spelling is all there is. It stays in
     `review_transcript.py`'s output, where it has forensic value — it is
     the only surface that can show an agent switching models mid-run,
     which the dispatch envelope's single `resolvedModel` cannot express.
@@ -528,6 +531,9 @@ def _sanitize_transcript(value: object) -> dict[str, Any]:
         "completeness": completeness,
         "orchestrator_usage_by_step": _sanitize_usage_map(
             value.get("orchestrator_usage_by_step")
+        ),
+        "orchestrator_usage_by_model": _sanitize_usage_map(
+            value.get("orchestrator_usage_by_model")
         ),
         "agent_usage": _sanitize_agent_usage(value.get("agent_usage")),
         "usage": _safe_usage(value.get("usage")),

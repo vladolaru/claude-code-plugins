@@ -2323,6 +2323,22 @@ class TestOutsideConsequenceRuleIsDelivered:
         assert "a consequence of a changed hunk on a line the change did not touch" in delivered
 
 
+class TestAbstentionRuleIsDelivered:
+    """A reviewer is told, before it saves, that looking and finding nothing
+    is a review with no findings and not an abstention.
+
+    In 104 runs of December 2026 the builder refused 34 saves for this:
+    reviewers recorded their checks, concluded there was nothing to report,
+    and called mark_not_applicable(). The refusal message was the only place
+    the rule was written, so each learned it by failing a save.
+    """
+
+    def test_rule_survives_protocol_stripping(self):
+        text = (PLUGIN_ROOT / "agents/shared/reviewer-protocol.md").read_text()
+        delivered = _mod.extract_protocol_sections(text, _mod.REVIEWER_PROTOCOL_SKIP_SECTIONS)
+        assert "A review that looked and found nothing is a review with no findings" in delivered
+
+
 class TestEveryReviewerMandatesBootstrap:
     """Run 6e6a: ecosystem-integration-reviewer lacked the MANDATORY SETUP
     section, read the bare bootstrap command as context, explored for 43
