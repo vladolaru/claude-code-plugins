@@ -34,13 +34,20 @@ Codex places the child at the agent path `/root/<task name>`.
 - `expected_calls()` counts the `spawn_agent` calls in the
   orchestrator's window (`codex_rollout.spawn_requests()`) whose task
   name `pipeline_contract.codex_task_attempt()` assigns to an agent with
-  this run's tag, a spawn the host refused included. No call is
-  unpairable, so the schema-gap set is empty.
+  this run's tag, a spawn the host refused included. The schema-gap set
+  is empty: a call carries its task name in its own arguments, and a
+  call whose arguments do not parse to one is skipped by
+  `spawn_requests()`, so it is not expected and raises nothing; if it
+  started a child, the child's `started` item still correlates it
+  (none such on 2026-12-20).
 - `dispatches()` takes the children that started in the window
   (`codex_rollout.child_spawns()`) at `/root/<task name>` with such a
   name: the dispatch's agent is that agent, its `agent_id` the child's
   thread id, its model the spawn's (through `_safe_model`), and
-  `dispatched_at` the instant the child started. The agents a name may
+  `dispatched_at` the instant the child started (its `started` item).
+  `run_payload.Dispatch` defines that field as the instant the main
+  session issued the dispatch; here it is later than the `spawn_agent`
+  call by the time the host took to start the child. The agents a name may
   be are the recognized ones and the repo-reviewer instances the run
   planned (the manifest's `dispatch.agents`) or started, so a spawn for
   a planned instance that never reached `agent_start` is expected and
@@ -628,8 +635,8 @@ class CodexRunSource:
         self, output_dir: str, recognized: set[str]
     ) -> tuple[Counter[str], set[str]]:
         """The window's `spawn_agent` calls per agent their task name is,
-        refused spawns included. Every call carries its task name, so no
-        call is unpairable."""
+        refused spawns included. A call whose arguments name no task is
+        skipped by `spawn_requests()` (this module's docstring)."""
         candidates = self._candidates(recognized)
         tag = run_tag(output_dir)
         counts = Counter(
