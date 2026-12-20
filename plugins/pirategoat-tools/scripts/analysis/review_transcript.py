@@ -73,9 +73,12 @@ from shell_reads import _bash_read_paths  # noqa: E402,F401
 
 
 def _require_sibling(name: str) -> None:
-    """Fail this load when module `name` was imported from another directory."""
-    path = getattr(sys.modules.get(name), "__file__", None) or "<no file>"
-    if os.path.dirname(os.path.realpath(path)) != os.path.realpath(_ANALYSIS_DIR):
+    """Fail this load when module `name` was imported from another directory.
+
+    Directories are compared resolved, so an install whose files are
+    symlinks passes; a module with no file fails."""
+    path = getattr(sys.modules.get(name), "__file__", None)
+    if not path or os.path.realpath(os.path.dirname(os.path.abspath(path))) != os.path.realpath(_ANALYSIS_DIR):
         raise ImportError(f"{name} was loaded from {path}, not from {_ANALYSIS_DIR}")
 
 

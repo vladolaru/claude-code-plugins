@@ -15,6 +15,23 @@ directory, and the read detector's directory checks. Import it by name,
 as the sources do: its dataclasses need the module registered in
 `sys.modules`, which a bare exact-path load does not do.
 
+For the author of a second source:
+
+- Import the base modules by name, then check each with the four-line
+  `_require_sibling` (`review_transcript.py` has one; copy it into the
+  source rather than borrow it, because a module cannot vouch for
+  itself), so a copy another checkout loaded fails the load instead of
+  measuring.
+- The model-name grammar is `_SAFE_MODEL` here. A source for another
+  host widens it here, never in a copy of its own; a name it rejects is
+  dropped from `usage_by_model` and from `Dispatch.model`.
+- The source de-duplicates usage. It hands `analyze_calls()` a finished
+  `usage` tuple: one `_usage_from_counts()` map per response (a response
+  recorded several times counted once, by its last record), summed with
+  `_add_usage()` into `_empty_usage()` totals, overall and per model.
+  `usage_by_step()` is the exception: it takes the raw per-record
+  triples and de-duplicates by response id itself.
+
 What this module owns:
 
 - the interface: `SessionFacts`, `Dispatch`, `RunSource`, and the call
@@ -47,9 +64,11 @@ What this module owns:
 A source turns each tool call a session issued into one dict, and
 `analyze_calls()` measures the list. The list is in the order the
 session issued the calls, except `"unmeasured"` records, which carry no
-position and may sit anywhere: a call's later success on the same
-target marks an earlier failure recovered, and nothing else reads the
-order. Every record carries every key:
+position and may sit anywhere. Three results read the order: a call's
+later success on the same target marks an earlier failure recovered;
+`first_builder_attempt_succeeded` is the state of the first builder
+attempt in the list; and the `tool_failures` rows reach the report in
+list order. Every record carries every key:
 
 - `name` (str): the tool's name in the payload's own vocabulary, which
   is Claude Code's. A shell command is `"Bash"` on every host; the file
@@ -213,9 +232,12 @@ from shell_reads import (  # noqa: E402
 
 
 def _require_sibling(name: str) -> None:
-    """Fail this load when module `name` was imported from another directory."""
-    path = getattr(sys.modules.get(name), "__file__", None) or "<no file>"
-    if os.path.dirname(os.path.realpath(path)) != os.path.realpath(_ANALYSIS_DIR):
+    """Fail this load when module `name` was imported from another directory.
+
+    Directories are compared resolved, so an install whose files are
+    symlinks passes; a module with no file fails."""
+    path = getattr(sys.modules.get(name), "__file__", None)
+    if not path or os.path.realpath(os.path.dirname(os.path.abspath(path))) != os.path.realpath(_ANALYSIS_DIR):
         raise ImportError(f"{name} was loaded from {path}, not from {_ANALYSIS_DIR}")
 
 
@@ -643,12 +665,13 @@ def _repo_relative_cwd(raw: object, repo_root: Path) -> str | None:
     to `repo_root`, the resolved repository root.
 
     "" is the repository root, a relative path is a directory under it,
-    None is absent, relative (a relative spelling resolves against this
-    analyzer process's own working directory, not the shell's — accepting
-    one could reintroduce the very phantom read this seed removes, if the
-    analyzer happens to run from the repository root), or outside the
-    repository (a read there is not a repository read, and a guess would
-    count files that do not exist under the root). Containment is
+    None is absent, relative (a relative spelling would be resolved
+    against this analyzer process's own working directory, not the
+    shell's, so the read detector would join relative reads to a
+    directory the shell was never in and count reads that did not
+    happen), or outside the repository (a read there is not a repository
+    read, and a guess would count files that do not exist under the
+    root). Containment is
     `containment.contains`, the repository's single repo-boundary
     authority; only once it has passed is the repo-relative spelling
     derived from both sides' realpaths.

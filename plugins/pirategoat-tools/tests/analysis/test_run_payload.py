@@ -179,5 +179,6 @@ def test_a_base_module_from_another_directory_fails_the_readers_load(tmp_path, m
     reader = Path(run_payload.__file__).with_name("review_transcript.py")
     spec = importlib.util.spec_from_file_location("review_transcript_identity_probe", reader)
 
-    with pytest.raises(ImportError, match="other-checkout"):
+    # The guard's own wording, which Python's "cannot import name" never uses.
+    with pytest.raises(ImportError, match=r"run_payload was loaded from \S*other-checkout"):
         spec.loader.exec_module(importlib.util.module_from_spec(spec))
