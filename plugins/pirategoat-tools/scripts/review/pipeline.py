@@ -99,6 +99,7 @@ try:
         _git_output,
         _host,
         _stop_operation,
+        codex_task_attempt,
     )
     from .dispatch_status import (
         DISPATCHED_STATUSES,
@@ -178,6 +179,7 @@ except ImportError:
         _git_output,
         _host,
         _stop_operation,
+        codex_task_attempt,
     )
     from review.dispatch_status import (
         DISPATCHED_STATUSES,

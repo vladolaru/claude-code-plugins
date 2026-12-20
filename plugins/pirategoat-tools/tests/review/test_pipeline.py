@@ -1048,6 +1048,22 @@ class TestStep6DispatchAgents:
             assert re.fullmatch(r"[a-z][a-z0-9_]*", task_name)
             assert len(task_name) <= 64
 
+    def test_codex_task_names_carry_the_run_and_the_attempt(self, mod):
+        assert mod._codex_task_name("security-reviewer", "2d29") == "security_reviewer_2d29"
+        assert mod._codex_task_name("decision-reviewer", "2d29", 2) == "decision_reviewer_2d29_2"
+        long = "repo-" + "x" * 80 + "-reviewer"
+        name = mod._codex_task_name(long, "2d29", 2)
+        assert len(name) <= 64 and name.endswith("_2d29_2")
+        assert name != mod._codex_task_name("repo-" + "y" * 80 + "-reviewer", "2d29", 2)
+
+    @pytest.mark.parametrize("segment,expected", [
+        ("code_reviewer", 1), ("code_reviewer_2d29", 1), ("code_reviewer_2d29_2", 2),
+        ("code_reviewer_ffff", None), ("code_reviewer_2d29_1", None),
+        ("code_clarity_reviewer_2d29", None),
+    ])
+    def test_a_task_name_is_matched_to_its_agent_run_and_attempt(self, mod, segment, expected):
+        assert mod.codex_task_attempt(segment, "code-reviewer", "2d29") == expected
+
     def test_claude_remains_default_dispatch_host(self, mod, tmp_path):
         state = self._make_state_with_agents()
         ctx = {"git": {"git_range": "abc..HEAD"}}

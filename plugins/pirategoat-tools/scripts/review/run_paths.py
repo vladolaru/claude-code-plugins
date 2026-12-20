@@ -101,6 +101,23 @@ PLUGIN_ROOT_POINTER_FILENAME = "plugin-root"
 SESSION_ID_RE = re.compile(r"[A-Za-z0-9._-]+")
 
 
+def run_tag(output_dir: str | Path) -> str:
+    """Return four lowercase hex characters that tell this run from others.
+
+    For a run directory this module allocated (its name matches
+    `RUN_ID_RE`) the tag is the name's random suffix. Any other directory,
+    such as the bare output directory pirategoat-bot passes, gets the first
+    four hex characters of the SHA-256 of its absolute path, so the same
+    directory always yields the same tag. Codex task names carry it so a
+    second review in one Codex thread never reuses a task name.
+    """
+    name = Path(output_dir).name
+    if RUN_ID_RE.match(name):
+        return name[-4:]
+    absolute = os.path.abspath(os.fspath(output_dir))
+    return hashlib.sha256(absolute.encode("utf-8")).hexdigest()[:4]
+
+
 def state_root() -> Path:
     override = os.environ.get("PIRATEGOAT_TOOLS_HOME", "")
     if override and os.path.isabs(override):

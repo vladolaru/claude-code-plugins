@@ -3,6 +3,7 @@
 import fcntl
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -166,6 +167,12 @@ class TestTargetDir:
     def test_rejects_an_unknown_kind(self, home):
         with pytest.raises(ValueError):
             run_paths.target_dir("nope", "/r", "t")
+
+
+def test_run_tag_is_the_run_directory_suffix_or_a_stable_hash(tmp_path):
+    assert run_paths.run_tag(tmp_path / "20261220T141858Z-2d29") == "2d29"
+    bare = run_paths.run_tag(tmp_path / "bot-output")
+    assert re.fullmatch(r"[0-9a-f]{4}", bare) and bare == run_paths.run_tag(tmp_path / "bot-output")
 
 
 class TestAllocateRunDir:
