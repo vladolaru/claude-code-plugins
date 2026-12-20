@@ -2311,20 +2311,19 @@ class TestAnalyzeSubagent:
         # reader that failed before opening its file (`sed -n '[' a.php |
         # head` exits 0) is masked, so a piped reader is uncertain and not
         # counted. `|&` is a pipeline separator like `|`. The one exception
-        # is a short `cat`/`nl` pipe of one file into a line range whose
-        # output (here "ok") carries no reader diagnostic; a redirect or
-        # `|&` that could hide or swallow that line, a second operand, a
-        # third stage or a stage that is not a line range leaves it
-        # uncounted, and so does the list gate: after `||` the pipe may
-        # have failed, and in an earlier list only the last one is
-        # certified.
+        # is a short `cat`/`nl` pipe of one file into a line range, run as
+        # the call's only command, whose output (here "ok") does not begin
+        # with the reader's diagnostic; a redirect or `|&` that could hide
+        # or swallow that line, a second operand, a third stage, a stage
+        # that is not a line range, or any other command in the call
+        # leaves it uncounted.
         ("cat src/a.py | head -5", ["src/a.py"]),
         ("nl -ba src/a.py 2>/dev/null | sed -n '1,25p'", []),
         ("nl -ba src/a.py |& sed -n '2,5p'", []),
         ("cat src/a.py src/b.py | head -5", []),
         ("cat src/a.py | head -5 | cat", []),
         ("nl -ba src/a.py | sed -n '/x/p'", []),
-        ("cat src/a.py | head -5 || true", []),
+        ("cat src/a.py | head -5 && cat src/b.py | head -5", []),
         ("cat src/a.py | head -5; cat src/b.py", ["src/b.py"]),
         ("cat src/a.py |& grep x", []),
         ("head -5 src/a.py", ["src/a.py"]),
@@ -5218,14 +5217,20 @@ class TestBudgetAndEvidenceCounts:
 
     @pytest.mark.parametrize("before, output, counted", [
         ("", "     1\tline 0\n", True),
+        # Text shaped like a diagnostic past the start is the file's own.
+        ("", "     1\tline 0\n     2\tcat: x\n", True),
         # What a first stage that failed prints, and all it prints: the
         # pipe's exit status hides the failure, its diagnostic does not.
-        # The diagnostic is known by its shape, whatever the message.
+        # The diagnostic is known by its start, whatever the message; the
+        # second space is macOS's for a file name that starts with one.
         ("", "nl: {patch}: No such file or directory\n", False),
         ("", "nl: {patch}: Not a directory\n", False),
-        # An earlier command's unterminated output glues the diagnostic to
-        # it, so it starts no line and no word.
+        ("", "nl:  {patch}: No such file or directory\n", False),
+        # A pipe that shares its call is not certified whatever the output:
+        # another command's output can come before the diagnostic and glue
+        # to it, or push it out of a persisted output's preview.
         ("printf x; ", "xnl: {patch}: No such file or directory\n", False),
+        ("seq 200000; ", "1\n2\n3\n", False),
         # No output to check: the reader's success stays unknown.
         ("", None, False),
     ])

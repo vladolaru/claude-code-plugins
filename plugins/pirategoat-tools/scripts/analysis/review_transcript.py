@@ -1949,9 +1949,9 @@ def _pipeline_reader(simple: list[str]) -> tuple[list[str], list[str], bool]:
     a bare fd number before it (`2>&1`) is not one. An input redirect's
     target (`sed -n 1p < foo.php`) is read. A piped reader's exit status
     is masked by the last stage's (no pipefail), so the caller treats it as
-    uncertain, except for the short pipe `_short_pipe_read` certifies from
-    the command's output: the status is masked, the reader's diagnostic is
-    not.
+    uncertain, except for the short pipe `_short_pipe_read` certifies when
+    it is the call's only command: the status is masked, but the reader's
+    diagnostic would then begin the call's output.
     """
     cut = len(simple)
     redirected_input: list[str] = []
@@ -1972,12 +1972,11 @@ def _pipeline_reader(simple: list[str]) -> tuple[list[str], list[str], bool]:
 
 _SED_LINE_RANGE = re.compile(r"([1-9]\d*)(?:,([1-9]\d*|\$))?p")
 _LINE_COUNT = re.compile(r"[1-9]\d*")
-# The shape of every diagnostic `cat` or `nl` prints, whatever the message
-# or locale: the program name, a colon, a space, more text. Matched
-# anywhere, not at a line or word start, because a diagnostic can follow
-# another command's unterminated output on the same line (`printf x;
-# nl -ba missing | ...` prints `xnl: missing: ...`).
-_READER_DIAGNOSTIC = re.compile(r"(cat|nl): \S")
+# How every diagnostic `cat` or `nl` prints begins, whatever the message or
+# locale: the program name, a colon, a space. Matched only at the start of
+# a lone pipe's output (`_short_pipe_read`), where nothing can come before
+# it.
+_READER_DIAGNOSTIC = re.compile(r"(cat|nl): ")
 _SHORT_PIPE_READERS = frozenset({"cat", "nl"})
 
 
@@ -2007,26 +2006,30 @@ def _line_range(tokens: list[str]) -> tuple[int, int | None] | None:
 
 
 def _short_pipe_read(
-    simple: list[str], output: str | None
+    lists: list[tuple[list[list[str]], list[str], bool]], output: str | None
 ) -> tuple[str, tuple[int, int | None]] | None:
-    """The one file a short piped read reads and the line range its second
-    stage keeps, or None when the pipe is not one.
+    """The one file a call's short piped read reads and the line range its
+    second stage keeps, or None when the call is not one.
 
-    A pipeline reports its last stage's exit status, so a reader that could
-    not open its file is hidden by it: `nl -ba missing | sed -n 1,25p`
-    exits 0. What the failed reader cannot hide is its diagnostic, so a
-    short pipe is a read only when its output is available and holds
-    nothing of a diagnostic's shape anywhere (`_READER_DIAGNOSTIC`, the
-    pattern `(cat|nl): \\S`), whatever the message or locale. It is matched
-    anywhere because a diagnostic can follow another command's
-    unterminated output on the same line. The reader must name exactly one
-    file: its output is then either the file's content or one short
-    diagnostic, never both, and never so long that it is persisted
-    elsewhere with only a preview kept. With several files a diagnostic
-    can hide behind content. The accepted cost: a file whose shown content
-    holds `cat: x`, `nl: x` or `concat: x` (a YAML or object key, say)
-    goes uncounted, the safe direction for a measure that is a lower
-    bound.
+    `lists` is the call's `_and_or_lists` parse. A pipeline reports its
+    last stage's exit status, so a reader that could not open its file is
+    hidden by it: `nl -ba missing | sed -n 1,25p` exits 0. What the failed
+    reader cannot hide is its diagnostic, and the call's output shows it
+    only when nothing else shares that output. So the pipe must be the
+    call's only command: one foreground list holding one pipeline, nothing
+    before or after it. Another command could print before the diagnostic
+    (`printf x; nl ...` prints `xnl: ...`) or print so much that the
+    harness keeps only a preview and the diagnostic, written last, falls
+    outside it (`seq 200000; cat missing | head -5`). With one reader of
+    one file, the output is then either the file's shown lines or the
+    reader's one-line diagnostic, never both, and too short to be cut. The
+    pipe is a read when the output is available and, after leading
+    whitespace, does not begin with `cat: ` or `nl: `
+    (`_READER_DIAGNOSTIC`), whatever the message or locale. The accepted
+    cost: a file whose first shown line itself begins that way goes
+    uncounted, the safe direction for a measure that is a lower bound. A
+    short pipe that shares its call stays uncertified, since neither host
+    records each command's own output.
 
     The shape is exactly two stages joined by one `|`: `cat` or `nl`, with
     the options the detector accepts for them and one literal file
@@ -2034,8 +2037,14 @@ def _short_pipe_read(
     stage could hide or swallow the diagnostic, so it leaves the pipe
     uncertified. The output is only checked, never kept.
     """
-    if output is None or _READER_DIAGNOSTIC.search(output):
+    if output is None or _READER_DIAGNOSTIC.match(output.lstrip()):
         return None
+    if len(lists) != 1:
+        return None
+    commands, _, backgrounded = lists[0]
+    if backgrounded or len(commands) != 1:
+        return None
+    simple = commands[0]
     operators = [token for token in simple if token and set(token) <= _OPERATOR_CHARS]
     if operators != ["|"]:
         return None
@@ -2150,10 +2159,12 @@ def _bash_read_paths(
     be a literal path.
 
     The one piped read that counts is the short pipe `_short_pipe_read`
-    recognises: `cat` or `nl` on one file into one line-range stage. Its
-    reader's exit status is masked but its diagnostic is not, so an
-    available output with no diagnostic in it certifies it like a single
-    command.
+    recognises: `cat` or `nl` on one file into one line-range stage, run as
+    the call's only command. Its reader's exit status is masked, but the
+    call's output is then the pipe's alone, so an available output that
+    does not begin with the reader's diagnostic certifies it like a single
+    command. A short pipe that shares its call with any other command is
+    not counted.
 
     The caller counts reads only from calls that succeeded, and a success
     certifies exactly one thing: the last foreground and-or list ended in
@@ -2250,10 +2261,11 @@ def _certified_bash_reads(
                 continue
             reader, redirected_input, piped = _pipeline_reader(simple)
             # A pipeline runs its stages in subshells: a piped `cd` moves
-            # nothing, and a piped reader's success is unknown unless its
-            # output shows it (`_short_pipe_read`).
+            # nothing, and a piped reader's success is unknown unless the
+            # pipe is the call's only command and its output shows it
+            # (`_short_pipe_read`).
             if piped:
-                short_pipe = _short_pipe_read(simple, output) if every_command_ran else None
+                short_pipe = _short_pipe_read(lists, output)
                 if short_pipe is not None:
                     operand, line_range = short_pipe
                     reads.extend((joined, line_range) for joined in _cwd_operands([operand], cwd))
