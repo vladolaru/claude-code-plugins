@@ -1113,6 +1113,14 @@ class TestStep6DispatchAgents:
         assert "reasoning_effort" not in mod._codex_spawn_instruction("repo_reviewer_adapter_2d29")
         for step in (8, 10):  # reconciliator and critic both set effort: high
             assert "`reasoning_effort` set to `high`" in self._codex_briefing(mod, tmp_path, step)
+        # Step 6, per spawn: each reviewer runs the definition it is told to read.
+        reviewers = self._make_state_with_agents()["dispatched_agents"]
+        definitions = [agent.get("adapter") or agent["name"] for agent in reviewers]
+        step_6 = self._codex_briefing(mod, tmp_path, 6)
+        assert step_6.count("`fork_turns` set to `none`") == len(reviewers)
+        assert step_6.count("`reasoning_effort` set to `high`") == sum(
+            mod.agent_effort(definition) == "high" for definition in definitions
+        )
 
     def test_every_agent_definition_uses_an_effort_codex_accepts(self, mod):
         for path in mod.AGENTS_DIR.glob("*.md"):

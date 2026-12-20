@@ -1277,7 +1277,7 @@ def _step_6_dispatch_agents(mode, state, context, config, output_dir):
                     )
                 if codex_host:
                     actions.append(
-                        "- Apply no Claude model override. The task name is this "
+                        "- Apply no Claude model override. The task name below is this "
                         "reviewer instance's identity; the shared adapter definition "
                         "remains below, and the bootstrap `--instance-name` argument "
                         "carries the same identity."
