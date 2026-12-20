@@ -31,9 +31,11 @@ sys.path.insert(0, _ANALYSIS_DIR)
 # scripts/, for the repository-boundary authority.
 sys.path.insert(0, os.path.dirname(_ANALYSIS_DIR))
 from containment import contains  # noqa: E402
-# The host-neutral base modules. They import nothing from this module, so
-# the exact-path loader in review_metrics/contracts.py and every test that
-# loads this file by path get one copy of each.
+# The host-neutral base modules, which import nothing from this module.
+# Imported by name, each is one module object per name per process, so a
+# copy loaded earlier from another directory (another checkout or
+# version) would answer here; `_require_sibling` below fails this load
+# instead of letting it measure with that copy's semantics.
 from run_payload import (  # noqa: E402
     _MAX_API_ERRORS,
     _NON_SCOPE_COMPARABLE_AGENTS,
@@ -68,6 +70,17 @@ from run_payload import (  # noqa: E402,F401
     parse_builder_envelope,
 )
 from shell_reads import _bash_read_paths  # noqa: E402,F401
+
+
+def _require_sibling(name: str) -> None:
+    """Fail this load when module `name` was imported from another directory."""
+    path = getattr(sys.modules.get(name), "__file__", None) or "<no file>"
+    if os.path.dirname(os.path.realpath(path)) != os.path.realpath(_ANALYSIS_DIR):
+        raise ImportError(f"{name} was loaded from {path}, not from {_ANALYSIS_DIR}")
+
+
+_require_sibling("run_payload")
+_require_sibling("shell_reads")
 
 
 _USAGE_FIELDS = (

@@ -170,11 +170,24 @@ sys.path.insert(0, os.path.dirname(_ANALYSIS_DIR))
 from review.agents_status import STATUS_ENVELOPE_PREFIX  # noqa: E402
 from review.reviewer_lifecycle import scoped_diff_path  # noqa: E402
 from review.reviewer_names import derive_reviewer_name  # noqa: E402
+# Imported by name: one module object per name per process, so a copy
+# loaded earlier from another directory would answer here, and
+# `_require_sibling` fails this load instead.
 from shell_reads import (  # noqa: E402
     _bash_read_line_ranges,
     _bash_read_paths,
     _sole_simple_command,
 )
+
+
+def _require_sibling(name: str) -> None:
+    """Fail this load when module `name` was imported from another directory."""
+    path = getattr(sys.modules.get(name), "__file__", None) or "<no file>"
+    if os.path.dirname(os.path.realpath(path)) != os.path.realpath(_ANALYSIS_DIR):
+        raise ImportError(f"{name} was loaded from {path}, not from {_ANALYSIS_DIR}")
+
+
+_require_sibling("shell_reads")
 
 
 @dataclass(frozen=True)

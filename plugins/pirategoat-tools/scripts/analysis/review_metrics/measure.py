@@ -51,7 +51,10 @@ def _load_transcript_module():
     # would pick up whatever another checkout or version already put on
     # sys.path/sys.modules in a long-lived process — an incompatible module
     # disables transcript metrics; a compatible stale one silently measures
-    # with different semantics. `contracts._transcript_contract` caches the
+    # with different semantics. The parser imports its base modules
+    # (`run_payload`, `shell_reads`) by name and refuses a copy loaded from
+    # another directory with an ImportError, which lands in the caller's
+    # `transcript_analysis_failed`. `contracts._transcript_contract` caches the
     # module, so a cohort sweep pays the exact-path execution once, not
     # once per run, and cohort.py reads the same object.
     return _transcript_contract().enrich_run_transcript

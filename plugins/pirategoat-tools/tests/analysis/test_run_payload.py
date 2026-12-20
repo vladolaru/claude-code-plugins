@@ -9,7 +9,9 @@ land where the docstring says.
 
 from __future__ import annotations
 
+import importlib.util
 import sys
+import types
 from collections import Counter
 from pathlib import Path
 
@@ -130,3 +132,21 @@ def test_a_duplicate_session_is_ignored_without_a_row(payload):
 
 def test_a_sources_own_warning_codes_follow_the_assemblys(payload):
     assert payload["warnings"][-1] == {"code": "source_specific_code"}
+
+
+def test_a_base_module_from_another_directory_fails_the_readers_load(tmp_path, monkeypatch):
+    """The reader imports its base modules by name, so a copy another
+    checkout already loaded would answer; it must fail the exact-path load
+    (which `measure.py` reports as unavailable transcripts) rather than
+    measure with that copy's semantics. The stand-in carries every real
+    name, so only the identity check can refuse it."""
+    stand_in = types.ModuleType("run_payload")
+    stand_in.__dict__.update(vars(run_payload))
+    stand_in.__file__ = str(tmp_path / "other-checkout" / "run_payload.py")
+    monkeypatch.setitem(sys.modules, "run_payload", stand_in)
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    reader = Path(run_payload.__file__).with_name("review_transcript.py")
+    spec = importlib.util.spec_from_file_location("review_transcript_identity_probe", reader)
+
+    with pytest.raises(ImportError, match="other-checkout"):
+        spec.loader.exec_module(importlib.util.module_from_spec(spec))
