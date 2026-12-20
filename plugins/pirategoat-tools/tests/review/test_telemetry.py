@@ -3579,13 +3579,18 @@ class TestUsageManifest:
             "measured": None, "expected": None,
         }
 
-    def test_a_snapshot_without_the_orchestrator_model_map_projects_none(
-        self, mod, tmp_path
+    @pytest.mark.parametrize("unusable", ["absent", "bucket_missing_a_counter"])
+    def test_an_unusable_orchestrator_model_map_projects_none(
+        self, mod, tmp_path, unusable
     ):
-        """A snapshot captured before the map existed says nothing about
-        the orchestrator's models: None, never an empty measurement."""
+        """A snapshot captured before the map existed, or one with a damaged
+        bucket, says nothing about the orchestrator's models: None, never an
+        empty or a partial measurement."""
         snapshot = self._snapshot()
-        del snapshot["orchestrator_usage_by_model"]
+        if unusable == "absent":
+            del snapshot["orchestrator_usage_by_model"]
+        else:
+            del snapshot["orchestrator_usage_by_model"]["claude-opus-5"]["output_tokens"]
         self._write(tmp_path, snapshot)
 
         section = mod.manifest_sections.build_usage_manifest(str(tmp_path))

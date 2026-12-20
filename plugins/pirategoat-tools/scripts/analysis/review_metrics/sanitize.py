@@ -1361,18 +1361,17 @@ def _sanitize_usage_snapshot(value: object) -> dict[str, Any] | None:
             if safe is not None:
                 by_model[model] = safe
 
-    # Absent on a manifest written before the map existed: None, so the
-    # reader can tell "not measured" from a measured empty map.
+    # Whole or None: a manifest written before the map existed, or one with
+    # a damaged bucket, says the orchestrator's models were not measured.
     orchestrator_by_model_raw = value.get("orchestrator_usage_by_model")
     orchestrator_by_model: dict[str, dict[str, int]] | None = None
     if isinstance(orchestrator_by_model_raw, dict):
-        orchestrator_by_model = {}
-        for model, usage in orchestrator_by_model_raw.items():
-            if not isinstance(model, str):
-                continue
-            safe = _safe_usage_snapshot_map(usage)
-            if safe is not None:
-                orchestrator_by_model[model] = safe
+        orchestrator_by_model = {
+            model: _safe_usage_snapshot_map(usage)
+            for model, usage in orchestrator_by_model_raw.items()
+        }
+        if None in orchestrator_by_model.values():
+            orchestrator_by_model = None
 
     rows_raw = value.get("by_agent")
     rows: list[dict[str, Any]] = []

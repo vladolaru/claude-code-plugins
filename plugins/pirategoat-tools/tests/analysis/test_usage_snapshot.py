@@ -611,21 +611,21 @@ class TestTotals:
         assert by_model["claude-sonnet-5"]["output_tokens"] == 20
         assert by_model["claude-opus-5"]["output_tokens"] == 7
 
-    def test_orchestrator_by_model_conserves_the_orchestrator_usage(
+    def test_the_orchestrator_model_map_is_withheld_when_it_misses_a_response(
         self, tmp_path
     ):
+        """A response whose model the reader does not accept is in the total
+        and in no bucket. A map that cannot account for the total would be
+        priced as if it could, so it is recorded as not measured."""
         run = _seed_two_agent_run(
-            tmp_path, second_orchestrator_model="claude-opus-5"
+            tmp_path, second_orchestrator_model="<synthetic>"
         )
 
         _run_cli(run)
         snapshot = run.snapshot()
 
-        for field, total in snapshot["orchestrator_usage"].items():
-            assert sum(
-                bucket[field]
-                for bucket in snapshot["orchestrator_usage_by_model"].values()
-            ) == total
+        assert snapshot["orchestrator_usage_by_model"] is None
+        assert snapshot["orchestrator_usage"]["output_tokens"] == 20 + 7
 
     def test_by_model_keys_on_the_dispatched_model_variant(self, tmp_path):
         """The bracketed variant tag is the priced identity; the per-message

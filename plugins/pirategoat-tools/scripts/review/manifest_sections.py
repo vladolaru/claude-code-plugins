@@ -1397,16 +1397,17 @@ def build_usage_manifest(output_dir: str) -> Optional[dict]:
             if safe is not None:
                 by_model[model] = safe
 
-    # None, not {}, when the snapshot has no map: a snapshot captured before
-    # the map existed says nothing about the orchestrator's models.
+    # Whole or None: a snapshot captured before the map existed, or one with
+    # a damaged bucket, says nothing about the orchestrator's models.
     orchestrator_by_model_raw = data.get("orchestrator_usage_by_model")
     orchestrator_by_model: Optional[Dict[str, Dict[str, int]]] = None
     if isinstance(orchestrator_by_model_raw, dict):
-        orchestrator_by_model = {}
-        for model, usage in orchestrator_by_model_raw.items():
-            safe = _safe_usage_map(usage)
-            if safe is not None:
-                orchestrator_by_model[model] = safe
+        orchestrator_by_model = {
+            model: _safe_usage_map(usage)
+            for model, usage in orchestrator_by_model_raw.items()
+        }
+        if None in orchestrator_by_model.values():
+            orchestrator_by_model = None
 
     rows_raw = data.get("subagent_usage")
     rows: List[dict] = []
