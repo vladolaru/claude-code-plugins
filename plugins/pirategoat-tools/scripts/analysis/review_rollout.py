@@ -1,0 +1,445 @@
+#!/usr/bin/env python3
+"""The Codex session source: a review run measured from Codex rollouts.
+
+`review_transcript.ClaudeRunSource` reads a run from Claude Code's
+session files; this module reads the same facts from the Codex CLI's
+and hands them to `run_payload.assemble_run_payload()`, which builds the
+one payload both hosts share. Everything that knows the rollout schema
+is in `codex_rollout.py`; this module only cuts and counts what its
+readers return.
+
+## A Codex run's sessions
+
+Codex writes one thread per rollout file,
+`~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<thread id>.jsonl`. The
+orchestrator is the root thread the review command ran in; each
+subagent it spawns is a thread of its own, in its own rollout, pointing
+back at it. On Codex the manifest's `run.session_id` is the
+orchestrator's thread id: the Codex adapters pass `--session-id
+"${CODEX_THREAD_ID}"` to step 1 (`generate_codex_compat.py`), and a
+root's thread id is its session id. `codex_rollout.find_thread()`
+locates the rollout by that id.
+
+This module reads the orchestrator only; `dispatches()` and
+`expected_calls()` find no subagent yet, so the assembly reports every
+expected agent uncorrelated and never calls `dispatch_facts()`.
+
+## The run's window
+
+One thread can hold several runs, and other work besides: a session
+reused for a second review, or `/pr-review-and-test`, which starts a
+`/pr-test` in the same turn as the review. So the run is cut out of the
+thread by position, with the manifest's bounds deciding where:
+
+- It opens at the `task_started` of the last human turn that started at
+  or before `run.started_at`. Both manifest bounds are written inside
+  pipeline subprocesses, so the turn that triggered the run, and the
+  run-directory allocation it issued, come a little before
+  `started_at`. With no such turn it opens at the thread's first entry.
+- It closes at the `task_started` of the first human turn that started
+  after `run.ended_at` (after `started_at` while the run has no end).
+  A turn an agent started (a subagent's notification, `initiating_agent_path`
+  `/root`) is part of the run and closes nothing.
+- After `run.ended_at` it also closes at a command that allocates
+  another run (`run_payload._RUN_ALLOCATION`), and earlier still, at the
+  usage record of the response that issued that command: a response
+  writes its `token_usage_record` before the commands it asked for
+  complete (3 of 3 allocations in the 2026-12-20 Codex runs), so the
+  last record before the command is the next run's first response, and
+  the commands between them are that response's too.
+- A thread with no entry at or after `run.started_at` never reached the
+  run, and its window is empty.
+
+Whole turns, not timestamps, because the run's opening turn starts
+before `started_at` and its presentation ends after `ended_at`; this is
+the window `review_transcript._bounded_jsonl_entries` cuts on Claude
+Code.
+
+## What is counted
+
+- Usage: each `token_usage_record` in the window, mapped with
+  `snapshot_usage()`, counted once by its `response_id` (a repeat
+  replaces the earlier record), totalled overall, per model (the
+  record's `model`, through `run_payload._safe_model`) and per step
+  (`run_payload.usage_by_step()`). A record whose counters cannot be
+  read or map to a negative count makes the usage invalid, which the
+  assembly reports as a parse gap.
+- Calls: each `CommandExecution` in the window is a `Bash` call record
+  (`run_payload`'s docstring) carrying its script, its exit code's state
+  (0 success; non-zero a `structured_failure`, or `poll_outcome` when
+  `run_payload._is_poll_outcome` recognises it; none unresolved), its
+  repository-relative directory and its output. Each other tool item
+  (`apply_patch`, `mcp`, `web_search`) is a call under that name with an
+  empty input, reported as `Other` in a failure row, as an MCP call is on
+  Claude Code. Calls are in the order their items completed, which is
+  the order they were issued except for commands that ran side by side.
+- Not counted yet: subagents, spawn calls, reasoning effort.
+
+A damaged line inside the window is a parse gap, except a half-written
+last line while the run is not settled (`run_payload._run_settled`),
+which is the thread still being written. An entry inside the window
+without a usable timestamp is a time gap. Entries outside the window
+are not read for either.
+
+## Unavailable reasons
+
+`enrich_run_rollout()` returns `run_payload.unavailable(reason)` when it
+cannot measure the run:
+
+- `missing_session_id`: the manifest has no `run.session_id`, or one
+  that is not a safe id (`run_payload._SAFE_ID`).
+- `rollout_not_found`: no readable rollout under the sessions root
+  holds the thread with that id.
+- `invalid_run_window`: the manifest's `run.started_at` and
+  `run.ended_at` are not a valid window (`run_payload._run_window`).
+- `unsupported_history_mode`: the thread's `history_mode` is not
+  `paginated`, the only mode these readers were checked against (every
+  rollout from CLI 0.174 on).
+- `unsupported_multi_agent_version`: the thread's multi-agent version
+  (`codex_rollout.multi_agent_version`) is not `v2`, or is not
+  recorded; the spawn and child records these readers rely on are v2's.
+- `usage_records_absent`: the window holds model output but no
+  `token_usage_record` (a CLI before 0.153.2), so its usage cannot be
+  read; reporting it would be a measured zero for tokens that were
+  spent.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from collections import Counter
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Iterable, Literal
+
+_ANALYSIS_DIR = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _ANALYSIS_DIR)
+# The host-neutral base module and the rollout reader, imported by name;
+# `_require_sibling` below fails this load when a copy from another
+# directory answered instead.
+import codex_rollout  # noqa: E402
+from run_payload import (  # noqa: E402
+    _RUN_ALLOCATION,
+    _SAFE_ID,
+    Dispatch,
+    SessionFacts,
+    _add_usage,
+    _aware_timestamp,
+    _empty_usage,
+    _is_poll_outcome,
+    _repo_relative_cwd,
+    _run_settled,
+    _run_window,
+    _safe_model,
+    _usage_from_counts,
+    analyze_calls,
+    assemble_run_payload,
+    unavailable,
+    usage_by_step,
+)
+
+
+def _require_sibling(name: str) -> None:
+    """Fail this load when module `name` was imported from another directory.
+
+    Directories are compared resolved, so an install whose files are
+    symlinks passes; a module with no file fails."""
+    path = getattr(sys.modules.get(name), "__file__", None)
+    if not path or os.path.realpath(os.path.dirname(os.path.abspath(path))) != os.path.realpath(_ANALYSIS_DIR):
+        raise ImportError(f"{name} was loaded from {path}, not from {_ANALYSIS_DIR}")
+
+
+_require_sibling("run_payload")
+_require_sibling("codex_rollout")
+
+
+SUPPORTED_HISTORY_MODE = "paginated"
+SUPPORTED_MULTI_AGENT_VERSION = "v2"
+
+
+def snapshot_usage(counters: dict[str, int]) -> dict[str, int] | None:
+    """One response's usage map (`run_payload._usage_from_counts`) from the
+    counters `codex_rollout.response_usage()` reads.
+
+    Codex's `input_tokens` includes the cached input and the input written
+    to the cache, so the non-cached input is what is left after both;
+    `cached_input_tokens` is the cache read and `cache_write_input_tokens`
+    the cache creation. `output_tokens` already includes the reasoning
+    tokens, which are not added again. None when the non-cached input
+    would be negative: counters that contradict each other are not a
+    count.
+    """
+    non_cached = (
+        counters["input_tokens"]
+        - counters["cached_input_tokens"]
+        - counters["cache_write_input_tokens"]
+    )
+    if non_cached < 0:
+        return None
+    return _usage_from_counts(
+        input_tokens=non_cached,
+        cache_creation_input_tokens=counters["cache_write_input_tokens"],
+        cache_read_input_tokens=counters["cached_input_tokens"],
+        output_tokens=counters["output_tokens"],
+    )
+
+
+def _timestamp(entry: dict[str, Any]) -> datetime | None:
+    """The entry's timestamp in UTC, or None when it has no usable one."""
+    return _aware_timestamp(entry.get("timestamp"))
+
+
+def _starts_a_human_turn(entry: dict[str, Any]) -> bool:
+    turns = codex_rollout.own_turns([entry])
+    return bool(turns) and turns[0].human
+
+
+def _allocates_a_run(entry: dict[str, Any]) -> bool:
+    return any(
+        _RUN_ALLOCATION.search(command["script"])
+        for command in codex_rollout.commands([entry])
+    )
+
+
+def _window_bounds(
+    entries: list[dict[str, Any] | None],
+    window: tuple[datetime, datetime | None],
+) -> tuple[int, int]:
+    """The run's entries as the slice `[start, end)` of the thread's own
+    entries (this module's docstring, "The run's window")."""
+    started_at, ended_at = window
+    stamped = [
+        (index, entry, _timestamp(entry))
+        for index, entry in enumerate(entries)
+        if entry is not None
+    ]
+    if not any(ts is not None and ts >= started_at for _, _, ts in stamped):
+        return 0, 0
+    start = 0
+    for index, entry, ts in stamped:
+        if ts is not None and ts <= started_at and _starts_a_human_turn(entry):
+            start = index
+    closes_after = ended_at if ended_at is not None else started_at
+    for index, entry, ts in stamped:
+        if index <= start or ts is None:
+            continue
+        if ts > closes_after and _starts_a_human_turn(entry):
+            return start, index
+        if ended_at is not None and ts > ended_at and _allocates_a_run(entry):
+            for earlier in range(index - 1, start, -1):
+                if codex_rollout.is_usage_record(entries[earlier]):
+                    return start, earlier
+            return start, index
+    return start, len(entries)
+
+
+def _bounded_entries(
+    entries: list[dict[str, Any] | None],
+    window: tuple[datetime, datetime | None],
+    settled: bool,
+) -> tuple[list[dict[str, Any]], bool, bool]:
+    """The run's entries, and whether the window held a damaged line (a
+    parse gap) or an entry with no usable timestamp (a time gap)."""
+    start, end = _window_bounds(entries, window)
+    last = len(entries) - 1
+    parse_gap = any(
+        entries[index] is None and (settled or index != last)
+        for index in range(start, end)
+    )
+    bounded = [entry for entry in entries[start:end] if entry is not None]
+    time_gap = any(_timestamp(entry) is None for entry in bounded)
+    return bounded, parse_gap, time_gap
+
+
+def _usage(
+    entries: list[dict[str, Any]],
+) -> tuple[
+    tuple[dict[str, int], dict[str, dict[str, int]], bool, bool],
+    list[tuple[datetime | None, str | None, dict[str, int] | None]],
+]:
+    """The entries' usage as `analyze_calls()` takes it, and the per-entry
+    records `usage_by_step()` takes."""
+    keyed: dict[str, tuple[dict[str, int], str | None]] = {}
+    usage_valid = True
+    step_records: list[tuple[datetime | None, str | None, dict[str, int] | None]] = []
+    for entry in entries:
+        response_id = None
+        mapped = None
+        if codex_rollout.is_usage_record(entry):
+            record = codex_rollout.response_usage(entry)
+            mapped = snapshot_usage(record.counters) if record is not None else None
+            if mapped is None:
+                usage_valid = False
+            else:
+                response_id = record.response_id
+                keyed[response_id] = (mapped, _safe_model(record.model))
+        step_records.append((_timestamp(entry), response_id, mapped))
+    total = _empty_usage()
+    by_model: dict[str, dict[str, int]] = {}
+    for mapped, model in keyed.values():
+        _add_usage(total, mapped)
+        if model is not None:
+            _add_usage(by_model.setdefault(model, _empty_usage()), mapped)
+    summary = (total, dict(sorted(by_model.items())), usage_valid, bool(keyed))
+    return summary, step_records
+
+
+def _failure(category: str) -> tuple[str, str, str]:
+    return "failure", category, "structured"
+
+
+def _command_record(command: dict[str, Any], repo: Path) -> dict[str, Any]:
+    """One `codex_rollout.commands()` item as a `Bash` call record."""
+    exit_code = command["exit_code"]
+    script = command["script"]
+    if exit_code == 0:
+        state, category, detector = "success", None, None
+    elif exit_code is None:
+        state, category, detector = "unresolved", None, None
+    elif _is_poll_outcome(script, exit_code, command["output"] or ""):
+        # A poll saying "still running" is the instrument working.
+        state, category, detector = _failure("poll_outcome")
+    else:
+        state, category, detector = _failure("structured_failure")
+    return {
+        "name": "Bash",
+        "input": {"command": script},
+        "state": state,
+        "dispatch": False,
+        "category": category,
+        "detector": detector,
+        "cwd": _repo_relative_cwd(command["cwd"], repo),
+        # For the read detector's check only; never returned.
+        "output": command["output"],
+        "read_range": None,
+    }
+
+
+def _tool_record(item: dict[str, Any]) -> dict[str, Any]:
+    """One `codex_rollout.other_tool_items()` item as a call record."""
+    state, category, detector = (
+        _failure("structured_failure") if item["failed"] else ("success", None, None)
+    )
+    return {
+        "name": item["name"],
+        "input": {},
+        "state": state,
+        "dispatch": False,
+        "category": category,
+        "detector": detector,
+        "cwd": None,
+        "output": None,
+        "read_range": None,
+    }
+
+
+def _call_records(entries: list[dict[str, Any]], repo: Path) -> list[dict[str, Any]]:
+    """The entries' tool items as call records, in the order they completed."""
+    records: list[dict[str, Any]] = []
+    for entry in entries:
+        records.extend(_command_record(command, repo) for command in codex_rollout.commands([entry]))
+        records.extend(_tool_record(item) for item in codex_rollout.other_tool_items([entry]))
+    return records
+
+
+class CodexRunSource:
+    """The Codex session source of one run (`run_payload.RunSource`).
+
+    `thread` is the orchestrator's rollout (`codex_rollout.ThreadMeta`).
+    Its own entries are read once, here, and cut to the run's window
+    (this module's docstring).
+    """
+
+    def __init__(
+        self,
+        manifest: dict[str, Any],
+        thread: codex_rollout.ThreadMeta,
+        window: tuple[datetime, datetime | None],
+    ) -> None:
+        self._manifest = manifest
+        entries = list(codex_rollout.iter_own_entries(thread.path))
+        self.multi_agent_version = codex_rollout.multi_agent_version(entries)
+        self._entries, self._parse_gap, self._time_gap = _bounded_entries(
+            entries, window, _run_settled(manifest)
+        )
+
+    @property
+    def usage_records_absent(self) -> bool:
+        """Whether the window holds model output but no usage record."""
+        return not any(
+            codex_rollout.is_usage_record(entry) for entry in self._entries
+        ) and any(codex_rollout.is_model_output(entry) for entry in self._entries)
+
+    def main(self, repo_path: str) -> SessionFacts:
+        repo = Path(repo_path).expanduser().resolve(strict=False)
+        usage, step_records = _usage(self._entries)
+        stages, timeline_complete = usage_by_step(step_records, self._manifest)
+        return SessionFacts(
+            analysis=analyze_calls(
+                _call_records(self._entries, repo), usage, repo_path, []
+            ),
+            parse_gap=self._parse_gap,
+            time_gap=self._time_gap,
+            usage_by_step=stages,
+            stage_timeline_complete=timeline_complete,
+        )
+
+    def expected_calls(
+        self, output_dir: str, recognized: set[str]
+    ) -> tuple[Counter[str], set[str]]:
+        return Counter(), set()
+
+    def dispatches(self, output_dir: str, recognized: set[str]) -> list[Dispatch]:
+        return []
+
+    def dispatch_facts(
+        self,
+        dispatch: Dispatch,
+        repo_path: str,
+        scope_paths: list[str],
+        patch: tuple[str, int] | None,
+    ) -> SessionFacts | Literal["missing", "duplicate"]:
+        # `dispatches()` returns none, so the assembly never asks.
+        raise NotImplementedError("the Codex source does not read subagents yet")
+
+    def extra_warnings(self) -> list[dict[str, str]]:
+        return []
+
+
+def enrich_run_rollout(
+    manifest: dict[str, Any],
+    sessions_root: str | Path,
+    recognized_agents: Iterable[str],
+) -> dict[str, Any]:
+    """Build a safe measurement view of one Codex run from its rollouts.
+
+    Locates the orchestrator's rollout under `sessions_root` (Codex's
+    `~/.codex/sessions`) and hands a `CodexRunSource` over it to
+    `run_payload.assemble_run_payload()`, or returns `unavailable()` with
+    one of the reasons this module's docstring lists.
+    """
+    run = manifest.get("run") if isinstance(manifest, dict) else None
+    run = run if isinstance(run, dict) else {}
+    session_id = run.get("session_id")
+    if not isinstance(session_id, str) or not _SAFE_ID.fullmatch(session_id):
+        return unavailable("missing_session_id")
+    thread = codex_rollout.find_thread(Path(sessions_root).expanduser(), session_id)
+    if thread is None:
+        return unavailable("rollout_not_found")
+    window = _run_window(manifest)
+    if window is None:
+        return unavailable("invalid_run_window")
+    if thread.history_mode != SUPPORTED_HISTORY_MODE:
+        return unavailable("unsupported_history_mode")
+    try:
+        source = CodexRunSource(manifest, thread, window)
+    except OSError:
+        # Line 1 was read a moment ago; the file went away or stopped
+        # being readable since.
+        return unavailable("rollout_not_found")
+    if source.multi_agent_version != SUPPORTED_MULTI_AGENT_VERSION:
+        return unavailable("unsupported_multi_agent_version")
+    if source.usage_records_absent:
+        return unavailable("usage_records_absent")
+    return assemble_run_payload(manifest, recognized_agents, source)

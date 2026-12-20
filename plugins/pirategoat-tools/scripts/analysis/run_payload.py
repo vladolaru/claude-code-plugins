@@ -46,7 +46,8 @@ What this module owns:
   (`_normalize_repo_path`), and patch lines read (`_patch_lines_read`);
 - the poll-outcome recogniser (`_is_poll_outcome`) and
   `EXPECTED_EXIT_CATEGORIES`;
-- the run window (`_run_window`, `_aware_timestamp`), the run-allocation
+- the run window (`_run_window`, `_aware_timestamp`), whether the run is
+  over (`_run_settled`), the run-allocation
   pattern (`_RUN_ALLOCATION`), the shell's repository-relative directory
   (`_repo_relative_cwd`), the step timeline (`_manifest_step_timeline`,
   `usage_by_step()`);
@@ -453,6 +454,19 @@ def _run_window(
     if ended_at is not None and ended_at < started_at:
         return None
     return started_at, ended_at
+
+
+def _run_settled(manifest: dict[str, Any]) -> bool:
+    """Whether the run is over: a valid window with an end, and a manifest
+    no longer `running`. A run that is not settled is still writing its
+    main session, so that session's last line may be half-written and no
+    family may claim completeness."""
+    window = _run_window(manifest)
+    return (
+        window is not None
+        and window[1] is not None
+        and manifest.get("status") != "running"
+    )
 
 
 # Every pirategoat run (a review, a branch review, an iterative review, a
@@ -1174,7 +1188,7 @@ def assemble_run_payload(
     # A running manifest's window is still open: its transcript keeps
     # growing through later steps, completions, and resume turns, so no
     # observed family may claim completeness until the run settles.
-    run_settled = window[1] is not None and manifest.get("status") != "running"
+    run_settled = _run_settled(manifest)
     # The main session drove the pipeline, so its bounded window must
     # contain usage-bearing assistant responses. An empty located file or
     # usage-less records is absent evidence — reporting it complete would

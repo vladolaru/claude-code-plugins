@@ -13,24 +13,15 @@ from datetime import date, timedelta
 import pytest
 
 from analysis import codex_rollout
-
-
-def _meta_line(timestamp="2026-08-18T16:00:00.000Z", **overrides):
-    """Build a session_meta line. Overrides are merged into the payload.
-
-    The timestamp defaults to the earliest one used across these fixtures,
-    because line 1 is what scan_thread() takes as a thread's start time.
-    """
-    payload = {
-        "session_id": "sess-1",
-        "id": "thread-1",
-        "parent_thread_id": None,
-        "cwd": "/work/project",
-        "originator": "codex-tui",
-        "cli_version": "0.147.0",
-    }
-    payload.update(overrides)
-    return json.dumps({"timestamp": timestamp, "type": "session_meta", "payload": payload})
+from helpers.codex_rollout_lines import (
+    counters,
+    event_line,
+    item_line,
+    meta_line,
+    turn_started,
+    usage_record,
+    write_lines,
+)
 
 
 def _subagent_source(role="worker", agent_path="/root/child_1", depth=1):
@@ -49,7 +40,7 @@ def _subagent_source(role="worker", agent_path="/root/child_1", depth=1):
 
 def test_parses_root_thread_when_source_absent(tmp_path):
     path = tmp_path / "rollout-root.jsonl"
-    path.write_text(_meta_line() + "\n")
+    path.write_text(meta_line() + "\n")
 
     meta = codex_rollout.read_thread_meta(path)
 
@@ -62,7 +53,7 @@ def test_parses_root_thread_when_source_absent(tmp_path):
 
 def test_parses_subagent_thread(tmp_path):
     path = tmp_path / "rollout-child.jsonl"
-    path.write_text(_meta_line(source=_subagent_source()) + "\n")
+    path.write_text(meta_line(source=_subagent_source()) + "\n")
 
     meta = codex_rollout.read_thread_meta(path)
 
@@ -75,7 +66,7 @@ def test_parses_subagent_thread(tmp_path):
 def test_tolerates_source_as_bare_string(tmp_path):
     """Roughly 200 of 2069 real August rollouts have a string here, not a dict."""
     path = tmp_path / "rollout-oddsource.jsonl"
-    path.write_text(_meta_line(source="subagent") + "\n")
+    path.write_text(meta_line(source="subagent") + "\n")
 
     meta = codex_rollout.read_thread_meta(path)
 
@@ -117,7 +108,7 @@ def _write_rollout(sessions_dir, day: date, name: str, mtime=None, **meta_overri
     # fast path, so fixtures must match the shape.
     thread_id = meta_overrides.get("id", "thread-1")
     path = day_dir / f"rollout-2026-08-22T10-00-00-{thread_id}.jsonl"
-    path.write_text(_meta_line(**meta_overrides) + "\n")
+    path.write_text(meta_line(**meta_overrides) + "\n")
     stamp = mtime if mtime is not None else DISCOVERY_NOW - STALE_OFFSET
     os.utime(path, (stamp, stamp))
     return path
@@ -222,14 +213,6 @@ def test_missing_sessions_dir_returns_empty(tmp_path):
     assert found == []
 
 
-def _item_line(item_type, timestamp="2026-08-18T16:01:30.000Z", **fields):
-    item = {"type": item_type, "id": f"id-{item_type}"}
-    item.update(fields)
-    return json.dumps(
-        {"timestamp": timestamp, "type": "event_msg", "payload": {"type": "item_completed", "item": item}}
-    )
-
-
 def _token_line(total, timestamp="2026-08-18T16:01:31.000Z"):
     return json.dumps(
         {
@@ -255,16 +238,16 @@ def test_scan_counts_items_and_command_failures(tmp_path):
     path.write_text(
         "\n".join(
             [
-                _meta_line(),
+                meta_line(),
                 _turn_context_line(),
-                _item_line("CommandExecution", exit_code=0, duration=1.5, command="ls"),
-                _item_line("CommandExecution", exit_code=1, duration=0.5, command="false"),
-                _item_line(
+                item_line("CommandExecution", exit_code=0, duration=1.5, command="ls"),
+                item_line("CommandExecution", exit_code=1, duration=0.5, command="false"),
+                item_line(
                     "FileChange",
                     changes={"/w/a.py": {"type": "update"}, "/w/b.py": {"type": "add"}},
                 ),
-                _item_line("AgentMessage", content="done"),
-                _item_line("ContextCompaction"),
+                item_line("AgentMessage", content="done"),
+                item_line("ContextCompaction"),
                 _token_line(100),
             ]
         )
@@ -284,7 +267,7 @@ def test_scan_counts_items_and_command_failures(tmp_path):
 def test_scan_takes_last_token_count_not_the_sum(tmp_path):
     """total_token_usage is cumulative; summing multiply-counts by ~1900x."""
     path = tmp_path / "rollout-tokens.jsonl"
-    path.write_text("\n".join([_meta_line(), _token_line(100), _token_line(250)]) + "\n")
+    path.write_text("\n".join([meta_line(), _token_line(100), _token_line(250)]) + "\n")
 
     scan = codex_rollout.scan_thread(path)
 
@@ -299,9 +282,9 @@ def test_scan_computes_duration_from_first_and_last_timestamp(tmp_path):
     path.write_text(
         "\n".join(
             [
-                _meta_line(timestamp="2026-08-18T16:00:00.000Z"),
-                _item_line("AgentMessage", timestamp="2026-08-18T16:01:00.000Z", content="start"),
-                _item_line("AgentMessage", timestamp="2026-08-18T16:02:30.000Z", content="end"),
+                meta_line(timestamp="2026-08-18T16:00:00.000Z"),
+                item_line("AgentMessage", timestamp="2026-08-18T16:01:00.000Z", content="start"),
+                item_line("AgentMessage", timestamp="2026-08-18T16:02:30.000Z", content="end"),
             ]
         )
         + "\n"
@@ -314,7 +297,7 @@ def test_scan_computes_duration_from_first_and_last_timestamp(tmp_path):
 
 def test_scan_counts_malformed_lines_without_raising(tmp_path):
     path = tmp_path / "rollout-malformed.jsonl"
-    path.write_text("\n".join([_meta_line(), "{truncated", _item_line("AgentMessage", content="ok")]) + "\n")
+    path.write_text("\n".join([meta_line(), "{truncated", item_line("AgentMessage", content="ok")]) + "\n")
 
     scan = codex_rollout.scan_thread(path)
 
@@ -325,7 +308,7 @@ def test_scan_counts_malformed_lines_without_raising(tmp_path):
 def test_scan_keeps_items_when_asked(tmp_path):
     path = tmp_path / "rollout-keep.jsonl"
     path.write_text(
-        "\n".join([_meta_line(), _item_line("CommandExecution", exit_code=0, duration=1.0, command="ls")]) + "\n"
+        "\n".join([meta_line(), item_line("CommandExecution", exit_code=0, duration=1.0, command="ls")]) + "\n"
     )
 
     scan = codex_rollout.scan_thread(path, keep_items=True)
@@ -438,7 +421,7 @@ def test_resumed_root_records_what_it_resumed_from(tmp_path):
     two relations would answer "who spawned this?" with a resume pointer.
     """
     path = tmp_path / "rollout-resumed.jsonl"
-    path.write_text(_meta_line(id="r2", session_id="sess-1", parent_thread_id="sess-1") + "\n")
+    path.write_text(meta_line(id="r2", session_id="sess-1", parent_thread_id="sess-1") + "\n")
 
     meta = codex_rollout.read_thread_meta(path)
 
@@ -486,58 +469,6 @@ def test_window_boundary_is_inclusive_on_both_ends(tmp_path):
     assert [m.thread_id for m in found] == ["edge"]
 
 
-def _event_line(payload_type, timestamp="2026-08-18T16:01:00.000Z", **fields):
-    payload = {"type": payload_type}
-    payload.update(fields)
-    return json.dumps({"timestamp": timestamp, "type": "event_msg", "payload": payload})
-
-
-def _counters(**overrides):
-    counters = {
-        "input_tokens": 100,
-        "cached_input_tokens": 80,
-        "cache_write_input_tokens": 0,
-        "output_tokens": 7,
-        "reasoning_output_tokens": 3,
-        "total_tokens": 107,
-    }
-    counters.update(overrides)
-    return {key: value for key, value in counters.items() if value is not None}
-
-
-def _record(response_id="resp-1", timestamp="2026-08-18T16:01:10.000Z", **counter_overrides):
-    """A token_usage_record entry as a dict; one model response's usage."""
-    return {
-        "timestamp": timestamp,
-        "type": "token_usage_record",
-        "payload": {
-            "model": "gpt-6.3-astra",
-            "response_id": response_id,
-            "thread_id": "thread-1",
-            "session_id": "sess-1",
-            "turn_id": "turn-1",
-            "root_turn_id": "turn-1",
-            "usage": _counters(**counter_overrides),
-        },
-    }
-
-
-def _started(turn_id, initiating_agent_path=None, parent_turn_id=None, timestamp="2026-08-18T16:01:00.000Z"):
-    return _event_line(
-        "task_started",
-        timestamp=timestamp,
-        turn_id=turn_id,
-        started_at=1_787_068_860,
-        turn_attribution={
-            "turn_id": turn_id,
-            "root_turn_id": turn_id,
-            "parent_turn_id": parent_turn_id,
-            "initiating_agent_path": initiating_agent_path,
-            "turn_trigger": "user",
-        },
-    )
-
-
 def _function_call(name, arguments, call_id, output):
     call = {
         "timestamp": "2026-08-18T16:01:20.000Z",
@@ -558,11 +489,6 @@ def _function_call(name, arguments, call_id, output):
     return [json.dumps(call), json.dumps(result)]
 
 
-def _write_lines(path, lines):
-    path.write_text("\n".join(lines) + "\n")
-    return path
-
-
 def _own(path):
     return list(codex_rollout.iter_own_entries(path))
 
@@ -579,7 +505,7 @@ def _own(path):
     ],
 )
 def test_thread_meta_reads_fork_and_history_fields(tmp_path, overrides, expected):
-    path = _write_lines(tmp_path / "rollout-meta.jsonl", [_meta_line(**overrides)])
+    path = write_lines(tmp_path / "rollout-meta.jsonl", [meta_line(**overrides)])
 
     meta = codex_rollout.read_thread_meta(path)
 
@@ -596,10 +522,10 @@ def test_thread_meta_reads_fork_and_history_fields(tmp_path, overrides, expected
 )
 def test_multi_agent_version_comes_from_turn_context(tmp_path, turn_contexts, expected):
     """A root's line 1 never carries it, so line 1 is not where to look."""
-    lines = [_meta_line(multi_agent_version="v1")]
+    lines = [meta_line(multi_agent_version="v1")]
     lines += [json.dumps({"timestamp": "2026-08-18T16:01:00.000Z", "type": "turn_context", "payload": payload})
               for payload in turn_contexts]
-    path = _write_lines(tmp_path / "rollout-mav.jsonl", lines)
+    path = write_lines(tmp_path / "rollout-mav.jsonl", lines)
 
     assert codex_rollout.multi_agent_version(_own(path)) == expected
 
@@ -607,15 +533,15 @@ def test_multi_agent_version_comes_from_turn_context(tmp_path, turn_contexts, ex
 def test_a_forked_child_reads_only_its_own_entries(tmp_path):
     """A fork opens with its parent's history, ending in the parent's aborted turn."""
     lines = [
-        _meta_line(id="child", forked_from_id="thread-root", subagent_history_start_ordinal=4),
-        _meta_line(id="thread-root"),
-        _started("parent-turn"),
-        _event_line("turn_aborted", turn_id="parent-turn", reason="interrupted"),
-        _started("child-turn", initiating_agent_path="/root", parent_turn_id="parent-turn"),
-        _event_line("task_complete", turn_id="child-turn"),
+        meta_line(id="child", forked_from_id="thread-root", subagent_history_start_ordinal=4),
+        meta_line(id="thread-root"),
+        turn_started("parent-turn"),
+        event_line("turn_aborted", turn_id="parent-turn", reason="interrupted"),
+        turn_started("child-turn", initiating_agent_path="/root", parent_turn_id="parent-turn"),
+        event_line("task_complete", turn_id="child-turn"),
     ]
     entries = [dict(json.loads(line), ordinal=index) for index, line in enumerate(lines)]
-    path = _write_lines(tmp_path / "rollout-fork.jsonl", [json.dumps(entry) for entry in entries])
+    path = write_lines(tmp_path / "rollout-fork.jsonl", [json.dumps(entry) for entry in entries])
 
     own = _own(path)
 
@@ -625,7 +551,7 @@ def test_a_forked_child_reads_only_its_own_entries(tmp_path):
 
 def test_a_truncated_last_line_is_yielded_as_none(tmp_path):
     path = tmp_path / "rollout-live.jsonl"
-    path.write_text(_meta_line() + "\n" + _started("turn-1") + "\n" + '{"timestamp": "2026-08-18T16:0')
+    path.write_text(meta_line() + "\n" + turn_started("turn-1") + "\n" + '{"timestamp": "2026-08-18T16:0')
 
     own = _own(path)
 
@@ -641,8 +567,8 @@ _COMPACTED = json.dumps({"timestamp": "2026-08-18T16:01:12.000Z", "type": "compa
     [
         pytest.param(
             [
-                json.dumps(_record("resp-1", input_tokens=100, cached_input_tokens=80, total_tokens=107)),
-                json.dumps(_record("resp-2", input_tokens=50, cached_input_tokens=40, total_tokens=57)),
+                json.dumps(usage_record("resp-1", input_tokens=100, cached_input_tokens=80, total_tokens=107)),
+                json.dumps(usage_record("resp-2", input_tokens=50, cached_input_tokens=40, total_tokens=57)),
                 _COMPACTED,
                 # After a compaction the last token_count keeps the pre-compaction total.
                 _token_line(107),
@@ -652,8 +578,8 @@ _COMPACTED = json.dumps({"timestamp": "2026-08-18T16:01:12.000Z", "type": "compa
         ),
         pytest.param(
             [
-                json.dumps(_record("resp-1", input_tokens=100, cached_input_tokens=80, total_tokens=107)),
-                json.dumps(_record("resp-1", input_tokens=100, cached_input_tokens=80, total_tokens=107)),
+                json.dumps(usage_record("resp-1", input_tokens=100, cached_input_tokens=80, total_tokens=107)),
+                json.dumps(usage_record("resp-1", input_tokens=100, cached_input_tokens=80, total_tokens=107)),
             ],
             (107, 100, 80),
             id="repeated-response-id-counted-once",
@@ -661,7 +587,7 @@ _COMPACTED = json.dumps({"timestamp": "2026-08-18T16:01:12.000Z", "type": "compa
     ],
 )
 def test_scan_totals_the_per_response_records(tmp_path, lines, expected):
-    path = _write_lines(tmp_path / "rollout-records.jsonl", [_meta_line(), *lines])
+    path = write_lines(tmp_path / "rollout-records.jsonl", [meta_line(), *lines])
 
     scan = codex_rollout.scan_thread(path)
 
@@ -671,9 +597,9 @@ def test_scan_totals_the_per_response_records(tmp_path, lines, expected):
 @pytest.mark.parametrize(
     "entry,expected_counters",
     [
-        pytest.param(_record(), _counters(), id="valid-record"),
-        pytest.param(_record(output_tokens=None), None, id="missing-output-tokens"),
-        pytest.param(_record(input_tokens=-1), None, id="negative-counter"),
+        pytest.param(usage_record(), counters(), id="valid-record"),
+        pytest.param(usage_record(output_tokens=None), None, id="missing-output-tokens"),
+        pytest.param(usage_record(input_tokens=-1), None, id="negative-counter"),
         pytest.param(json.loads(_token_line(100)), None, id="not-a-record"),
     ],
 )
@@ -688,6 +614,33 @@ def test_response_usage(entry, expected_counters):
         assert usage.timestamp is not None
 
 
+def test_a_damaged_usage_record_is_still_a_usage_record():
+    damaged = usage_record(input_tokens=-1)
+
+    assert codex_rollout.response_usage(damaged) is None
+    assert codex_rollout.is_usage_record(damaged) is True
+    assert codex_rollout.is_usage_record(json.loads(event_line("token_count"))) is False
+
+
+def _response_item(**payload):
+    return {"timestamp": "2026-08-18T16:01:00.000Z", "type": "response_item", "payload": payload}
+
+
+@pytest.mark.parametrize(
+    "entry,expected",
+    [
+        pytest.param(_response_item(type="message", role="assistant", content=[]), True, id="assistant-message"),
+        pytest.param(_response_item(type="reasoning", summary=[]), True, id="reasoning"),
+        pytest.param(_response_item(type="custom_tool_call", name="exec", input=""), True, id="tool-call"),
+        pytest.param(_response_item(type="custom_tool_call_output", output=""), False, id="tool-call-output"),
+        pytest.param(_response_item(type="message", role="user", content=[]), False, id="user-message"),
+        pytest.param(json.loads(event_line("task_started", turn_id="t")), False, id="not-a-response-item"),
+    ],
+)
+def test_model_output_is_what_a_response_emits(entry, expected):
+    assert codex_rollout.is_model_output(entry) is expected
+
+
 @pytest.mark.parametrize(
     "initiating_agent_path,parent_turn_id,human",
     [
@@ -696,9 +649,9 @@ def test_response_usage(entry, expected_counters):
     ],
 )
 def test_turn_says_whether_a_human_started_it(tmp_path, initiating_agent_path, parent_turn_id, human):
-    path = _write_lines(
+    path = write_lines(
         tmp_path / "rollout-human.jsonl",
-        [_meta_line(), _started("turn-1", initiating_agent_path, parent_turn_id)],
+        [meta_line(), turn_started("turn-1", initiating_agent_path, parent_turn_id)],
     )
 
     [turn] = codex_rollout.own_turns(_own(path))
@@ -710,24 +663,24 @@ def test_turn_says_whether_a_human_started_it(tmp_path, initiating_agent_path, p
     "end_lines,ending,error",
     [
         pytest.param(
-            [_event_line("task_complete", turn_id="turn-1",
+            [event_line("task_complete", turn_id="turn-1",
                          error={"codex_error_info": "server_overloaded", "message": "busy"})],
             "task_complete", "server_overloaded", id="completed-with-error",
         ),
         pytest.param(
-            [_event_line("task_complete", turn_id="turn-1",
+            [event_line("task_complete", turn_id="turn-1",
                          error={"codex_error_info": {"http_connection_failed": {"http_status_code": 401}}})],
             "task_complete", "http_connection_failed", id="completed-with-dict-error",
         ),
         pytest.param(
-            [_event_line("turn_aborted", turn_id="turn-1", reason="interrupted")],
+            [event_line("turn_aborted", turn_id="turn-1", reason="interrupted")],
             "turn_aborted_interrupted", None, id="aborted",
         ),
         pytest.param([], "turn_open", None, id="no-end-entry"),
     ],
 )
 def test_turn_ending_and_error(tmp_path, end_lines, ending, error):
-    path = _write_lines(tmp_path / "rollout-end.jsonl", [_meta_line(), _started("turn-1"), *end_lines])
+    path = write_lines(tmp_path / "rollout-end.jsonl", [meta_line(), turn_started("turn-1"), *end_lines])
 
     [turn] = codex_rollout.own_turns(_own(path))
 
@@ -742,11 +695,11 @@ def test_turn_ending_and_error(tmp_path, end_lines, ending, error):
     ],
 )
 def test_commands(tmp_path, command, script):
-    path = _write_lines(
+    path = write_lines(
         tmp_path / "rollout-commands.jsonl",
         [
-            _meta_line(),
-            _item_line("CommandExecution", command=command, cwd="/work/project", exit_code=1,
+            meta_line(),
+            item_line("CommandExecution", command=command, cwd="/work/project", exit_code=1,
                        aggregated_output="cat: a.txt: No such file or directory\n"),
         ],
     )
@@ -776,9 +729,9 @@ _ABSENT = object()
 )
 def test_command_output_is_everything_printed_or_none(tmp_path, recorded, output):
     fields = {} if recorded is _ABSENT else {"aggregated_output": recorded}
-    path = _write_lines(
+    path = write_lines(
         tmp_path / "rollout-output.jsonl",
-        [_meta_line(), _item_line("CommandExecution", command=["/bin/zsh", "-lc", "cat a.txt"], exit_code=0, **fields)],
+        [meta_line(), item_line("CommandExecution", command=["/bin/zsh", "-lc", "cat a.txt"], exit_code=0, **fields)],
     )
 
     [command] = codex_rollout.commands(_own(path))
@@ -787,15 +740,15 @@ def test_command_output_is_everything_printed_or_none(tmp_path, recorded, output
 
 
 def test_other_tool_items(tmp_path):
-    path = _write_lines(
+    path = write_lines(
         tmp_path / "rollout-tools.jsonl",
         [
-            _meta_line(),
-            _item_line("FileChange", status="failed", changes={"/w/a.py": {"type": "update"}}),
-            _item_line("McpToolCall", status="completed", result={"content": []}),
-            _item_line("McpToolCall", status="completed", result={"content": [], "isError": True}),
-            _item_line("Extension", kind="web.search", query="q"),
-            _item_line("Extension", kind="clock.sleep", durationMs=10),
+            meta_line(),
+            item_line("FileChange", status="failed", changes={"/w/a.py": {"type": "update"}}),
+            item_line("McpToolCall", status="completed", result={"content": []}),
+            item_line("McpToolCall", status="completed", result={"content": [], "isError": True}),
+            item_line("Extension", kind="web.search", query="q"),
+            item_line("Extension", kind="clock.sleep", durationMs=10),
         ],
     )
 
@@ -806,10 +759,10 @@ def test_other_tool_items(tmp_path):
 
 def test_spawn_requests_include_a_refused_spawn(tmp_path):
     """A refused spawn writes no child, so only the call says it was asked for."""
-    path = _write_lines(
+    path = write_lines(
         tmp_path / "rollout-spawns.jsonl",
         [
-            _meta_line(),
+            meta_line(),
             *_function_call("spawn_agent", {"task_name": "code_reviewer", "message": "go"}, "call-1",
                             json.dumps({"task_name": "code_reviewer"})),
             *_function_call("spawn_agent", {"task_name": "code_reviewer", "message": "again"}, "call-2",
@@ -822,13 +775,13 @@ def test_spawn_requests_include_a_refused_spawn(tmp_path):
 
 
 def test_child_spawns(tmp_path):
-    path = _write_lines(
+    path = write_lines(
         tmp_path / "rollout-children.jsonl",
         [
-            _meta_line(),
-            _item_line("SubAgentActivity", kind="started", agent_thread_id="child-1",
+            meta_line(),
+            item_line("SubAgentActivity", kind="started", agent_thread_id="child-1",
                        agent_path="/root/code_reviewer", model="gpt-6.3-astra", reasoning_effort="high"),
-            _item_line("SubAgentActivity", kind="completed", agent_thread_id="child-1",
+            item_line("SubAgentActivity", kind="completed", agent_thread_id="child-1",
                        agent_path="/root/code_reviewer"),
         ],
     )

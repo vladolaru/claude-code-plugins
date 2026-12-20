@@ -17,7 +17,8 @@ it:
   discovery, `scan_thread()` and `build_tree()`;
 - a run measurement, which reads one thread's own entries
   (`iter_own_entries()`) and passes them to the readers below it:
-  `response_usage()` per entry, `own_turns()`, `multi_agent_version()`,
+  `is_usage_record()`, `response_usage()` and `is_model_output()` per
+  entry, `own_turns()`, `multi_agent_version()`,
   `child_spawns()`, `spawn_requests()`, `commands()` and
   `other_tool_items()`. Each reader
   takes any iterable of entries, skips the `None` a parse gap yields, and
@@ -394,6 +395,47 @@ class ResponseUsage:
     counters: dict[str, int]
 
 
+def is_usage_record(entry) -> bool:
+    """Whether the entry is a `token_usage_record`, readable or not.
+
+    `response_usage()` returns None both for another entry and for a
+    record it cannot read; this tells the two apart, so a caller can count
+    a damaged record as damaged rather than as absent.
+    """
+    return isinstance(entry, dict) and entry.get("type") == "token_usage_record"
+
+
+# The `response_item` payload types a model emits in a response, besides an
+# assistant `message`: its reasoning, and every tool call (`function_call`,
+# `custom_tool_call` and the other `*_call` types). A `*_call_output` is the
+# host's answer to a call, and a user or developer `message` is input.
+_MODEL_OUTPUT_PAYLOAD_TYPES = frozenset({"reasoning"})
+_CALL_SUFFIX = "_call"
+
+
+def is_model_output(entry) -> bool:
+    """Whether the entry is something the model emitted in a response.
+
+    Reads `response_item` entries: a `message` whose `role` is
+    `assistant`, a `reasoning` item, or a tool call (a payload type ending
+    in `_call`). A response writes these and then its `token_usage_record`
+    (CLI 0.153.2 and later; an older CLI writes no record), so a stretch of
+    entries holding model output and no record is a stretch whose usage
+    the rollout does not hold.
+    """
+    if not isinstance(entry, dict) or entry.get("type") != "response_item":
+        return False
+    payload = entry.get("payload")
+    if not isinstance(payload, dict):
+        return False
+    kind = payload.get("type")
+    if not isinstance(kind, str):
+        return False
+    if kind == "message":
+        return payload.get("role") == "assistant"
+    return kind in _MODEL_OUTPUT_PAYLOAD_TYPES or kind.endswith(_CALL_SUFFIX)
+
+
 def response_usage(entry: dict) -> ResponseUsage | None:
     """The usage of one response, or None.
 
@@ -407,7 +449,7 @@ def response_usage(entry: dict) -> ResponseUsage | None:
     record from CLI 0.174.0 and on none before it; `turn_id` and `model`
     are None when absent.
     """
-    if not isinstance(entry, dict) or entry.get("type") != "token_usage_record":
+    if not is_usage_record(entry):
         return None
     payload = entry.get("payload")
     if not isinstance(payload, dict):
@@ -478,7 +520,7 @@ def scan_thread(path: Path, keep_items: bool = False) -> ThreadScan:
                 first_ts = first_ts or stamp
                 last_ts = stamp
 
-            if entry.get("type") == "token_usage_record":
+            if is_usage_record(entry):
                 usage = response_usage(entry)
                 if usage is not None:
                     responses[usage.response_id] = usage.counters
