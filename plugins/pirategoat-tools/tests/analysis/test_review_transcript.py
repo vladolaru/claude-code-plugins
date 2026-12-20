@@ -1544,9 +1544,12 @@ class TestAnalyzeSubagent:
         )
 
     def test_search_miss_the_harness_interprets_is_not_a_failure(self, tmp_path):
-        """The harness records most grep/rg misses as a success carrying
-        `returnCodeInterpretation`, not as `is_error`, so they are no
-        failure row at all."""
+        """The harness records a lone grep/rg that found nothing as a
+        success carrying `returnCodeInterpretation`, not as `is_error`
+        (888 of 888 over 30 days of transcripts to 2026-12-20), so it is
+        no failure row at all. The `search_miss` path above, nothing
+        after the harness's `Exit code 1` line, keeps one rule for both
+        hosts but has not been seen to fire on Claude Code."""
         transcript = _write_jsonl(
             tmp_path / "grep-miss.jsonl",
             [

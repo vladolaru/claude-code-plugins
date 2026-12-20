@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Patch lines read now counts the line range a shell read names (`sed -n`, `head`, `tail`) instead of the whole patch.
 - A file read through a short pipe run by itself (`nl file | sed -n ...`, `cat file | head`) now counts as a read when the command's output shows the reader did not fail.
-- A shell `grep` or `rg` that finds nothing is no longer counted as a tool failure; it is listed as a search miss.
+- A shell `grep` or `rg` that finds nothing is no longer counted as a tool failure; it is listed as a search miss, which shows on Codex runs, where every search goes through the shell.
 
 ### Fixed
 
