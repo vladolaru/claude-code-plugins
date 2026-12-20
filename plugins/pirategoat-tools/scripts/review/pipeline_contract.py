@@ -152,8 +152,9 @@ def _codex_spawn_instruction(task_name, effort=None):
         arguments = f"task name `{task_name}` and `fork_turns` set to `none`"
     return (
         f"Call `spawn_agent` with {arguments}. Do not pass `agent_type`. "
-        "The subagent starts with nothing but your message, so put the "
-        "whole text below in it."
+        "The subagent starts with nothing but your message, so the message "
+        "must carry the instruction to read its definition and the whole "
+        "fenced text that follows."
     )
 
 
