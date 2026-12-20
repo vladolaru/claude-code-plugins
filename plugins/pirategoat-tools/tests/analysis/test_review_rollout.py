@@ -437,12 +437,17 @@ def _task(agent, run_id=RUN_ID, attempt=1):
     return _codex_task_name(agent, run_tag(run_id), attempt)
 
 
+def _agent_path(task_name, parent=review_rollout.codex_rollout.ROOT_AGENT_PATH):
+    """Where Codex places a child spawned under `task_name` by `parent`."""
+    return f"{parent}/{task_name}"
+
+
 def _spawn(task_name, thread_id, timestamp, started=True):
     """The orchestrator asking for a child, and the child starting (a
     refused spawn writes no `started` item)."""
     lines = [spawn_call(task_name, timestamp, call_id=f"call-{task_name}")]
     if started:
-        lines.append(child_started(thread_id, f"/root/{task_name}", SPAWN_MODEL, timestamp))
+        lines.append(child_started(thread_id, _agent_path(task_name), SPAWN_MODEL, timestamp))
     return lines
 
 
@@ -475,7 +480,7 @@ def _write_child(tmp_path, thread_id, task_name, lines, forked=False):
     overrides = {"forked_from_id": THREAD, "subagent_history_start_ordinal": 4} if forked else {}
     meta = meta_line(
         "2026-12-20T10:15:00.000Z", id=thread_id, session_id=THREAD, history_mode="paginated",
-        source=subagent_source(role=None, agent_path=f"/root/{task_name}", parent_thread_id=THREAD),
+        source=subagent_source(role=None, agent_path=_agent_path(task_name), parent_thread_id=THREAD),
         **overrides,
     )
     inherited = [
@@ -697,7 +702,7 @@ def test_evidence_a_childs_rollout_cannot_vouch_for_leaves_its_reads_and_ending_
 def test_a_child_whose_start_has_no_timestamp_has_no_dispatch_instant(tmp_path):
     _write_child(tmp_path, _child_id(1), _task("decision-reviewer"), _child_turn("t", 16))
     spawn = [spawn_call(_task("decision-reviewer"), "2026-12-20T10:15:01.000Z"),
-             child_started(_child_id(1), f"/root/{_task('decision-reviewer')}", SPAWN_MODEL, None)]
+             child_started(_child_id(1), _agent_path(_task("decision-reviewer")), SPAWN_MODEL, None)]
 
     payload = _measure_run(tmp_path, _orchestrator(spawn))
 
@@ -804,20 +809,19 @@ def test_two_runs_whose_spawns_share_one_window_are_told_apart_by_tag(tmp_path, 
 
 
 @pytest.mark.parametrize(
-    "forked,nested,code",
+    "child,code",
     [
-        pytest.param(True, False, "agent_forked_context", id="forked"),
-        pytest.param(False, True, "agent_nested_subagent_unmeasured", id="nested"),
+        pytest.param("forked", "agent_forked_context", id="forked"),
+        pytest.param("nested", "agent_nested_subagent_unmeasured", id="nested"),
     ],
 )
-def test_a_child_the_reader_cannot_fully_measure_is_measured_from_its_own_entries_and_warns(
-    tmp_path, forked, nested, code
-):
+def test_a_child_the_reader_cannot_fully_measure_is_measured_from_its_own_entries_and_warns(tmp_path, child, code):
     """A fork's copy of its parent's history is not its own usage; a
     child's own children are not read."""
-    body = [child_started(_child_id(9), "/root/code_reviewer/helper", SPAWN_MODEL, "2026-12-20T10:16:03.000Z")]
+    grandchild = child_started(_child_id(9), _agent_path(_codex_task_name("helper"), _agent_path(_task("code-reviewer"))),
+                               SPAWN_MODEL, "2026-12-20T10:16:03.000Z")
     _write_child(tmp_path, _child_id(1), _task("code-reviewer"),
-                 _child_turn("t", 16, body=body if nested else ()), forked=forked)
+                 _child_turn("t", 16, body=[grandchild] if child == "nested" else ()), forked=child == "forked")
 
     payload = _measure_run(tmp_path, _orchestrator(_spawn(_task("code-reviewer"), _child_id(1),
                                                           "2026-12-20T10:15:01.000Z")),
@@ -869,7 +873,8 @@ def test_a_child_whose_rollout_is_gone_is_an_unmeasured_row(tmp_path, monkeypatc
 _ALLOCATING_SPAWN = [_reasoning("2026-12-20T10:31:00.000Z"),
                      spawn_call(_codex_task_name("code-reviewer"), "2026-12-20T10:31:00.100Z"),
                      _exec_call("2026-12-20T10:31:00.200Z")]
-_ALLOCATING_START = child_started(_child_id(1), "/root/code_reviewer", SPAWN_MODEL, "2026-12-20T10:31:00.600Z")
+_ALLOCATING_START = child_started(_child_id(1), _agent_path(_codex_task_name("code-reviewer")), SPAWN_MODEL,
+                                  "2026-12-20T10:31:00.600Z")
 
 
 @pytest.mark.parametrize(
