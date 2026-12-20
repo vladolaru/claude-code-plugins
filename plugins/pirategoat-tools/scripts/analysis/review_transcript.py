@@ -3074,6 +3074,19 @@ def enrich_run_transcript(
             usage_complete and scope_comparable_reads_complete
         ),
     }
+    # Keyed by the model each response reports. The orchestrator is not
+    # dispatched, so this per-message spelling is the only record of its
+    # model; it drops the context-window variant tag a dispatch carries.
+    # Whole or None: a response whose model `_safe_model` rejects is in the
+    # total and in no bucket, and a map that cannot account for the total
+    # would be priced as if it could.
+    orchestrator_usage_by_model = main_analysis["usage_by_model"] or None
+    if orchestrator_usage_by_model is not None:
+        accounted = _empty_usage()
+        for model_usage in orchestrator_usage_by_model.values():
+            _add_usage(accounted, model_usage)
+        if accounted != main_analysis["usage"]:
+            orchestrator_usage_by_model = None
     completeness = {
         "orchestrator_data": main_data_complete and stage_timeline_complete,
         "agent_data": agent_data_complete,
@@ -3093,10 +3106,7 @@ def enrich_run_transcript(
         "usage_complete": usage_complete,
         "completeness": completeness,
         "orchestrator_usage_by_step": orchestrator_usage_by_step,
-        # Keyed by the model each response reports. The orchestrator is not
-        # dispatched, so this per-message spelling is the only record of its
-        # model; it drops the context-window variant tag a dispatch carries.
-        "orchestrator_usage_by_model": main_analysis["usage_by_model"],
+        "orchestrator_usage_by_model": orchestrator_usage_by_model,
         "agent_usage": agent_usage,
         "usage": total_usage,
         "tool_failures": failures,

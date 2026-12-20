@@ -350,16 +350,9 @@ def _build_snapshot(
     # envelope names the orchestrator's model, so these keys are the model
     # each response reports (`claude-opus-5`, never `claude-opus-5[1m]`):
     # enough to say which model ran the session and to see a mid-run switch,
-    # not enough to tell the separately priced context-window variant.
-    # Recorded only when it accounts for the whole: a response whose model
-    # the reader does not accept is in the total and in no bucket.
-    orchestrator_by_model = transcript.get("orchestrator_usage_by_model")
-    if (
-        not isinstance(orchestrator_by_model, dict)
-        or not orchestrator_by_model
-        or _sum_usage(orchestrator_by_model.values()) != orchestrator_usage
-    ):
-        orchestrator_by_model = None
+    # not enough to tell the separately priced context-window variant. The
+    # transcript reader hands it over whole or as None.
+    orchestrator_by_model = transcript.get("orchestrator_usage_by_model") or None
 
     return {
         "schema": SNAPSHOT_SCHEMA,
