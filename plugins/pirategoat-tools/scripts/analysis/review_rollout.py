@@ -18,11 +18,63 @@ back at it. On Codex the manifest's `run.session_id` is the
 orchestrator's thread id: the Codex adapters pass `--session-id
 "${CODEX_THREAD_ID}"` to step 1 (`generate_codex_compat.py`), and a
 root's thread id is its session id. `codex_rollout.find_thread()`
-locates the rollout by that id.
+locates the rollout by that id, and each child's by the thread id its
+parent recorded.
 
-This module reads the orchestrator only; `dispatches()` and
-`expected_calls()` find no subagent yet, so the assembly reports every
-expected agent uncorrelated and never calls `dispatch_facts()`.
+## A run's children
+
+The Codex briefings spawn each reviewer, the reconciliator and the
+decision critic under a task name `pipeline_contract._codex_task_name()`
+builds: the agent's name, then the run's tag (`run_paths.run_tag()` of
+the output directory: the whole run id for a run directory, such as
+`20261220t141858z_2d29`), then `_<attempt>` from the second attempt on.
+Codex places the child at the agent path `/root/<task name>`.
+
+- `expected_calls()` counts the `spawn_agent` calls in the
+  orchestrator's window (`codex_rollout.spawn_requests()`) whose task
+  name `pipeline_contract.codex_task_attempt()` assigns to an agent with
+  this run's tag, a spawn the host refused included. No call is
+  unpairable, so the schema-gap set is empty.
+- `dispatches()` takes the children that started in the window
+  (`codex_rollout.child_spawns()`) at `/root/<task name>` with such a
+  name: the dispatch's agent is that agent, its `agent_id` the child's
+  thread id, its model the spawn's (through `_safe_model`), and
+  `dispatched_at` the instant the child started. The agents a name may
+  be are the recognized ones and the repo-reviewer instances the
+  manifest started. A name of no agent of this run (another run's tag, a
+  helper the orchestrator spawned), a deeper path, or a thread id that is
+  not a safe id is not a dispatch.
+- `codex_task_attempt()` also accepts the bare agent name, which runs
+  before task names carried the tag (1.128.1) spawned under. A bare name
+  says nothing about which run spawned it, so the window alone keeps it
+  to this run; Codex refuses a second spawn under one task name in a
+  thread, so a bare name is spawned once per thread at most.
+- `dispatch_facts()` reads the child's own entries
+  (`codex_rollout.iter_own_entries()`). A tagged child is read whole: its
+  name ties every turn of it to this run, a follow-up after the run's end
+  included. A bare-named child is cut where its first later turn after
+  `run.ended_at` starts (`_bare_child_end`), the way a later prompt
+  closes a Claude Code subagent's window. The calls, the usage (each
+  response once, as for the orchestrator) and the gaps are read as for
+  the orchestrator. `termination` comes from the child's own turns
+  (`_termination`): each turn's ending is a stop reason
+  (`task_complete`, `turn_aborted_<reason>`, or `turn_open` for a turn
+  whose end was never written or that is still running), the last
+  turn's is `last_stop_reason`, and each completed turn's error token is
+  an API error with no status, since Codex records none. A child with no
+  turn has no termination. A child whose rollout is not found or cannot
+  be read is `"missing"`; a thread already read, the orchestrator's
+  included, is `"duplicate"`.
+
+`extra_warnings()` adds two codes, once per agent:
+
+- `agent_forked_context`: the child was forked from the orchestrator
+  (`forked_from_id` set), so it started with the orchestrator's history
+  instead of a clean context. It is still measured from its own entries;
+  the copied history is the parent's and is not counted.
+- `agent_nested_subagent_unmeasured`: the child spawned children of its
+  own. Their rollouts are not read, so the run's subagent usage misses
+  theirs; `usage_snapshot.py` reads the subagent half `partial`.
 
 ## The run's window
 
@@ -41,8 +93,8 @@ thread by position, with the manifest's bounds deciding where:
   A turn an agent started (a subagent's notification, `initiating_agent_path`
   `/root`) is part of the run and closes nothing.
 - After `run.ended_at` it also closes at a command that allocates
-  another run (`run_payload._RUN_ALLOCATION`), and earlier still, where
-  the response that issued that command begins
+  another run (`run_payload._RUN_ALLOCATION`), and earlier still, at the
+  first tool call of the response that issued that command
   (`_allocating_response_start`), since that response is the next run's.
   No field ties a command to its response (`codex_rollout.is_tool_call`
   has the measurement), so the response is found by position. A
@@ -50,10 +102,15 @@ thread by position, with the manifest's bounds deciding where:
   its commands usually complete after the record; on the 2026-12-20
   root rollouts 97 of 3,001 command completions came before their
   response's record. So when a tool call follows the last record before
-  the allocating command, the cut is at that call, and the record and
-  its response's later commands stay with this run; otherwise it is at
-  the last record. The cut never reaches back past the last entry at or
-  before `run.ended_at`.
+  the allocating command, that call is the allocating response's first,
+  and the record and its response's later commands stay with this run;
+  otherwise the last record is the allocating response's own, and the
+  cut is at the first call between the record before it and it. Either
+  way the allocating response's calls, its `spawn_agent` calls among
+  them, and its record are the next run's. What it wrote before its
+  first call, its reasoning entries, stays inside this run's window;
+  nothing is counted from them. The cut never reaches back past the last
+  entry at or before `run.ended_at`.
 - A thread with no entry at or after `run.started_at` never reached the
   run, and its window is empty.
 
@@ -67,7 +124,9 @@ flagged for every entry type, where the Claude Code source drops it and
 flags only assistant and user records. One limit both hosts share: two
 runs started within one human turn share that turn as their opening, so
 the second run's window holds the first run's orchestrator usage and
-calls (not seen in real runs).
+calls (not seen in real runs). Their tagged children are still told
+apart, by the tag in their task names; a bare-named child is counted in
+every run whose window holds its start.
 
 ## What is counted
 
@@ -87,7 +146,10 @@ calls (not seen in real runs).
   empty input, reported as `Other` in a failure row, as an MCP call is on
   Claude Code. Calls are in the order their items completed, which is
   the order they were issued except for commands that ran side by side.
-- Not counted yet: subagents, spawn calls, reasoning effort.
+  A child's calls are read the same way.
+- Not counted: a spawn or other collaboration call (`spawn_agent`,
+  `wait_agent`) as a call record, the usage of a child's own children
+  (`agent_nested_subagent_unmeasured`), and reasoning effort.
 
 A damaged line inside the window is a parse gap, except a half-written
 last line while the run is not settled (`run_payload._run_settled`),
@@ -130,21 +192,29 @@ from typing import Any, Iterable, Literal
 
 _ANALYSIS_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _ANALYSIS_DIR)
+# Sibling package in scripts/review: the task names the Codex briefings
+# spawn children under, and the run tag they carry.
+sys.path.insert(0, os.path.dirname(_ANALYSIS_DIR))
 # The host-neutral base module and the rollout reader, imported by name;
 # `_require_sibling` below fails this load when a copy from another
 # directory answered instead.
 import codex_rollout  # noqa: E402
+from review.pipeline_contract import codex_task_attempt  # noqa: E402
+from review.run_paths import run_tag  # noqa: E402
 from run_payload import (  # noqa: E402
+    _MAX_API_ERRORS,
     _RUN_ALLOCATION,
     _SAFE_ID,
     Dispatch,
     SessionFacts,
     _aware_timestamp,
+    _expected_agents,
     _is_poll_outcome,
     _repo_relative_cwd,
     _run_settled,
     _run_window,
     _safe_model,
+    _safe_token,
     _usage_from_counts,
     _usage_totals,
     analyze_calls,
@@ -253,39 +323,54 @@ def _window_bounds(
 def _allocating_response_start(
     entries: list[dict[str, Any] | None], floor: int, command: int
 ) -> int:
-    """Where the response that issued the allocating command at `command`
-    begins, searched only after `floor` (this module's docstring, "The
-    run's window").
+    """Where the allocating response's first tool call is, for the
+    allocating command at `command`, searched only after `floor` (this
+    module's docstring, "The run's window").
 
     No field ties a command to its response, so this goes by position. A
     response writes its tool calls, then its usage record, and its
     commands usually complete after the record. So when a tool call
     follows the last record before the command, the allocating response
-    has no record yet and begins at that call (the record, and the
-    commands after it, are the previous response's); otherwise the last
-    record is the allocating response's own. With no record or call after
+    has no record yet and that call is its first (the record, and the
+    commands after it, are the previous response's). Otherwise the last
+    record is the allocating response's own, and its calls are the ones
+    between the record before it and it: the cut is at the first of them,
+    or at the record when there is none. With no record or call after
     `floor` the cut is at the command itself.
     """
-    record = next(
+    record = _last_usage_record(entries, floor, command)
+    call = _first_tool_call(entries, record if record is not None else floor, command)
+    if call is not None:
+        return call
+    if record is None:
+        return command
+    previous = _last_usage_record(entries, floor, record)
+    own_call = _first_tool_call(entries, previous if previous is not None else floor, record)
+    return own_call if own_call is not None else record
+
+
+def _last_usage_record(entries: list[dict[str, Any] | None], after: int, before: int) -> int | None:
+    """The index of the last usage record strictly between `after` and `before`."""
+    return next(
         (
             index
-            for index in range(command - 1, floor, -1)
+            for index in range(before - 1, after, -1)
             if codex_rollout.is_usage_record(entries[index])
         ),
         None,
     )
-    after = record if record is not None else floor
-    call = next(
+
+
+def _first_tool_call(entries: list[dict[str, Any] | None], after: int, before: int) -> int | None:
+    """The index of the first tool call strictly between `after` and `before`."""
+    return next(
         (
             index
-            for index in range(after + 1, command)
+            for index in range(after + 1, before)
             if codex_rollout.is_tool_call(entries[index])
         ),
         None,
     )
-    if call is not None:
-        return call
-    return record if record is not None else command
 
 
 def _bounded_entries(
@@ -296,6 +381,16 @@ def _bounded_entries(
     """The run's entries, and whether the window held a damaged line (a
     parse gap) or an entry with no usable timestamp (a time gap)."""
     start, end = _window_bounds(entries, window)
+    return _slice(entries, start, end, settled)
+
+
+def _slice(
+    entries: list[dict[str, Any] | None], start: int, end: int, settled: bool
+) -> tuple[list[dict[str, Any]], bool, bool]:
+    """The entries `[start, end)` of a thread, and whether they held a
+    damaged line or an entry with no usable timestamp. A damaged last line
+    of the thread is a gap only once the run is settled (this module's
+    docstring, "What is counted")."""
     last = len(entries) - 1
     parse_gap = any(
         entries[index] is None and (settled or index != last)
@@ -391,12 +486,69 @@ def _call_records(entries: list[dict[str, Any]], repo: Path) -> list[dict[str, A
     return records
 
 
+def _task_agent(task_name: str, candidates: list[str], tag: str) -> str | None:
+    """The agent a child's task name is, in the run tagged `tag`, or None.
+
+    `codex_task_attempt` is the one inverse of the names the briefings
+    build: the tagged name of any attempt, or the bare name."""
+    return next(
+        (agent for agent in candidates if codex_task_attempt(task_name, agent, tag) is not None),
+        None,
+    )
+
+
+def _bare_child_end(entries: list[dict[str, Any] | None], ended_at: datetime | None) -> int:
+    """Where a bare-named child's part in the run ends: at the first of its
+    turns after its first that started after `ended_at`, or at its second
+    turn when the run has no end yet. Every turn of a child is started by
+    its parent, so a later turn is the analogue of the later prompt that
+    closes a Claude Code subagent's window. A later turn with no usable
+    timestamp cannot be placed after the end, so it closes nothing when
+    the run has one; it is kept and flagged as a time gap."""
+    seen_a_turn = False
+    for index, entry in enumerate(entries):
+        if entry is None or not codex_rollout.own_turns([entry]):
+            continue
+        if seen_a_turn:
+            ts = _timestamp(entry)
+            if ended_at is None or (ts is not None and ts > ended_at):
+                return index
+        seen_a_turn = True
+    return len(entries)
+
+
+def _termination(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """How a child ended, from its own turns (`run_payload`'s docstring,
+    `termination`): each turn's ending counted as a stop reason, the last
+    turn's as `last_stop_reason`, and each completed turn's error as an API
+    error whose status Codex does not record. None for a child with no
+    turn, since nothing says how it ended."""
+    turns = codex_rollout.own_turns(entries)
+    if not turns:
+        return None
+    endings = [_safe_token(turn.ending) for turn in turns]
+    stop_reasons = Counter(ending for ending in endings if ending is not None)
+    api_errors = [
+        {"status": None, "kind": _safe_token(turn.error)}
+        for turn in turns
+        if turn.error is not None
+    ][:_MAX_API_ERRORS]
+    return {
+        "stop_reasons": dict(sorted(stop_reasons.items())),
+        "api_errors": api_errors,
+        "last_stop_reason": endings[-1],
+    }
+
+
 class CodexRunSource:
     """The Codex session source of one run (`run_payload.RunSource`).
 
     `thread` is the orchestrator's rollout (`codex_rollout.ThreadMeta`).
     Its own entries are read once, here, and cut to the run's window
-    (this module's docstring).
+    (this module's docstring). A child's rollout is looked up by thread id
+    under `sessions_root`; a dispatch's handle is `(thread id, bare)`, bare
+    when the child's task name carries no run tag. A thread already read,
+    the orchestrator's included, is reported as a duplicate.
     """
 
     def __init__(
@@ -404,13 +556,26 @@ class CodexRunSource:
         manifest: dict[str, Any],
         thread: codex_rollout.ThreadMeta,
         window: tuple[datetime, datetime | None],
+        sessions_root: Path,
     ) -> None:
         self._manifest = manifest
+        self._window = window
+        self._settled = _run_settled(manifest)
+        self._sessions_root = sessions_root
+        self._read_threads = {thread.thread_id}
+        self._warnings: list[dict[str, str]] = []
         entries = list(codex_rollout.iter_own_entries(thread.path))
         self.multi_agent_version = codex_rollout.multi_agent_version(entries)
         self._entries, self._parse_gap, self._time_gap = _bounded_entries(
-            entries, window, _run_settled(manifest)
+            entries, window, self._settled
         )
+
+    def _candidates(self, recognized: set[str]) -> list[str]:
+        """The agents a child may be: the recognized ones, and the
+        repo-reviewer instances the manifest started, whose names no
+        registry holds."""
+        _, started, _ = _expected_agents(self._manifest, recognized)
+        return sorted(recognized | set(started))
 
     @property
     def usage_records_absent(self) -> bool:
@@ -436,10 +601,46 @@ class CodexRunSource:
     def expected_calls(
         self, output_dir: str, recognized: set[str]
     ) -> tuple[Counter[str], set[str]]:
-        return Counter(), set()
+        """The window's `spawn_agent` calls per agent their task name is,
+        refused spawns included. Every call carries its task name, so no
+        call is unpairable."""
+        candidates = self._candidates(recognized)
+        tag = run_tag(output_dir)
+        counts = Counter(
+            agent
+            for task_name in codex_rollout.spawn_requests(self._entries)
+            if (agent := _task_agent(task_name, candidates, tag)) is not None
+        )
+        return counts, set()
 
     def dispatches(self, output_dir: str, recognized: set[str]) -> list[Dispatch]:
-        return []
+        """The children that started in the window, under `/root/<task
+        name>` with a task name of an agent of this run, in the order they
+        started. A child whose thread id is not a safe id is left out."""
+        candidates = self._candidates(recognized)
+        tag = run_tag(output_dir)
+        found: list[Dispatch] = []
+        for spawn in codex_rollout.child_spawns(self._entries):
+            if codex_rollout.parent_agent_path(spawn.agent_path) != codex_rollout.ROOT_AGENT_PATH:
+                continue
+            task_name = spawn.agent_path.rsplit("/", 1)[1]
+            agent = _task_agent(task_name, candidates, tag)
+            if agent is None or not _SAFE_ID.fullmatch(spawn.thread_id):
+                continue
+            found.append(
+                Dispatch(
+                    agent=agent,
+                    agent_id=spawn.thread_id,
+                    model=_safe_model(spawn.model),
+                    dispatched_at=(
+                        spawn.started_at.isoformat() if spawn.started_at is not None else None
+                    ),
+                    # With no tag the bare name is the only spelling
+                    # `codex_task_attempt` accepts.
+                    handle=(spawn.thread_id, codex_task_attempt(task_name, agent, "") == 1),
+                )
+            )
+        return found
 
     def dispatch_facts(
         self,
@@ -448,11 +649,41 @@ class CodexRunSource:
         scope_paths: list[str],
         patch: tuple[str, int] | None,
     ) -> SessionFacts | Literal["missing", "duplicate"]:
-        # `dispatches()` returns none, so the assembly never asks.
-        raise NotImplementedError("the Codex source does not read subagents yet")
+        thread_id, bare = dispatch.handle
+        if thread_id in self._read_threads:
+            return "duplicate"
+        child = codex_rollout.find_thread(self._sessions_root, thread_id)
+        if child is None:
+            return "missing"
+        try:
+            entries = list(codex_rollout.iter_own_entries(child.path))
+        except OSError:
+            return "missing"
+        self._read_threads.add(thread_id)
+        end = _bare_child_end(entries, self._window[1]) if bare else len(entries)
+        bounded, parse_gap, time_gap = _slice(entries, 0, end, self._settled)
+        if child.forked_from_id is not None:
+            self._warn({"code": "agent_forked_context", "agent": dispatch.agent})
+        if codex_rollout.child_spawns(bounded):
+            self._warn({"code": "agent_nested_subagent_unmeasured", "agent": dispatch.agent})
+        usage, _ = _usage(bounded)
+        repo = Path(repo_path).expanduser().resolve(strict=False)
+        return SessionFacts(
+            analysis=analyze_calls(
+                _call_records(bounded, repo), usage, repo_path, scope_paths, patch
+            ),
+            parse_gap=parse_gap,
+            time_gap=time_gap,
+            termination=_termination(bounded),
+        )
+
+    def _warn(self, warning: dict[str, str]) -> None:
+        """Keep a warning once per agent, as the assembly's own are."""
+        if warning not in self._warnings:
+            self._warnings.append(warning)
 
     def extra_warnings(self) -> list[dict[str, str]]:
-        return []
+        return list(self._warnings)
 
 
 def enrich_run_rollout(
@@ -481,7 +712,7 @@ def enrich_run_rollout(
     if thread.history_mode != SUPPORTED_HISTORY_MODE:
         return unavailable("unsupported_history_mode")
     try:
-        source = CodexRunSource(manifest, thread, window)
+        source = CodexRunSource(manifest, thread, window, Path(sessions_root).expanduser())
     except OSError:
         # Line 1 was read a moment ago; the file went away or stopped
         # being readable since.

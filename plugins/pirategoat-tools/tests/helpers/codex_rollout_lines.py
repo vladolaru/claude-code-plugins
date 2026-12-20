@@ -30,6 +30,41 @@ def meta_line(timestamp="2026-08-18T16:00:00.000Z", **overrides):
     return json.dumps({"timestamp": timestamp, "type": "session_meta", "payload": payload})
 
 
+def subagent_source(role="worker", agent_path="/root/child_1", depth=1, parent_thread_id="thread-root"):
+    """A subagent's `session_meta.source`, the block `agent_path` is read from."""
+    return {
+        "subagent": {
+            "thread_spawn": {
+                "parent_thread_id": parent_thread_id,
+                "depth": depth,
+                "agent_path": agent_path,
+                "agent_nickname": "Fermat the 3rd",
+                "agent_role": role,
+            }
+        }
+    }
+
+
+def spawn_call(task_name, timestamp="2026-08-18T16:01:20.000Z", call_id="call-spawn"):
+    """A `spawn_agent` function call asking for a child under `task_name`."""
+    payload = {
+        "type": "function_call",
+        "name": "spawn_agent",
+        "namespace": "collaboration",
+        "arguments": json.dumps({"task_name": task_name, "message": "go"}),
+        "call_id": call_id,
+    }
+    return json.dumps({"timestamp": timestamp, "type": "response_item", "payload": payload})
+
+
+def child_started(thread_id, agent_path, model="gpt-6.3-astra", timestamp="2026-08-18T16:01:21.000Z"):
+    """The `SubAgentActivity` `started` item a parent writes when a child starts."""
+    return item_line(
+        "SubAgentActivity", timestamp=timestamp, kind="started",
+        agent_thread_id=thread_id, agent_path=agent_path, model=model,
+    )
+
+
 def item_line(item_type, timestamp="2026-08-18T16:01:30.000Z", **fields):
     """An `event_msg/item_completed` line holding one item of `item_type`."""
     item = {"type": item_type, "id": f"id-{item_type}"}

@@ -1,28 +1,37 @@
-"""The Codex source's orchestrator half: a run read from the main thread's
-rollout, cut to the run's window and measured through the shared
-assembly.
+"""The Codex source: a run read from the main thread's rollout, cut to the
+run's window, and from the rollouts of the children it spawned, measured
+through the shared assembly.
 
 Every rollout here is hand-built under `tmp_path/2026/12/20/`, the way
 Codex lays out `~/.codex/sessions`, and named by its thread id, which is
-what the manifest's session id holds on Codex.
+what the manifest's session id holds on Codex. Task names are built with
+`pipeline_contract._codex_task_name` from the run directory's tag, the
+way the Codex briefings build them.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import sys
 
 import pytest
 
 from helpers.codex_rollout_lines import (
+    child_started,
     event_line,
     item_line,
     meta_line,
+    spawn_call,
+    subagent_source,
     turn_started,
     usage_record,
     write_lines,
 )
 from review.agents_status import STATUS_ENVELOPE_PREFIX
+from review.pipeline_contract import _codex_task_name
+from review.reviewer_lifecycle import scoped_diff_path
+from review.run_paths import run_tag
 
 # Imported by name, the way the sources import their base modules; the
 # module's own sys.path inserts are undone afterwards.
@@ -203,14 +212,68 @@ def test_an_agent_started_turn_does_not_close_the_window(tmp_path):
     assert _measure(tmp_path, lines)["usage"] == _times(ONE_RESPONSE, 3)
 
 
-def test_the_next_human_turn_after_the_run_closes_the_window(tmp_path):
+@pytest.mark.parametrize(
+    "turn_at,manifest_overrides,responses",
+    [
+        pytest.param("2026-12-20T10:31:00.000Z", {}, 2, id="after-the-end"),
+        # The window is inclusive: a turn at the end itself is the run's.
+        pytest.param("2026-12-20T10:30:00.000Z", {}, 3, id="at-the-end"),
+        pytest.param("2026-12-20T10:31:00.000Z", {"status": "running", "ended_at": None}, 2,
+                     id="run-with-no-end-yet"),
+    ],
+)
+def test_the_next_human_turn_after_the_run_closes_the_window(tmp_path, turn_at, manifest_overrides, responses):
     lines = _lines() + [
-        turn_started("turn-2", timestamp="2026-12-20T10:31:00.000Z"),
+        turn_started("turn-2", timestamp=turn_at),
         _reasoning("2026-12-20T10:31:01.000Z"),
         _record("resp-3", "2026-12-20T10:31:01.500Z"),
     ]
 
-    assert _measure(tmp_path, lines)["usage"] == _times(ONE_RESPONSE, 2)
+    assert _measure(tmp_path, lines, **manifest_overrides)["usage"] == _times(ONE_RESPONSE, responses)
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        pytest.param('{"timestamp": "2026-12-20T09:0', id="damaged-line"),
+        pytest.param(json.dumps({"type": "event_msg", "payload": {"type": "token_count"}}), id="untimestamped-entry"),
+    ],
+)
+def test_damage_in_a_turn_before_the_run_is_not_the_runs(tmp_path, damage):
+    lines = _lines()
+    lines.insert(4, damage)
+
+    payload = _measure(tmp_path, lines)
+
+    assert payload["warnings"] == []
+    assert payload["completeness"]["orchestrator_data"] is True
+
+
+def test_a_response_counts_in_the_step_it_began_in_with_its_last_records_usage(tmp_path):
+    lines = _lines()
+    lines.insert(12, _record("resp-1", "2026-12-20T10:10:00.600Z", output_tokens=9))
+    (tmp_path / "repo").mkdir()
+    _write(tmp_path, lines)
+    manifest = _manifest(tmp_path)
+    manifest["steps"] = [{"event": "step", "run_id": "run-1", "step": 2, "timestamp": "2026-12-20T10:05:00Z"}]
+
+    payload = review_rollout.enrich_run_rollout(manifest, tmp_path, {"code-reviewer"})
+
+    assert payload["orchestrator_usage_by_step"] == {
+        "unattributed": _times(ONE_RESPONSE, 0),
+        "1": {**ONE_RESPONSE, "output_tokens": 9},
+        "2": ONE_RESPONSE,
+    }
+
+
+def test_the_orchestrator_model_map_is_withheld_when_a_model_name_is_not_kept(tmp_path):
+    lines = _lines()
+    lines.insert(12, json.dumps(usage_record("resp-alias", timestamp="2026-12-20T10:10:00.600Z", model="private-alias")))
+
+    payload = _measure(tmp_path, lines)
+
+    assert payload["usage"] == _times(ONE_RESPONSE, 3)
+    assert payload["orchestrator_usage_by_model"] is None
 
 
 # After the run's end: its last response, which issues a command that
@@ -350,3 +413,448 @@ def test_a_half_written_last_line_is_a_gap_only_once_the_run_has_settled(tmp_pat
 
     assert ("orchestrator_transcript_parse_gap" in _codes(payload)) is parse_gap
     assert payload["completeness"]["orchestrator_data"] is False
+
+
+# ---------------------------------------------------------------------------
+# Subagents: each child is a thread of its own, in its own rollout.
+
+RUN_ID = "20261220T100000Z-2d29"
+OTHER_RUN_ID = "20261220T103100Z-9a41"
+SPAWN_MODEL = "gpt-6.2-nova"
+RECOGNIZED = {"code-reviewer", "security-reviewer", "review-reconciliator", "decision-reviewer", "critic"}
+
+
+def _child_id(number):
+    return f"019b4a5c-0000-7000-8000-0000000c{number:04d}"
+
+
+def _run_dir(tmp_path, run_id=RUN_ID):
+    return tmp_path / "runs" / run_id
+
+
+def _task(agent, run_id=RUN_ID, attempt=1):
+    """The task name a Codex briefing spawns `agent` under in run `run_id`."""
+    return _codex_task_name(agent, run_tag(run_id), attempt)
+
+
+def _spawn(task_name, thread_id, timestamp, started=True):
+    """The orchestrator asking for a child, and the child starting (a
+    refused spawn writes no `started` item)."""
+    lines = [spawn_call(task_name, timestamp, call_id=f"call-{task_name}")]
+    if started:
+        lines.append(child_started(thread_id, f"/root/{task_name}", SPAWN_MODEL, timestamp))
+    return lines
+
+
+def _orchestrator(spawns, lines=None):
+    """An orchestrator thread (`_lines()` by default) with the spawn lines
+    inside the run's turn, before the turn ends."""
+    lines = _lines() if lines is None else lines
+    return lines[:-1] + spawns + lines[-1:]
+
+
+def _child_turn(turn_id, minute, responses=1, body=(), end="task_complete", error=None):
+    """One turn of a child, started by `/root` at 10:<minute>: its
+    responses, then `body`, then its end (None leaves it open)."""
+    def at(second):
+        return f"2026-12-20T10:{minute:02d}:{second:02d}.000Z"
+
+    lines = [turn_started(turn_id, initiating_agent_path="/root", parent_turn_id="turn-1", timestamp=at(0))]
+    for index in range(responses):
+        lines += [_reasoning(at(1)), _record(f"{turn_id}-resp-{index}", at(2))]
+    lines += list(body)
+    if end == "task_complete":
+        fields = {"error": {"codex_error_info": error}} if error else {}
+        lines.append(event_line("task_complete", timestamp=at(5), turn_id=turn_id, **fields))
+    return lines
+
+
+def _write_child(tmp_path, thread_id, task_name, lines, forked=False):
+    """A child's rollout. A forked child opens with three entries of its
+    parent's history, one of them a large usage record that is not its own."""
+    overrides = {"forked_from_id": THREAD, "subagent_history_start_ordinal": 4} if forked else {}
+    meta = meta_line(
+        "2026-12-20T10:15:00.000Z", id=thread_id, session_id=THREAD, history_mode="paginated",
+        source=subagent_source(role=None, agent_path=f"/root/{task_name}", parent_thread_id=THREAD),
+        **overrides,
+    )
+    inherited = [
+        meta_line("2026-12-20T09:00:00.000Z", id=THREAD, session_id=THREAD),
+        turn_started("turn-1", timestamp="2026-12-20T10:00:00.000Z"),
+        _record("parent-resp", "2026-12-20T10:00:01.500Z", input_tokens=9000, cached_input_tokens=0),
+    ] if forked else []
+    day = tmp_path / "2026" / "12" / "20"
+    day.mkdir(parents=True, exist_ok=True)
+    return write_lines(day / f"rollout-2026-12-20T10-15-00-{thread_id}.jsonl", [meta, *inherited, *lines])
+
+
+def _run_manifest(tmp_path, run_id=RUN_ID, started=(), **run_overrides):
+    """A manifest for the run in `runs/<run_id>`, with an `agent_start`
+    row and scope for each agent in `started`."""
+    manifest = _manifest(tmp_path, output_dir=str(_run_dir(tmp_path, run_id)), **run_overrides)
+    manifest["agents"]["started"] = [{"agent": agent, "scope": {"paths": ["src/a.py"]}} for agent in started]
+    return manifest
+
+
+def _measure_run(tmp_path, orchestrator_lines, run_id=RUN_ID, started=(), **run_overrides):
+    (tmp_path / "repo").mkdir(exist_ok=True)
+    _write(tmp_path, orchestrator_lines)
+    manifest = _run_manifest(tmp_path, run_id, started, **run_overrides)
+    return review_rollout.enrich_run_rollout(manifest, tmp_path, RECOGNIZED)
+
+
+def _row(payload, agent):
+    [row] = [row for row in payload["agent_usage"] if row["agent"] == agent]
+    return row
+
+
+def test_each_tagged_child_is_its_agents_row_with_the_spawns_model_and_its_own_usage(tmp_path):
+    """A child is its agent's by its task name; one that names no agent of
+    this run, or that the host refused or the reader cannot name, is not."""
+    children = [("code-reviewer", 1), ("review-reconciliator", 2), ("decision-reviewer", 3), ("repo-acme-reviewer", 1)]
+    spawns = []
+    for number, (agent, responses) in enumerate(children, 1):
+        spawns += _spawn(_task(agent), _child_id(number), f"2026-12-20T10:15:0{number}.000Z")
+        _write_child(tmp_path, _child_id(number), _task(agent), _child_turn("child-turn", 16, responses))
+    helper = f"helper_{run_tag(RUN_ID)}"
+    spawns += _spawn(helper, _child_id(8), "2026-12-20T10:15:08.000Z")
+    _write_child(tmp_path, _child_id(8), helper, _child_turn("child-turn", 16))
+    spawns += _spawn(_task("security-reviewer"), None, "2026-12-20T10:15:09.000Z", started=False)
+    spawns += _spawn(_task("critic"), "../outside", "2026-12-20T10:15:10.000Z")
+
+    payload = _measure_run(tmp_path, _orchestrator(spawns), started=["code-reviewer", "repo-acme-reviewer"])
+
+    assert [(row["agent"], row["agent_id"], row["model"], row["usage"], row["dispatched_at"])
+            for row in payload["agent_usage"]] == [
+        (agent, _child_id(number), SPAWN_MODEL, _times(ONE_RESPONSE, responses),
+         f"2026-12-20T10:15:0{number}+00:00")
+        for number, (agent, responses) in enumerate(children, 1)
+    ]
+    assert payload["correlation"]["expected_by_agent"] == {
+        "code-reviewer": 1, "critic": 1, "decision-reviewer": 1, "repo-acme-reviewer": 1,
+        "review-reconciliator": 1, "security-reviewer": 1,
+    }
+    assert payload["correlation"]["missing_by_agent"] == {"critic": 1, "security-reviewer": 1}
+    assert payload["usage"] == _times(ONE_RESPONSE, 2 + 1 + 2 + 3 + 1)
+    assert "agent_transcript_missing" not in _codes(payload)
+
+
+def test_a_redispatched_synthesis_agent_is_two_rows_and_its_warnings_once(tmp_path):
+    """Both attempts forked: the agent's warnings are raised once each."""
+    spawns = []
+    for attempt in (1, 2):
+        task_name = _task("decision-reviewer", attempt=attempt)
+        spawns += _spawn(task_name, _child_id(attempt), f"2026-12-20T10:15:0{attempt}.000Z")
+        _write_child(tmp_path, _child_id(attempt), task_name, _child_turn("child-turn", 16), forked=True)
+
+    payload = _measure_run(tmp_path, _orchestrator(spawns))
+
+    assert [row["agent_id"] for row in payload["agent_usage"]] == [_child_id(1), _child_id(2)]
+    assert payload["correlation"]["expected_by_agent"] == {"decision-reviewer": 2}
+    assert [warning for warning in payload["warnings"] if warning.get("agent") == "decision-reviewer"] == [
+        {"code": "synthesis_redispatch", "agent": "decision-reviewer"},
+        {"code": "agent_forked_context", "agent": "decision-reviewer"},
+    ]
+
+
+def test_one_child_spawned_twice_is_measured_once(tmp_path):
+    spawns = [
+        *_spawn(_task("decision-reviewer"), _child_id(1), "2026-12-20T10:15:01.000Z"),
+        *_spawn(_task("decision-reviewer", attempt=2), _child_id(1), "2026-12-20T10:15:02.000Z"),
+    ]
+    _write_child(tmp_path, _child_id(1), _task("decision-reviewer"), _child_turn("child-turn", 16))
+
+    payload = _measure_run(tmp_path, _orchestrator(spawns))
+
+    assert len(payload["agent_usage"]) == 1
+    assert {"code": "duplicate_transcript_ignored", "agent": "decision-reviewer"} in payload["warnings"]
+
+
+@pytest.mark.parametrize(
+    "task_name,later_minute,responses",
+    [
+        pytest.param(_task("code-reviewer"), 20, 2, id="tagged-follow-up-in-the-run"),
+        # A tagged child is this run's whole: its name says so.
+        pytest.param(_task("code-reviewer"), 31, 2, id="tagged-follow-up-after-the-run"),
+        pytest.param(_codex_task_name("code-reviewer"), 20, 2, id="bare-follow-up-in-the-run"),
+        # A bare name says nothing about the run, so the run's end cuts it.
+        pytest.param(_codex_task_name("code-reviewer"), 31, 1, id="bare-follow-up-after-the-run"),
+    ],
+)
+def test_a_child_that_received_a_follow_up_is_one_row(tmp_path, task_name, later_minute, responses):
+    _write_child(tmp_path, _child_id(1), task_name,
+                 _child_turn("child-turn-1", 16) + _child_turn("child-turn-2", later_minute))
+
+    payload = _measure_run(tmp_path, _orchestrator(_spawn(task_name, _child_id(1), "2026-12-20T10:15:01.000Z")),
+                           started=["code-reviewer"])
+
+    [row] = payload["agent_usage"]
+    assert (row["agent"], row["usage"]) == ("code-reviewer", _times(ONE_RESPONSE, responses))
+    assert row["termination"]["stop_reasons"] == {"task_complete": responses}
+
+
+@pytest.mark.parametrize(
+    "lines,termination,api_error",
+    [
+        pytest.param(
+            _child_turn("child-turn", 16, error="usage_limit_exceeded"),
+            {"stop_reasons": {"task_complete": 1}, "api_errors": [{"status": None, "kind": "usage_limit_exceeded"}],
+             "last_stop_reason": "task_complete"},
+            True, id="completed-with-an-error",
+        ),
+        pytest.param(
+            _child_turn("child-turn-1", 16) + _child_turn("child-turn-2", 20, end=None),
+            {"stop_reasons": {"task_complete": 1, "turn_open": 1}, "api_errors": [], "last_stop_reason": "turn_open"},
+            False, id="last-turn-open",
+        ),
+        # Nothing says how a child with no turn ended, so nothing is invented.
+        pytest.param(
+            [_reasoning("2026-12-20T10:16:01.000Z"), _record("child-resp", "2026-12-20T10:16:02.000Z")],
+            None, False, id="no-turn",
+        ),
+        # A token `_safe_token` refuses is not kept: an abort reason, an error kind.
+        pytest.param(
+            _child_turn("child-turn-1", 16, error="Bad Kind") + _child_turn("child-turn-2", 20, end=None)
+            + [event_line("turn_aborted", timestamp="2026-12-20T10:20:05.000Z", turn_id="child-turn-2",
+                          reason="Not Safe")],
+            {"stop_reasons": {"task_complete": 1}, "api_errors": [{"status": None, "kind": None}],
+             "last_stop_reason": None},
+            True, id="unsafe-tokens",
+        ),
+        pytest.param(
+            [line for number in range(21) for line in _child_turn(f"child-turn-{number}", 16 + number,
+                                                                  error="server_overloaded")],
+            {"stop_reasons": {"task_complete": 21}, "api_errors": [{"status": None, "kind": "server_overloaded"}] * 20,
+             "last_stop_reason": "task_complete"},
+            True, id="errors-bounded",
+        ),
+    ],
+)
+def test_a_childs_termination_is_how_its_own_turns_ended(tmp_path, lines, termination, api_error):
+    _write_child(tmp_path, _child_id(1), _task("decision-reviewer"), lines)
+
+    payload = _measure_run(tmp_path, _orchestrator(_spawn(_task("decision-reviewer"), _child_id(1),
+                                                          "2026-12-20T10:15:01.000Z")))
+
+    assert _row(payload, "decision-reviewer")["termination"] == termination
+    assert ("agent_api_error" in _codes(payload)) is api_error
+
+
+@pytest.mark.parametrize(
+    "lines,code",
+    [
+        pytest.param(_child_turn("t", 16, responses=0), "agent_transcript_usage_missing", id="no-usage-record"),
+        pytest.param(_child_turn("t", 16)[:-1] + ['{"timestamp": "2026-12-20T10:1'] + _child_turn("t", 16)[-1:],
+                     "agent_transcript_parse_gap", id="damaged-line"),
+        pytest.param(_child_turn("t", 16) + [json.dumps({"type": "event_msg", "payload": {"type": "token_count"}})],
+                     "agent_transcript_time_gap", id="untimestamped-entry"),
+    ],
+)
+def test_evidence_a_childs_rollout_cannot_vouch_for_leaves_its_reads_and_ending_unmeasured(tmp_path, lines, code):
+    _write_child(tmp_path, _child_id(1), _task("review-reconciliator"), lines)
+
+    payload = _measure_run(tmp_path, _orchestrator(_spawn(_task("review-reconciliator"), _child_id(1),
+                                                          "2026-12-20T10:15:01.000Z")))
+
+    row = _row(payload, "review-reconciliator")
+    assert {"code": code, "agent": "review-reconciliator"} in payload["warnings"]
+    assert (row["repository_reads"], row["termination"]) == (None, None)
+
+
+def test_a_child_whose_start_has_no_timestamp_has_no_dispatch_instant(tmp_path):
+    _write_child(tmp_path, _child_id(1), _task("decision-reviewer"), _child_turn("t", 16))
+    spawn = [spawn_call(_task("decision-reviewer"), "2026-12-20T10:15:01.000Z"),
+             child_started(_child_id(1), f"/root/{_task('decision-reviewer')}", SPAWN_MODEL, None)]
+
+    payload = _measure_run(tmp_path, _orchestrator(spawn))
+
+    assert _row(payload, "decision-reviewer")["dispatched_at"] is None
+
+
+def test_a_childs_commands_are_its_reads_and_its_builder_save(tmp_path):
+    """The reconciliator reads repository files, one of them with a
+    command that failed; the reviewer reads two ranges of its scoped diff
+    and saves through the builder envelope, the second save after the
+    first failed."""
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    for name in ("a.py", "b.py", "c.py", "d.py"):
+        (repo / "src" / name).write_text("x = 1\n")
+    output_dir = str(_run_dir(tmp_path))
+    patch = scoped_diff_path(output_dir, "code")
+    os.makedirs(os.path.dirname(patch))
+    with open(patch, "w") as handle:
+        handle.write("".join(f"line {number}\n" for number in range(1, 41)))
+    save = (f"PIRATEGOAT_PLUGIN_ROOT=/plugin PIRATEGOAT_OUTPUT_DIR={output_dir} PIRATEGOAT_REVIEWER_NAME=code "
+            "PIRATEGOAT_PR_ID=7 python3 - <<'PY'\nprint('saved')\nPY")
+
+    def commands(*scripts):
+        # Codex records the directory as a `file://` URI.
+        return [_command(script, f"2026-12-20T10:16:03.{index:03d}Z", exit_code=exit_code, cwd=repo.as_uri())
+                for index, (script, exit_code) in enumerate(scripts)]
+
+    reconciliator = commands(("cat src/a.py", 0), ("sed -n '1,5p' src/b.py", 0), ("rg -n needle src/c.py", 0),
+                             ("cat src/a.py", 0), ("cat src/d.py", 1))
+    reviewer = commands((f"sed -n '1,10p' {patch}", 0), (f"sed -n '5,20p' {patch}", 0), (save, 1), (save, 0))
+    _write_child(tmp_path, _child_id(1), _task("review-reconciliator"), _child_turn("t", 16, body=reconciliator))
+    _write_child(tmp_path, _child_id(2), _task("code-reviewer"), _child_turn("t", 16, body=reviewer))
+    spawns = [*_spawn(_task("review-reconciliator"), _child_id(1), "2026-12-20T10:15:01.000Z"),
+              *_spawn(_task("code-reviewer"), _child_id(2), "2026-12-20T10:15:02.000Z")]
+
+    payload = _measure_run(tmp_path, _orchestrator(spawns), started=["code-reviewer"])
+
+    assert _row(payload, "review-reconciliator")["repository_reads"] == 3
+    reviewer_row = _row(payload, "code-reviewer")
+    assert (reviewer_row["patch_lines"], reviewer_row["patch_lines_read"]) == (40, 20)
+    [builder] = payload["artifact_writes"]["by_agent"]
+    assert (builder["agent"], builder["builder_attempts"], builder["builder_successes"], builder["recovered"]) == (
+        "code-reviewer", 2, 1, True)
+
+
+def _second_run_turn():
+    """A later human turn, 10:31, that runs a second review (tag `9a41`)
+    with three orchestrator responses, one spawn, and nothing after it."""
+    return [
+        turn_started("turn-2", timestamp="2026-12-20T10:31:00.000Z"),
+        *(line for second in (1, 2, 3)
+          for line in (_reasoning(f"2026-12-20T10:31:0{second}.000Z"),
+                       _record(f"resp-b{second}", f"2026-12-20T10:31:0{second}.500Z"))),
+        *_spawn(_task("code-reviewer", OTHER_RUN_ID), _child_id(2), "2026-12-20T10:40:00.000Z"),
+        event_line("task_complete", timestamp="2026-12-20T10:59:00.000Z", turn_id="turn-2"),
+    ]
+
+
+_SECOND_RUN = {"started_at": "2026-12-20T10:31:05Z", "ended_at": "2026-12-20T10:59:00Z"}
+
+
+@pytest.mark.parametrize(
+    "run_id,window,child,orchestrator_responses",
+    [
+        pytest.param(RUN_ID, {}, _child_id(1), 2, id="first-run"),
+        pytest.param(OTHER_RUN_ID, _SECOND_RUN, _child_id(2), 3, id="second-run"),
+    ],
+)
+def test_two_runs_in_one_thread_each_hold_only_their_own_children_and_usage(
+    tmp_path, run_id, window, child, orchestrator_responses
+):
+    lines = _orchestrator(_spawn(_task("code-reviewer"), _child_id(1), "2026-12-20T10:15:01.000Z"))
+    lines += _second_run_turn()
+    _write_child(tmp_path, _child_id(1), _task("code-reviewer"), _child_turn("t", 16))
+    _write_child(tmp_path, _child_id(2), _task("code-reviewer", OTHER_RUN_ID), _child_turn("t", 41))
+
+    payload = _measure_run(tmp_path, lines, run_id, started=["code-reviewer"], **window)
+
+    assert [row["agent_id"] for row in payload["agent_usage"]] == [child]
+    assert payload["orchestrator_usage_by_model"] == {MODEL: _times(ONE_RESPONSE, orchestrator_responses)}
+
+
+@pytest.mark.parametrize(
+    "run_id,window,child",
+    [
+        pytest.param(RUN_ID, {"ended_at": "2026-12-20T10:20:00Z"}, _child_id(1), id="first-run"),
+        pytest.param(OTHER_RUN_ID, {"started_at": "2026-12-20T10:20:05Z"}, _child_id(2), id="second-run"),
+    ],
+)
+def test_two_runs_whose_spawns_share_one_window_are_told_apart_by_tag(tmp_path, run_id, window, child):
+    """Two runs started in one human turn share that turn as their window
+    (the module docstring's limit for orchestrator usage); their children
+    still belong to the run their task names carry."""
+    spawns = [*_spawn(_task("code-reviewer"), _child_id(1), "2026-12-20T10:15:01.000Z"),
+              *_spawn(_task("code-reviewer", OTHER_RUN_ID), _child_id(2), "2026-12-20T10:25:01.000Z")]
+    _write_child(tmp_path, _child_id(1), _task("code-reviewer"), _child_turn("t", 16))
+    _write_child(tmp_path, _child_id(2), _task("code-reviewer", OTHER_RUN_ID), _child_turn("t", 26))
+
+    payload = _measure_run(tmp_path, _orchestrator(spawns), run_id, started=["code-reviewer"], **window)
+
+    assert [row["agent_id"] for row in payload["agent_usage"]] == [child]
+    assert payload["correlation"]["expected_by_agent"] == {"code-reviewer": 1}
+
+
+@pytest.mark.parametrize(
+    "forked,nested,code",
+    [
+        pytest.param(True, False, "agent_forked_context", id="forked"),
+        pytest.param(False, True, "agent_nested_subagent_unmeasured", id="nested"),
+    ],
+)
+def test_a_child_the_reader_cannot_fully_measure_is_measured_from_its_own_entries_and_warns(
+    tmp_path, forked, nested, code
+):
+    """A fork's copy of its parent's history is not its own usage; a
+    child's own children are not read."""
+    body = [child_started(_child_id(9), "/root/code_reviewer/helper", SPAWN_MODEL, "2026-12-20T10:16:03.000Z")]
+    _write_child(tmp_path, _child_id(1), _task("code-reviewer"),
+                 _child_turn("t", 16, body=body if nested else ()), forked=forked)
+
+    payload = _measure_run(tmp_path, _orchestrator(_spawn(_task("code-reviewer"), _child_id(1),
+                                                          "2026-12-20T10:15:01.000Z")),
+                           started=["code-reviewer"])
+
+    assert _row(payload, "code-reviewer")["usage"] == ONE_RESPONSE
+    agent_warnings = [warning["code"] for warning in payload["warnings"] if warning.get("agent") == "code-reviewer"]
+    assert agent_warnings == [code]
+
+
+def _no_rollout(tmp_path, monkeypatch):
+    pass
+
+
+def _rollout_unreadable_once_found(tmp_path, monkeypatch):
+    path = _write_child(tmp_path, _child_id(1), _task("code-reviewer"), _child_turn("t", 16))
+    own_entries = review_rollout.codex_rollout.iter_own_entries
+
+    def refuse_the_child(candidate):
+        if candidate == path:
+            raise PermissionError(13, "Permission denied")
+        return own_entries(candidate)
+
+    monkeypatch.setattr(review_rollout.codex_rollout, "iter_own_entries", refuse_the_child)
+
+
+@pytest.mark.parametrize(
+    "make_missing",
+    [
+        pytest.param(_no_rollout, id="no-rollout"),
+        pytest.param(_rollout_unreadable_once_found, id="unreadable-once-found"),
+    ],
+)
+def test_a_child_whose_rollout_is_gone_is_an_unmeasured_row(tmp_path, monkeypatch, make_missing):
+    make_missing(tmp_path, monkeypatch)
+
+    payload = _measure_run(tmp_path, _orchestrator(_spawn(_task("code-reviewer"), _child_id(1),
+                                                          "2026-12-20T10:15:01.000Z")),
+                           started=["code-reviewer"])
+
+    row = _row(payload, "code-reviewer")
+    assert row["available"] is False
+    assert [row[key] for key in ("usage", "tool_calls", "repository_reads", "termination")] == [None] * 4
+    assert {"code": "agent_transcript_missing", "agent": "code-reviewer"} in payload["warnings"]
+
+
+# The allocating response asks for a child before its usage record; the
+# record and the child's start then come before or after the allocation.
+_ALLOCATING_SPAWN = [_reasoning("2026-12-20T10:31:00.000Z"),
+                     spawn_call(_codex_task_name("code-reviewer"), "2026-12-20T10:31:00.100Z"),
+                     _exec_call("2026-12-20T10:31:00.200Z")]
+_ALLOCATING_START = child_started(_child_id(1), "/root/code_reviewer", SPAWN_MODEL, "2026-12-20T10:31:00.600Z")
+
+
+@pytest.mark.parametrize(
+    "allocating_response",
+    [
+        pytest.param(_ALLOCATING_SPAWN + [_ALLOCATING_RECORD, _ALLOCATING_START] + _ALLOCATING_COMMANDS[1:],
+                     id="record-before-its-commands"),
+        pytest.param(_ALLOCATING_SPAWN + [_ALLOCATING_START] + _ALLOCATING_COMMANDS[1:]
+                     + [_ALLOCATING_RECORD.replace("10:31:00.500", "10:31:03.000")],
+                     id="record-after-its-commands"),
+    ],
+)
+def test_a_spawn_by_the_response_that_allocates_the_next_run_is_not_the_runs(tmp_path, allocating_response):
+    """A bare task name names no run, so only the window keeps the next
+    run's spawn out, in either order of the record."""
+    _write_child(tmp_path, _child_id(1), _codex_task_name("code-reviewer"), _child_turn("t", 32))
+
+    payload = _measure_run(tmp_path, _lines() + _LAST_RESPONSE + allocating_response)
+
+    assert payload["usage"] == _times(ONE_RESPONSE, 3)
+    assert (payload["agent_usage"], payload["correlation"]["expected_by_agent"]) == ([], {})

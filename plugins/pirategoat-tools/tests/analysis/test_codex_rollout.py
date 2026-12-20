@@ -18,25 +18,11 @@ from helpers.codex_rollout_lines import (
     event_line,
     item_line,
     meta_line,
+    subagent_source,
     turn_started,
     usage_record,
     write_lines,
 )
-
-
-def _subagent_source(role="worker", agent_path="/root/child_1", depth=1):
-    return {
-        "subagent": {
-            "thread_spawn": {
-                "parent_thread_id": "thread-root",
-                "depth": depth,
-                "agent_path": agent_path,
-                "agent_nickname": "Fermat the 3rd",
-                "agent_role": role,
-            }
-        }
-    }
-
 
 def test_parses_root_thread_when_source_absent(tmp_path):
     path = tmp_path / "rollout-root.jsonl"
@@ -53,7 +39,7 @@ def test_parses_root_thread_when_source_absent(tmp_path):
 
 def test_parses_subagent_thread(tmp_path):
     path = tmp_path / "rollout-child.jsonl"
-    path.write_text(meta_line(source=_subagent_source()) + "\n")
+    path.write_text(meta_line(source=subagent_source()) + "\n")
 
     meta = codex_rollout.read_thread_meta(path)
 
@@ -146,9 +132,9 @@ def test_filters_by_cwd(tmp_path):
 def test_agent_filter(tmp_path, agent_filter, expected):
     today = date(2026, 8, 22)
     _write_rollout(tmp_path, today, "root", id="root")
-    _write_rollout(tmp_path, today, "w", id="w", source=_subagent_source(role="worker"))
-    _write_rollout(tmp_path, today, "r", id="r", source=_subagent_source(role="code-reviewer"))
-    _write_rollout(tmp_path, today, "e", id="e", source=_subagent_source(role="explorer"))
+    _write_rollout(tmp_path, today, "w", id="w", source=subagent_source(role="worker"))
+    _write_rollout(tmp_path, today, "r", id="r", source=subagent_source(role="code-reviewer"))
+    _write_rollout(tmp_path, today, "e", id="e", source=subagent_source(role="explorer"))
 
     found = codex_rollout.discover_threads(tmp_path, since_days=7, today=today, now=DISCOVERY_NOW, agent=agent_filter)
 
@@ -160,9 +146,9 @@ def test_skips_active_subagents_but_keeps_their_finished_siblings(tmp_path):
     today = date(2026, 8, 22)
     _write_rollout(tmp_path, today, "root", id="root")
     _write_rollout(tmp_path, today, "active", mtime=DISCOVERY_NOW, id="active",
-                   source=_subagent_source(agent_path="/root/a"))
+                   source=subagent_source(agent_path="/root/a"))
     _write_rollout(tmp_path, today, "finished", id="finished",
-                   source=_subagent_source(agent_path="/root/b"))
+                   source=subagent_source(agent_path="/root/b"))
 
     stats = codex_rollout.DiscoveryStats()
     found = codex_rollout.discover_threads(tmp_path, since_days=7, today=today, now=DISCOVERY_NOW, stats=stats)
@@ -185,7 +171,7 @@ def test_a_live_root_still_carries_its_finished_subagents(tmp_path):
     """
     today = date(2026, 8, 22)
     _write_rollout(tmp_path, today, "live-root", mtime=DISCOVERY_NOW, id="live-root")
-    _write_rollout(tmp_path, today, "done-child", id="done-child", source=_subagent_source())
+    _write_rollout(tmp_path, today, "done-child", id="done-child", source=subagent_source())
 
     stats = codex_rollout.DiscoveryStats()
     found = codex_rollout.discover_threads(tmp_path, since_days=7, today=today, now=DISCOVERY_NOW, stats=stats)
@@ -331,7 +317,7 @@ def test_build_tree_groups_children_under_parents(tmp_path):
     for name, agent_path in specs:
         overrides = {"id": name}
         if agent_path:
-            overrides["source"] = _subagent_source(agent_path=agent_path)
+            overrides["source"] = subagent_source(agent_path=agent_path)
         _write_rollout(tmp_path, today, name, **overrides)
 
     metas = codex_rollout.discover_threads(tmp_path, since_days=7, today=today, now=DISCOVERY_NOW)
@@ -351,7 +337,7 @@ def test_threads_are_excluded_when_their_session_is_not_rooted_in_the_window(tmp
     today = date(2026, 8, 22)
     _write_rollout(
         tmp_path, today, "stray", id="stray", session_id="elsewhere",
-        source=_subagent_source(agent_path="/root/gone/x"),
+        source=subagent_source(agent_path="/root/gone/x"),
     )
     _write_rollout(tmp_path, today, "rooted", id="rooted", session_id="here")
 
@@ -368,7 +354,7 @@ def test_a_rooted_session_keeps_subagents_of_any_age(tmp_path):
     """Once a session is rooted in the window, its whole tree comes along."""
     today = date(2026, 8, 22)
     _write_rollout(tmp_path, today - timedelta(days=6), "root", id="root")
-    _write_rollout(tmp_path, today, "late-child", id="late-child", source=_subagent_source())
+    _write_rollout(tmp_path, today, "late-child", id="late-child", source=subagent_source())
 
     metas = codex_rollout.discover_threads(tmp_path, since_days=7, today=today, now=DISCOVERY_NOW)
 
@@ -389,7 +375,7 @@ def test_resumes_do_not_split_a_session(tmp_path):
     _write_rollout(tmp_path, today, "resume-2", mtime=base + 200, id="r2", session_id="sess-1")
     _write_rollout(
         tmp_path, today, "child", mtime=base + 50, id="kid", session_id="sess-1",
-        source=_subagent_source(),
+        source=subagent_source(),
     )
 
     metas = codex_rollout.discover_threads(tmp_path, since_days=7, today=today, now=DISCOVERY_NOW)
@@ -445,7 +431,7 @@ def test_build_tree_does_not_merge_separate_sessions(tmp_path):
             f"{session}-child",
             id=f"{session}-child",
             session_id=session,
-            source=_subagent_source(agent_path="/root/worker_1"),
+            source=subagent_source(agent_path="/root/worker_1"),
         )
 
     metas = codex_rollout.discover_threads(tmp_path, since_days=7, today=today, now=DISCOVERY_NOW)

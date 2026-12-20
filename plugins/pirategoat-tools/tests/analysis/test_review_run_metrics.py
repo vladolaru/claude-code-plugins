@@ -274,7 +274,7 @@ def test_sanitizer_token_grammar_and_error_cap_match_the_transcript_producer():
 
 # Every module that writes a warning code into the transcript payload: the
 # shared assembly and each session source.
-_TRANSCRIPT_READER_MODULES = ("review_transcript.py", "run_payload.py")
+_TRANSCRIPT_READER_MODULES = ("review_transcript.py", "run_payload.py", "review_rollout.py")
 
 
 def test_warning_allowlist_covers_transcript_emitted_codes():

@@ -237,6 +237,8 @@ _FIXED_WARNING_CODES = {
     "synthesis_dispatch_before_marker",
     "agent_api_error",
     "synthesis_redispatch",
+    "agent_forked_context",
+    "agent_nested_subagent_unmeasured",
 }
 _SUMMARY_FIELDS = (
     "total_duration_ms",
