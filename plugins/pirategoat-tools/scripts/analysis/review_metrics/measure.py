@@ -1198,7 +1198,7 @@ def _budget_utilization(measured: dict[str, Any]) -> dict[str, Any] | None:
     manifest's projected agent-start lifecycle (`agent_start`'s existing
     telemetry key — see telemetry.py:139/364-388), and `tool_calls` from
     the transcript enrichment's per-agent usage rows (already counted by
-    `review_transcript.py`'s `_analyze_entries`). Neither fact needed a
+    `run_payload.py`'s `analyze_calls`). Neither fact needed a
     new transport; this function is the first thing to read them
     together.
 
@@ -1212,7 +1212,7 @@ def _budget_utilization(measured: dict[str, Any]) -> dict[str, Any] | None:
     First-VALID-occurrence-wins per agent name, same rule as
     `_budget_target_by_agent` and for the same reason: `agent_usage` is
     keyed per CORRELATED DISPATCH, not per agent identity —
-    `review_transcript.py`'s own correlation comment says retries remain
+    `run_payload.py`'s own correlation comment says retries remain
     visible as separate entries — so a retried agent can appear twice
     with two different `tool_calls` counts. Without a dedup here, that
     agent would emit two rows and double-weight `median_pct`/`min_pct`/

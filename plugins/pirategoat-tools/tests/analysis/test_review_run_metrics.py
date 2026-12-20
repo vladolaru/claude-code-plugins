@@ -272,25 +272,30 @@ def test_sanitizer_token_grammar_and_error_cap_match_the_transcript_producer():
     assert sanitize._MAX_API_ERRORS == transcript._MAX_API_ERRORS
 
 
+# Every module that writes a warning code into the transcript payload: the
+# shared assembly and each session source.
+_TRANSCRIPT_READER_MODULES = ("review_transcript.py", "run_payload.py")
+
+
 def test_warning_allowlist_covers_transcript_emitted_codes():
-    """Every warning code review_transcript.py can emit must survive
+    """Every warning code the transcript readers can emit must survive
     sanitization — a dropped code erases the diagnostic while the affected
     metric families still degrade, leaving unexplained partial reports."""
-    source = (
-        PLUGIN_ROOT / "scripts" / "analysis" / "review_transcript.py"
-    ).read_text()
-    emitted = {
-        value.value
-        for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.Dict)
-        for key, value in zip(node.keys, node.values)
-        if isinstance(key, ast.Constant)
-        and key.value == "code"
-        and isinstance(value, ast.Constant)
-        and isinstance(value.value, str)
-    }
+    emitted = set()
+    for module in _TRANSCRIPT_READER_MODULES:
+        source = (PLUGIN_ROOT / "scripts" / "analysis" / module).read_text()
+        emitted |= {
+            value.value
+            for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Dict)
+            for key, value in zip(node.keys, node.values)
+            if isinstance(key, ast.Constant)
+            and key.value == "code"
+            and isinstance(value, ast.Constant)
+            and isinstance(value.value, str)
+        }
 
-    assert emitted, "expected review_transcript.py to emit warning codes"
+    assert emitted, "expected the transcript readers to emit warning codes"
     warnings = [{"code": code} for code in sorted(emitted)]
     assert set(sanitize._sanitize_warnings(warnings)) == emitted
 

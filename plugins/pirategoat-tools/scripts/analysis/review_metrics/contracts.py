@@ -324,8 +324,8 @@ _ANSI_ESCAPE_RE = re.compile(
 
 
 def _parse_time(value: object) -> datetime | None:
-    # Keep byte-for-byte aligned with review_transcript._aware_timestamp —
-    # the standalone transcript parser cannot import this package, so the
+    # Keep byte-for-byte aligned with run_payload._aware_timestamp —
+    # the standalone transcript readers cannot import this package, so the
     # two bodies are mirrored deliberately. A divergence makes the same
     # boundary timestamp valid evidence in one module and a gap in the other.
     if not isinstance(value, str) or not value:

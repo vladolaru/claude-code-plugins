@@ -82,6 +82,7 @@ tests/
 │   ├── test_codex_session_scripts.py # Codex session analyzer/metrics CLI tests
 │   ├── test_review_run_metrics.py    # review_run_metrics.py / review_metrics/ package tests
 │   ├── test_review_transcript.py     # Privacy-preserving transcript enrichment tests
+│   ├── test_run_payload.py           # The payload assembly driven by a fake session source
 │   ├── test_session_analyzer.py      # Session analyzer tests
 │   ├── test_session_metrics.py       # Session metrics extraction tests
 │   └── test_usage_snapshot.py        # Durable token-usage snapshot CLI tests
@@ -748,6 +749,7 @@ The full plugin suite runs in about a minute (`pytest plugins/pirategoat-tools/t
 | `scripts/analysis/session_metrics.py` | `pytest plugins/pirategoat-tools/tests/analysis/test_session_metrics.py plugins/pirategoat-tools/tests/analysis/test_review_transcript.py -v` (agent metadata is authoritative before transcript inference, and both callers use the public one-parser usage wrapper) |
 | `scripts/analysis/session_analyzer.py` | `pytest plugins/pirategoat-tools/tests/analysis/test_session_analyzer.py -v` |
 | `scripts/analysis/review_transcript.py` | `pytest plugins/pirategoat-tools/tests/analysis/test_review_transcript.py plugins/pirategoat-tools/tests/analysis/test_session_metrics.py -v` (`usage_summary_for_transcript()` is the public one-parser token wrapper; agent_usage rows carry `repository_reads`, `patch_lines`, `patch_lines_read` and `in_scope_reads`, which usage_snapshot.py carries into the manifest and step 9 reads (`repository_reads` only)) |
+| `scripts/analysis/run_payload.py` | `pytest plugins/pirategoat-tools/tests/analysis/test_run_payload.py plugins/pirategoat-tools/tests/analysis/test_review_transcript.py plugins/pirategoat-tools/tests/analysis/test_review_run_metrics.py -v` (the assembly and the call analysis run through the Claude Code source; `test_review_run_metrics.py` scans the reader modules for warning codes the sanitizer must keep) |
 | `scripts/analysis/shell_reads.py` | `pytest plugins/pirategoat-tools/tests/analysis/test_review_transcript.py -v` (the read detector's tests run through the Claude Code reader, which imports it) |
 | `scripts/analysis/review_run_metrics.py` or `scripts/analysis/review_metrics/*.py` | `pytest plugins/pirategoat-tools/tests/analysis/test_review_run_metrics.py plugins/pirategoat-tools/tests/review/test_review_run_fixtures.py -v` |
 | `scripts/analysis/codex_rollout.py` | `pytest plugins/pirategoat-tools/tests/analysis/test_codex_rollout.py -v` |

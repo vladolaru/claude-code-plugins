@@ -146,7 +146,7 @@ def _safe_string(value: object) -> str | None:
     return value if len(value) <= 4096 else None
 
 
-# Mirrors review_transcript.py's producer-side token grammar and API-error
+# Mirrors run_payload.py's producer-side token grammar and API-error
 # cap exactly: a stop reason or an API error kind is a short lowercase
 # identifier the harness writes, never reclassified here either, and the
 # error list is already bounded at the producer. The run's host and the

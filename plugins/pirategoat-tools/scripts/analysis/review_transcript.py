@@ -1,35 +1,73 @@
 #!/usr/bin/env python3
-"""Privacy-preserving enrichment for review pipeline transcripts."""
+"""Privacy-preserving enrichment for review pipeline transcripts: the
+Claude Code session source.
+
+Everything here knows Claude Code's transcript format: turning entries
+into call records (pairing results, result states, failure categories,
+structured success shapes), the streamed-response de-duplication by
+`message.id`, the human-prompt and run-window bounding of a JSONL file,
+dispatch correlation, `_termination`, `ClaudeRunSource` and
+`enrich_run_transcript()`, its entry point. The payload itself is built
+by `run_payload.assemble_run_payload()`, and the host-neutral analysis
+lives in `run_payload.py` and `shell_reads.py`, which import nothing
+from here. `usage_summary_for_transcript()` is the public token-count
+wrapper.
+"""
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
 import shlex
 import sys
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable, Iterator
 
 _ANALYSIS_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _ANALYSIS_DIR)
-# Sibling package in scripts/review — the poll program declares the line
-# its status render always carries, so a reformat there cannot silently
-# turn every contractual poll back into a recorded tool failure.
+# scripts/, for the repository-boundary authority.
 sys.path.insert(0, os.path.dirname(_ANALYSIS_DIR))
-from review.agents_status import STATUS_ENVELOPE_PREFIX  # noqa: E402
-from review.reviewer_lifecycle import scoped_diff_path  # noqa: E402
-from review.reviewer_names import derive_reviewer_name  # noqa: E402
 from containment import contains  # noqa: E402
-from shell_reads import (  # noqa: E402
-    _UNRESOLVED_PATH,
-    _bash_read_line_ranges,
-    _bash_read_paths,
-    _sole_simple_command,
+# The host-neutral base modules. They import nothing from this module, so
+# the exact-path loader in review_metrics/contracts.py and every test that
+# loads this file by path get one copy of each.
+from run_payload import (  # noqa: E402
+    _MAX_API_ERRORS,
+    _NON_SCOPE_COMPARABLE_AGENTS,
+    _REPO_REVIEWER_INSTANCE_RE,
+    _RUN_ALLOCATION,
+    _SAFE_ID,
+    Dispatch,
+    SessionFacts,
+    _add_usage,
+    _aware_timestamp,
+    _empty_usage,
+    _is_poll_outcome,
+    _operation,
+    _run_window,
+    _safe_token,
+    analyze_calls,
+    assemble_run_payload,
+    unavailable,
+    usage_by_step,
 )
+from shell_reads import _UNRESOLVED_PATH  # noqa: E402
+# Re-exported: these moved to the base modules, and other modules and
+# tests still read them through this one (`cohort.py` reads
+# EXPECTED_EXIT_CATEGORIES from the module `contracts._transcript_contract`
+# loads; `session_analyzer.py` imports parse_builder_envelope from here).
+from run_payload import (  # noqa: E402,F401
+    _SAFE_TOKEN,
+    _SCOPE_EXEMPT_REVIEWERS,
+    EXPECTED_EXIT_CATEGORIES,
+    _file_target,
+    _manifest_step_timeline,
+    parse_builder_envelope,
+)
+from shell_reads import _bash_read_paths  # noqa: E402,F401
 
 
 _USAGE_FIELDS = (
@@ -38,18 +76,12 @@ _USAGE_FIELDS = (
     "cache_read_input_tokens",
     "output_tokens",
 )
-_SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
 # Claude Code reports context-window variants with a bracketed suffix
 # (e.g. "claude-opus-5[1m]"), verified against real transcripts. Admit ONE
 # optional tag of safe characters and keep it: the tag names a distinct
 # variant the API actually resolved, so stripping it would misreport
 # attribution. Rejecting it nulled the model for every Opus-tier dispatch.
 _SAFE_MODEL = re.compile(r"^claude-[a-z0-9][a-z0-9._-]{0,119}(\[[a-z0-9._-]{1,16}\])?$")
-# Raw harness tokens retained verbatim: a stop reason or an API error kind
-# is a short lowercase identifier the harness writes; anything else is not
-# retained, never "cleaned". Grouping by these values is the reader's job.
-_SAFE_TOKEN = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
-_MAX_API_ERRORS = 20
 # The harness appends its trailer as a LINE-ANCHORED
 # "agentId: <id> (use SendMessage ...)" near the end of the result text
 # (verified against real transcripts). Anchor to line starts and take the
@@ -66,61 +98,13 @@ _FAILURE_SIGNATURES = (
     ("<tool_use_error>", "tool_use_error"),
     ("api error", "api_error"),
 )
-# Categories a call is LISTED under but never counted a fault: an
-# instrument of the pipeline's own reporting its contractual non-zero
-# exit. This module owns the list; `review_metrics/cohort.py` reads it to
-# keep those entries out of its failure totals, so a reader still sees
-# them by category without mistaking them for breakage.
-EXPECTED_EXIT_CATEGORIES = frozenset({"poll_outcome"})
-# `agents_status.py` exits 2 for "some agents still running or not
-# dispatched" and 3 for "--wait expired" by contract (its docstring, which
-# the step-7 briefing and the Codex adapter read); 0 is ALL_DONE and 1 is
-# a real error. The harness marks EVERY non-zero Bash exit `is_error`, so
-# before this every poll in a waiting window was recorded as a tool
-# failure — 23 of the 31 failures the two 2026-09-10 field runs recorded.
-# The name and the code alone do not settle it: argparse and the Python
-# launcher both answer a broken invocation of this same program with 2,
-# so the exemption also requires the status render itself.
-_POLL_PROGRAM = "agents_status.py"
-_POLL_OUTCOME_EXIT_CODES = frozenset({2, 3})
-_PYTHON_PROGRAMS = frozenset({"python", "python3"})
 # The harness frames a failed Bash result as `Exit code <n>` on the FIRST
 # line, ahead of the command's own output, and gives it a plain-string
 # `toolUseResult`; no recorded transcript carries a structured exit code
 # for Bash. Reading line one is reading the harness's framing, never the
 # command's stdout — and only for a result the harness already flagged.
 _HARNESS_EXIT_LINE = re.compile(r"Exit code (\d{1,3})")
-_SAFE_TOOL_NAMES = {
-    "Agent",
-    "Task",
-    "Bash",
-    "Read",
-    "Write",
-    "Edit",
-    "Glob",
-    "Grep",
-}
 _SHELL_OPERATORS = {";", "&", "&&", "|", "||", "<", ">", "<<", ">>"}
-# The canonical one-shot builder envelope bootstrap mandates: these
-# assignments, in any order, before `python3 <<PY` on the first line. The
-# four required names are the envelope's stable identity — every generation
-# of bootstrap has emitted all of them. The optional names are historical
-# measurement only: transcripts are immutable, and a reader that stops
-# recognizing a recorded generation reports a measured false for a save that
-# demonstrably happened.
-_BUILDER_ENV_REQUIRED = frozenset({
-    "PIRATEGOAT_PLUGIN_ROOT",
-    "PIRATEGOAT_OUTPUT_DIR",
-    "PIRATEGOAT_REVIEWER_NAME",
-    "PIRATEGOAT_PR_ID",
-})
-_BUILDER_ENV_OPTIONAL = frozenset({
-    "PIRATEGOAT_PLUGIN_VERSION",
-    "PIRATEGOAT_REVIEW_BUDGET",
-})
-_BUILDER_ENV_NAMES = _BUILDER_ENV_REQUIRED | _BUILDER_ENV_OPTIONAL
-# A shell variable assignment, as opposed to a token that merely contains "=".
-_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # Both current and legacy names of the subagent dispatch tool. Dispatch
 # anomalies (dangling, malformed, duplicated calls) are the correlation
 # machinery's domain — every unresolved-evidence carve-out must exempt both.
@@ -139,42 +123,6 @@ _DISPATCH_TOOL_NAMES = frozenset({"Agent", "Task"})
 _EVIDENCE_TOOL_NAMES = frozenset(
     {"Read", "Write", "Edit", "Grep", "Glob", "Bash"}
 )
-_NON_SCOPE_COMPARABLE_AGENTS = frozenset(
-    {"review-reconciliator", "decision-reviewer", "critic"}
-)
-# Regular reviewers with no registry domain: they discover their own scope
-# (mutation testing), so their reads have no in/out-of-scope partition to
-# compare against — but they remain regular reviewers for builder metrics
-# and the regular evidence-completeness family.
-_SCOPE_EXEMPT_REVIEWERS = frozenset({"tests-mutation-reviewer"})
-# Producer-defined identity shape for repo-contributed reviewer instances:
-# plan_dispatch names every synthetic adapter dispatch f"repo-{id}-reviewer"
-# with a lowercase-ASCII-kebab id (review_config._valid_id — the same
-# producer agent-name contract telemetry and the metrics sanitizers
-# enforce), and the "-reviewer" suffix is load-bearing. Instances are
-# dynamic, so they can never appear in the static registry set —
-# recognition is by this shape. The template "repo-reviewer-adapter"
-# itself never acts as a reviewer.
-_REPO_REVIEWER_INSTANCE_RE = re.compile(r"repo-[a-z0-9-]+-reviewer")
-
-
-def _is_recognized_reviewer(name: str, recognized_agents: set[str]) -> bool:
-    """Registry/synthesis identity, or a valid repo-reviewer instance."""
-    return name in recognized_agents or bool(
-        _REPO_REVIEWER_INSTANCE_RE.fullmatch(name)
-    )
-
-
-# The reads partition routes by THIS set, not by synthesis identity alone:
-# scope-exempt reviewers' self-discovered reads land in the
-# non-scope-comparable bucket. Read-family completeness must use the same
-# set as the routing, or a damaged scope-exempt transcript degrades the
-# scope-comparable family while its own bucket reports complete.
-_NON_SCOPE_COMPARABLE_READ_AGENTS = (
-    _NON_SCOPE_COMPARABLE_AGENTS | _SCOPE_EXEMPT_REVIEWERS
-)
-_OBSERVED_READS_SCHEMA = 2
-
 # The Read tool's line count when a call names no limit: its documented
 # default, the same number bootstrap's BRIEFING_READ_LINE_LIMIT holds.
 _READ_TOOL_DEFAULT_LIMIT = 2000
@@ -206,49 +154,6 @@ def _read_jsonl(path: str | Path) -> tuple[list[dict[str, Any]], bool]:
 def iter_jsonl(path: str | Path) -> Iterator[dict[str, Any]]:
     """Yield object-valued JSONL records, skipping damaged lines."""
     yield from _read_jsonl(path)[0]
-
-
-def _aware_timestamp(value: object) -> datetime | None:
-    """Parse one timezone-aware ISO timestamp into UTC.
-
-    Claude Code writes "Z"-suffixed timestamps, which fromisoformat() only
-    accepts from Python 3.11 — normalize like the metrics contract parser
-    so 3.10 does not discard every timestamped record as a gap.
-
-    Keep byte-for-byte aligned with review_metrics.contracts._parse_time —
-    this standalone module cannot import that package, so the two bodies
-    are mirrored deliberately. A divergence makes the same boundary
-    timestamp valid evidence in one module and a gap in the other.
-    """
-    if not isinstance(value, str) or not value:
-        return None
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        return None
-    try:
-        return parsed.astimezone(timezone.utc)
-    except (OverflowError, ValueError):
-        return None
-
-
-def _run_window(
-    manifest: dict[str, Any],
-) -> tuple[datetime, datetime | None] | None:
-    """Return the manifest's valid inclusive run window."""
-    run = manifest.get("run") if isinstance(manifest, dict) else None
-    if not isinstance(run, dict):
-        return None
-    started_at = _aware_timestamp(run.get("started_at"))
-    raw_end = run.get("ended_at")
-    ended_at = None if raw_end is None else _aware_timestamp(raw_end)
-    if started_at is None or (raw_end is not None and ended_at is None):
-        return None
-    if ended_at is not None and ended_at < started_at:
-        return None
-    return started_at, ended_at
 
 
 def _bounded_jsonl_entries(
@@ -380,15 +285,6 @@ def _bounded_jsonl_entries(
     except OSError:
         parse_gap = True
     return entries, parse_gap, time_gap
-
-
-# Every pirategoat run (a review, a branch review, an iterative review, a
-# runtime test) gets its directory from one of these two `run_paths.py`
-# commands, issued by the orchestrator before the run's first step. The
-# match is on the command's text, which the one-line form the commands and
-# the skill document always satisfies; a form it misses leaves the window
-# closing at the next human prompt, as before.
-_RUN_ALLOCATION = re.compile(r"run_paths\.py[\"']?\s+allocate(?:-pr-test)?(?![\w-])")
 
 
 def _message_id(entry: dict[str, Any]) -> str | None:
@@ -1333,16 +1229,6 @@ def correlate_run_agents(
     )
 
 
-def _empty_usage() -> dict[str, int]:
-    return {
-        "input_tokens": 0,
-        "cache_creation_input_tokens": 0,
-        "cache_read_input_tokens": 0,
-        "effective_input_tokens": 0,
-        "output_tokens": 0,
-    }
-
-
 # Sentinel distinguishing "entry carries corrupted usage" from "entry has
 # no usage" (None) — a fractional, negative, or non-numeric token count is
 # damaged evidence, not a value to truncate into a fabricated exact total.
@@ -1383,10 +1269,6 @@ def _entry_usage(entry: dict[str, Any]) -> dict[str, int] | None:
     return usage
 
 
-def _safe_token(value: object) -> str | None:
-    return value if isinstance(value, str) and _SAFE_TOKEN.fullmatch(value) else None
-
-
 def _termination(entries: Iterable[dict[str, Any]]) -> dict[str, Any]:
     """How the transcript ended, in the harness's own words.
 
@@ -1422,11 +1304,6 @@ def _termination(entries: Iterable[dict[str, Any]]) -> dict[str, Any]:
         "api_errors": api_errors,
         "last_stop_reason": last_stop_reason,
     }
-
-
-def _add_usage(target: dict[str, int], addition: dict[str, int]) -> None:
-    for key in target:
-        target[key] += addition.get(key, 0)
 
 
 def _usage_summary(
@@ -1485,149 +1362,6 @@ def usage_summary_for_transcript(path: str | Path) -> dict[str, Any]:
     }
 
 
-def _opaque_target(value: object) -> str:
-    if not isinstance(value, str) or not value:
-        return "none"
-    digest = hashlib.sha256(value.encode("utf-8", errors="replace")).hexdigest()[:16]
-    return f"opaque:{digest}"
-
-
-def parse_builder_envelope(command: object) -> dict[str, str] | None:
-    """Return the artifact identity a pipeline-owned builder save declares.
-
-    The envelope's assignments are the whole recognition. The program they
-    prefix is the reviewer's own — a heredoc, a scratch file written a line
-    earlier in the same command, `-` on stdin — and session analysis reads
-    the artifact the envelope names rather than inferring what the program
-    would have written, so nothing here has to model Python or care which
-    line the reviewer ran it on. Only the shape is fixed: a run of
-    `NAME=VALUE` assignments carrying every required name and no foreign
-    one, immediately followed by `python3`.
-    """
-    if not isinstance(command, str):
-        return None
-    for line in command.splitlines():
-        try:
-            tokens = shlex.split(line)
-        except ValueError:
-            continue
-        env: dict[str, str] = {}
-        for token in tokens:
-            name, separator, value = token.partition("=")
-            if separator == "=" and _ENV_NAME.fullmatch(name):
-                if name in env:
-                    env = {}
-                    break
-                env[name] = value
-                continue
-            if (
-                token == "python3"
-                and env
-                and _BUILDER_ENV_REQUIRED <= set(env) <= _BUILDER_ENV_NAMES
-            ):
-                return {
-                    "output_dir": env["PIRATEGOAT_OUTPUT_DIR"],
-                    "reviewer": env["PIRATEGOAT_REVIEWER_NAME"],
-                }
-            env = {}
-    return None
-
-
-def _file_target(value: object, repo_root: str | Path) -> str:
-    """Hash a file path in canonical repo-relative form when possible.
-
-    A failed operation on a repo-relative path and its successful retry on
-    the equivalent absolute path (or "./"-prefixed form) must hash to the
-    same opaque target, or the recovery scan reports the failure as
-    unrecovered.
-    """
-    if isinstance(value, str) and value and "\x00" not in value:
-        candidate = os.path.normpath(value)
-        root = os.path.normpath(str(repo_root)) if str(repo_root) else ""
-        if root and os.path.isabs(candidate):
-            if candidate == root:
-                candidate = "."
-            elif candidate.startswith(root + os.sep):
-                candidate = os.path.relpath(candidate, root)
-        return _opaque_target(candidate)
-    return _opaque_target(value)
-
-
-def _operation(
-    call: dict[str, Any], repo_root: str | Path = ""
-) -> tuple[str, str]:
-    name = call["name"]
-    tool_input = call["input"]
-    if name == "Write":
-        return "write", _file_target(tool_input.get("file_path"), repo_root)
-    if name == "Read":
-        return "read", _file_target(tool_input.get("file_path"), repo_root)
-    if name == "Edit":
-        return "edit", _file_target(tool_input.get("file_path"), repo_root)
-    if name == "Bash":
-        command = tool_input.get("command")
-        return (
-            (
-                "builder_output_attempt"
-                if parse_builder_envelope(command) is not None
-                else "bash"
-            ),
-            _opaque_target(command),
-        )
-    safe_name = name.lower() if name in _SAFE_TOOL_NAMES else "other"
-    return safe_name, "none"
-
-
-def _normalize_repo_path(path: object, repo_root: Path) -> str | None:
-    if not isinstance(path, str) or not path or "\x00" in path:
-        return None
-    candidate = Path(path).expanduser()
-    candidate = candidate if candidate.is_absolute() else repo_root / candidate
-    try:
-        resolved = candidate.resolve(strict=False)
-        relative = resolved.relative_to(repo_root.resolve(strict=False))
-    except (OSError, ValueError):
-        return None
-    if not relative.parts or any(part in {".", ".."} for part in relative.parts):
-        return None
-    if resolved.is_dir():
-        # A directory is never a file read: `rg pattern src/` walks it.
-        return None
-    return relative.as_posix()
-
-
-def _names_poll_program(tokens: list[str]) -> bool:
-    """Whether these tokens run `agents_status.py`, directly or via Python."""
-    if os.path.basename(tokens[0]) == _POLL_PROGRAM:
-        return True
-    return (
-        os.path.basename(tokens[0]) in _PYTHON_PROGRAMS
-        and len(tokens) > 1
-        and os.path.basename(tokens[1]) == _POLL_PROGRAM
-    )
-
-
-def _is_poll_outcome(command: object, result: dict[str, Any]) -> bool:
-    """Whether a failed Bash call is one of `agents_status.py`'s
-    contractual non-zero outcomes rather than a fault.
-
-    Recognition is the named program, the exit codes its docstring
-    defines, AND the status envelope it prints — the way
-    `parse_builder_envelope` recognizes the builder by its envelope rather
-    than by prose. The envelope is load-bearing, not belt-and-braces: a
-    misspelled flag and a missing script path both exit 2 from this very
-    program, and exempting those would report a broken invocation as zero
-    failures. Every 0/2/3 exit renders the status first, so its presence
-    is what separates "it polled and said so" from "it never ran".
-    """
-    if _exit_code(result) not in _POLL_OUTCOME_EXIT_CODES:
-        return False
-    tokens = _sole_simple_command(command)
-    if tokens is None or not _names_poll_program(tokens):
-        return False
-    return STATUS_ENVELOPE_PREFIX in _result_text(result)
-
-
 def _entry_cwd(entry: dict[str, Any], repo_root: Path) -> str | None:
     """The shell's directory when this entry's call was issued, repo-relative.
 
@@ -1653,84 +1387,90 @@ def _entry_cwd(entry: dict[str, Any], repo_root: Path) -> str | None:
     return "" if text == "." else text
 
 
-def _reviewer_patch(output_dir: str, agent: str) -> tuple[str, int] | None:
-    """The reviewer's scoped-diff file and its line count as the Read tool
-    numbers lines, or None when it has none: no output directory, an agent
-    with no scope of its own, or a scope that fetched no diff."""
-    if not output_dir or agent in _NON_SCOPE_COMPARABLE_READ_AGENTS:
-        return None
-    path = os.path.abspath(scoped_diff_path(output_dir, derive_reviewer_name(agent)))
-    try:
-        text = Path(path).read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
-    lines = text.split("\n")
-    if lines and lines[-1] == "":
-        lines.pop()
-    return path, len(lines)
+def _read_range(tool_input: dict[str, Any]) -> tuple[int, int]:
+    """The first line and the line count a Read call asked for: its 1-based
+    `offset`, and its `limit` or the tool's default when it names none."""
+    offset = tool_input.get("offset")
+    limit = tool_input.get("limit")
+    start = offset if type(offset) is int and offset > 1 else 1
+    count = limit if type(limit) is int and limit > 0 else _READ_TOOL_DEFAULT_LIMIT
+    return start, count
 
 
-def _patch_lines_read(
-    analyzed_calls: list[dict[str, Any]],
-    entries: list[dict[str, Any]],
-    repo: Path,
-    patch: tuple[str, int] | None,
-) -> int | None:
-    """How many of the scoped diff's lines the agent's successful reads
-    covered, by any route.
+def _unmeasured_record(
+    name: str = "", tool_input: dict[str, Any] | None = None, dispatch: bool = False
+) -> dict[str, Any]:
+    """A call record for an issued call that cannot be measured."""
+    return {
+        "name": name,
+        "input": tool_input if tool_input is not None else {},
+        "state": "unmeasured",
+        "dispatch": dispatch,
+        "category": None,
+        "detector": None,
+        "cwd": None,
+        "output": None,
+        "read_range": None,
+    }
 
-    A Read call covers its `offset`/`limit` range (1-based; no limit is the
-    tool's default). A certified shell read of the file (the read detector's
-    `_bash_read_paths`, including a short pipe its output certifies) covers
-    the line range it names (`_bash_read_line_ranges`), clipped to the
-    file, and all of it when it names none or the command is not fully
-    recognised. A Read that came back partial is counted in full: the
-    ranges bootstrap names are sized to come back whole.
+
+def _call_records(
+    entries: list[dict[str, Any]], repo: Path
+) -> list[dict[str, Any]]:
+    """The entries' tool calls as call records (`run_payload`'s docstring).
+
+    Everything read from a Claude Code result is decided here: the pairing
+    of a call with its one result, its state and a failure's category and
+    detector (`_result_state`), the poll-outcome exemption, the shell's
+    directory from the entry's `cwd`, a Bash call's output text, and the
+    lines a Read asked for. `repo` is the resolved repository root.
     """
-    if patch is None:
-        return None
-    path, line_count = patch
-    target = os.path.realpath(path)
-    covered: set[int] = set()
-    for item in analyzed_calls:
-        if item["state"] != "success":
+    calls, malformed_calls = _tool_calls(entries)
+    results = _tool_results(entries)
+    call_counts = Counter(call["id"] for call in calls)
+    result_by_id = _paired_results(calls, results)
+    records: list[dict[str, Any]] = []
+    for call in calls:
+        dispatch = call["name"] in _DISPATCH_TOOL_NAMES
+        if call_counts[call["id"]] != 1:
+            records.append(_unmeasured_record(call["name"], call["input"], dispatch))
             continue
-        call = item["call"]
-        if call["name"] == "Read":
-            file_path = call["input"].get("file_path")
-            if not isinstance(file_path, str) or os.path.realpath(file_path) != target:
-                continue
-            offset = call["input"].get("offset")
-            limit = call["input"].get("limit")
-            start = offset if type(offset) is int and offset > 1 else 1
-            count = limit if type(limit) is int and limit > 0 else _READ_TOOL_DEFAULT_LIMIT
-            covered.update(range(start, min(start + count, line_count + 1)))
-        elif call["name"] == "Bash":
-            ranges = _bash_read_line_ranges(
-                call["input"].get("command"),
-                repo,
-                _entry_cwd(entries[call["index"]], repo),
-                item["output"],
+        operation, _ = _operation(call)
+        result = result_by_id.get(call["id"])
+        state, category, detector = _result_state(
+            result, call["name"], operation
+        )
+        if (
+            state == "failure"
+            and call["name"] == "Bash"
+            and _is_poll_outcome(
+                call["input"].get("command"), _exit_code(result), _result_text(result)
             )
-            # The detector returns absolute and `~/` operands unchanged
-            # and a relative one against the shell's repo-relative cwd, so
-            # each resolves the way `_normalize_repo_path` resolves a Read's
-            # own candidates. Run directories live under $HOME
-            # (~/.pirategoat-tools), outside the repo: the absolute path the
-            # briefing names, or its `~/` spelling, is the route that
-            # matters; a relative operand matches only a patch inside the
-            # repo, and a `cd` into the run directory is not followed.
-            for operand, line_ranges in ranges.items():
-                operand = os.path.expanduser(operand)
-                resolved = os.path.realpath(
-                    operand if os.path.isabs(operand) else repo / operand
-                )
-                if resolved != target:
-                    continue
-                for start, end in line_ranges or [(1, None)]:
-                    last = line_count if end is None else min(end, line_count)
-                    covered.update(range(start, last + 1))
-    return len(covered)
+        ):
+            # A poll saying "still running" is the instrument working, not
+            # the call failing. It stays in the list under its own category
+            # and out of the counted totals.
+            category = "poll_outcome"
+        bash = call["name"] == "Bash"
+        records.append(
+            {
+                "name": call["name"],
+                "input": call["input"],
+                # `_result_state` names unresolved evidence "unknown".
+                "state": "unresolved" if state == "unknown" else state,
+                "dispatch": dispatch,
+                "category": category,
+                "detector": detector,
+                "cwd": _entry_cwd(entries[call["index"]], repo) if bash else None,
+                # For the read detector's check only; never returned.
+                "output": _shell_output(result) if bash else None,
+                "read_range": _read_range(call["input"]) if call["name"] == "Read" else None,
+            }
+        )
+    # Malformed tool_use blocks were issued calls that can never be paired
+    # or classified; `_tool_calls` already left out malformed dispatches.
+    records.extend(_unmeasured_record() for _ in range(malformed_calls))
+    return records
 
 
 def _analyze_entries(
@@ -1741,179 +1481,14 @@ def _analyze_entries(
 ) -> dict[str, Any]:
     """Measure transcript entries without retaining prompts, bodies, or commands."""
     entries = list(entries)
-    calls, malformed_calls = _tool_calls(entries)
-    results = _tool_results(entries)
-    call_counts = Counter(call["id"] for call in calls)
-    result_by_id = _paired_results(calls, results)
-    usage, usage_by_model, usage_valid, usage_observed = _usage_summary(entries)
-
-    analyzed_calls: list[dict[str, Any]] = []
-    # Malformed tool_use blocks were issued calls that can never be paired
-    # or classified — unresolved evidence from the start.
-    # Agent dispatch calls are carved out of every unresolved bucket: their
-    # anomalies (dangling, malformed, duplicated dispatches) are the
-    # correlation machinery's domain, tracked per actor family through
-    # expected/missing counts and dispatch warnings. Counting them here too
-    # would collapse that per-family isolation into whole-run degradation.
-    unresolved_calls = malformed_calls
-    for call in calls:
-        if call_counts[call["id"]] != 1:
-            # A repeated tool-use ID makes call/result pairing ambiguous:
-            # these calls are skipped, so their reads, failures, and builder
-            # attempts vanish — that is unresolved evidence, not a
-            # complete-looking transcript.
-            if call["name"] not in _DISPATCH_TOOL_NAMES:
-                unresolved_calls += 1
-            continue
-        operation, target = _operation(call, repo_root)
-        result = result_by_id.get(call["id"])
-        state, category, detector = _result_state(
-            result, call["name"], operation
-        )
-        if (
-            state == "failure"
-            and call["name"] == "Bash"
-            and _is_poll_outcome(call["input"].get("command"), result)
-        ):
-            # A poll saying "still running" is the instrument working, not
-            # the call failing. It stays in the list under its own category
-            # and out of the counted totals.
-            category = "poll_outcome"
-        if state == "unknown" and call["name"] not in _DISPATCH_TOOL_NAMES:
-            # The call resolves to neither success nor failure — the
-            # transcript ends mid-call (no tool_result), or an evidence
-            # tool's paired payload matches no recognized schema. Either way
-            # the call vanishes from read and failure metrics, so the
-            # evidence is incomplete. A tool this module mines nothing from
-            # never lands here on shape alone; see `_result_state`.
-            unresolved_calls += 1
-        analyzed_calls.append(
-            {
-                "call": call,
-                "operation": operation,
-                "target": target,
-                "state": state,
-                "category": category,
-                "detector": detector,
-                # For the read detector's check only; never returned.
-                "output": _shell_output(result) if call["name"] == "Bash" else None,
-            }
-        )
-
-    failures: list[dict[str, Any]] = []
-    success_keys: set[tuple[str, str, str]] = set()
-    success_name_ops: set[tuple[str, str]] = set()
-    for item in reversed(analyzed_calls):
-        name = item["call"]["name"]
-        operation = item["operation"]
-        target = item["target"]
-        key = (name, operation, target)
-        name_op = (name, operation)
-        # At each item, these sets contain strictly later successes.
-        if item["state"] == "failure":
-            # An expected instrument exit has nothing to recover from: the
-            # ALL_DONE poll that ends a waiting window is the same
-            # instrument reporting a later state, not a retry that worked.
-            # It never enters `success_keys` either, so it cannot mark a
-            # genuine failure of the same command recovered.
-            expected_exit = item["category"] in EXPECTED_EXIT_CATEGORIES
-            recovered = not expected_exit and (
-                key in success_keys
-                or (
-                    operation == "builder_output_attempt"
-                    and name_op in success_name_ops
-                )
-            )
-            failures.append(
-                {
-                    "category": item["category"],
-                    "detector": item["detector"],
-                    "tool": name if name in _SAFE_TOOL_NAMES else "Other",
-                    "operation_class": operation,
-                    "normalized_target": target,
-                    "recovered": recovered,
-                    "recovery": (
-                        "not_applicable"
-                        if expected_exit
-                        else "later_success" if recovered else "none"
-                    ),
-                }
-            )
-        elif item["state"] == "success":
-            success_keys.add(key)
-            success_name_ops.add(name_op)
-    failures.reverse()
-
-    builder = [
-        item
-        for item in analyzed_calls
-        if item["operation"] == "builder_output_attempt"
-    ]
-    builder_successes = sum(item["state"] == "success" for item in builder)
-    builder_failures = sum(item["state"] == "failure" for item in builder)
-    first_state = builder[0]["state"] if builder else None
-    artifact_writes = {
-        "builder_attempted": bool(builder),
-        "builder_attempts": len(builder),
-        "builder_successes": builder_successes,
-        "builder_failures": builder_failures,
-        "first_builder_attempt_succeeded": (
-            first_state == "success" if first_state in {"success", "failure"} else None
-        ),
-        "recovered": any(
-            failure["operation_class"] == "builder_output_attempt"
-            and failure["recovered"]
-            for failure in failures
-        ),
-    }
-
     repo = Path(repo_root).expanduser().resolve(strict=False)
-    normalized_scope = {
-        normalized
-        for scope_path in scope_paths
-        if (normalized := _normalize_repo_path(scope_path, repo)) is not None
-    }
-    reads: set[str] = set()
-    for item in analyzed_calls:
-        if item["state"] != "success":
-            continue
-        call = item["call"]
-        candidates: list[object] = []
-        if call["name"] == "Read":
-            candidates = [call["input"].get("file_path")]
-        elif call["name"] == "Bash":
-            candidates = _bash_read_paths(
-                call["input"].get("command"),
-                repo,
-                _entry_cwd(entries[call["index"]], repo),
-                item["output"],
-            )
-        for candidate in candidates:
-            normalized = _normalize_repo_path(candidate, repo)
-            if normalized is not None:
-                reads.add(normalized)
-
-    sorted_reads = sorted(reads)
-    observed_reads = {
-        "all": sorted_reads,
-        "in_scope": sorted(reads & normalized_scope),
-        "out_of_scope": sorted(reads - normalized_scope),
-        "exhaustive": False,
-    }
-    return {
-        "usage": usage,
-        "usage_by_model": usage_by_model,
-        "usage_valid": usage_valid,
-        "usage_observed": usage_observed,
-        # Budget-utilization numerator: every issued call, including
-        # duplicated-id, malformed, and unresolved ones — each spent budget.
-        "tool_calls": len(calls) + malformed_calls,
-        "unresolved_calls": unresolved_calls,
-        "tool_failures": failures,
-        "artifact_writes": artifact_writes,
-        "observed_reads": observed_reads,
-        "patch_lines_read": _patch_lines_read(analyzed_calls, entries, repo, patch),
-    }
+    return analyze_calls(
+        _call_records(entries, repo),
+        _usage_summary(entries),
+        repo_root,
+        scope_paths,
+        patch,
+    )
 
 
 def analyze_subagent(
@@ -1925,108 +1500,24 @@ def analyze_subagent(
     return _analyze_entries(iter_jsonl(path), repo_root, scope_paths)
 
 
-def _normalize_run_identity(value: object) -> tuple[str | None, bool]:
-    """Normalize valid run identity or legacy absence, rejecting other shapes."""
-    if value is None:
-        return None, True
-    if not isinstance(value, str):
-        return None, False
-    if value == "":
-        return None, True
-    if not _SAFE_ID.fullmatch(value):
-        return None, False
-    return value, True
-
-
-def _manifest_step_timeline(
-    manifest: dict[str, Any],
-) -> tuple[list[tuple[datetime, str]], bool]:
-    """Validate the append-ordered manifest transitions for stage attribution."""
-    window = _run_window(manifest)
-    run = manifest.get("run") if isinstance(manifest, dict) else None
-    manifest_run_id, manifest_run_id_valid = _normalize_run_identity(
-        run.get("id") if isinstance(run, dict) else None
-    )
-    steps = manifest.get("steps") if isinstance(manifest, dict) else None
-    if (
-        window is None
-        or not isinstance(steps, list)
-        or not manifest_run_id_valid
-    ):
-        return [], False
-    started_at, ended_at = window
-    transitions: list[tuple[datetime, str]] = [(started_at, "1")]
-    previous = started_at
-    for event in steps:
-        if not isinstance(event, dict) or event.get("event") != "step":
-            return [], False
-        event_run_id, event_run_id_valid = _normalize_run_identity(
-            event.get("run_id")
-        )
-        if not event_run_id_valid or event_run_id != manifest_run_id:
-            return [], False
-        step = event.get("step")
-        timestamp = _aware_timestamp(event.get("timestamp"))
-        if (
-            not isinstance(step, int)
-            or isinstance(step, bool)
-            or step < 1
-            or timestamp is None
-            or timestamp < previous
-            or timestamp < started_at
-            or (ended_at is not None and timestamp > ended_at)
-        ):
-            return [], False
-        transitions.append((timestamp, str(step)))
-        previous = timestamp
-    return transitions, True
-
-
 def _analyze_orchestrator_entry_steps(
     entries: Iterable[dict[str, Any]], manifest: dict[str, Any]
 ) -> tuple[dict[str, dict[str, int]], bool]:
     """Attribute bounded main-session usage from manifest step timestamps."""
-    entries = list(entries)
-    transitions, timeline_complete = _manifest_step_timeline(manifest)
-    stages: dict[str, dict[str, int]] = {"unattributed": _empty_usage()}
-    # With a complete timeline the bounded window opens at the run's
-    # triggering turn, whose entries precede started_at — that opening
-    # work is Step 1's, not unattributed.
-    active = "1" if timeline_complete else "unattributed"
-    stages.setdefault(active, _empty_usage())
-    # Same repeated-message.id contract as _usage_summary: the last record per
-    # ID carries the response's final cumulative usage. The response is
-    # attributed to the stage active at its FIRST record (where it began), so
-    # per-step totals stay consistent with total and per-model usage.
-    keyed: dict[str, tuple[str, dict[str, int]]] = {}
-    unkeyed: list[tuple[str, dict[str, int]]] = []
-    transition_index = 0
+    records: list[tuple[datetime | None, str | None, dict[str, int] | None]] = []
     for entry in entries:
-        timestamp = _aware_timestamp(entry.get("timestamp"))
-        if timeline_complete and timestamp is not None:
-            while (
-                transition_index < len(transitions)
-                and transitions[transition_index][0] <= timestamp
-            ):
-                active = transitions[transition_index][1]
-                stages.setdefault(active, _empty_usage())
-                transition_index += 1
         usage = _entry_usage(entry)
-        if usage is None or usage is _INVALID_USAGE:
-            # Invalid usage is excluded here exactly as in _usage_summary,
-            # keeping per-step totals consistent with the (downgraded) run
-            # totals.
-            continue
-        message = entry.get("message")
-        message_id = message.get("id") if isinstance(message, dict) else None
-        if isinstance(message_id, str):
-            stage = keyed[message_id][0] if message_id in keyed else active
-            keyed[message_id] = (stage, usage)
-        else:
-            unkeyed.append((active, usage))
-    for stage, usage in (*keyed.values(), *unkeyed):
-        _add_usage(stages.setdefault(stage, _empty_usage()), usage)
-    return stages, timeline_complete
+        # Invalid usage is excluded here exactly as in _usage_summary,
+        # keeping per-step totals consistent with the (downgraded) run
+        # totals.
+        records.append(
+            (
+                _aware_timestamp(entry.get("timestamp")),
+                _message_id(entry),
+                None if usage is _INVALID_USAGE else usage,
+            )
+        )
+    return usage_by_step(records, manifest)
 
 
 def analyze_orchestrator_steps(
@@ -2039,81 +1530,6 @@ def analyze_orchestrator_steps(
     entries, parse_gap, time_gap = _bounded_jsonl_entries(main_session, window)
     stages, timeline_complete = _analyze_orchestrator_entry_steps(entries, manifest)
     return stages, timeline_complete and not parse_gap and not time_gap
-
-
-def _unavailable(reason: str) -> dict[str, Any]:
-    return {
-        "available": False,
-        "reason": reason,
-        "warnings": [],
-        "orchestrator_usage_by_step": None,
-        "orchestrator_usage_by_model": None,
-        "agent_usage": None,
-        "usage": None,
-        "tool_failures": None,
-        "artifact_writes": None,
-        "observed_reads": None,
-    }
-
-
-def _scope_for_agent(manifest: dict[str, Any], agent: str) -> list[str] | None:
-    """Return the agent's authoritative scope mapping, or None without one.
-
-    A settled manifest's `assignment` section is authoritative. A running
-    manifest has none: it is built only at settlement, while the usage
-    snapshot measures the run at step 11. There the scope comes from the
-    agent's `agent_start` rows under `agents.started` (`scope.paths`,
-    unioned across retries), the input the settled section is built from.
-
-    An absent mapping (no assignment entry for the agent, no started row
-    carrying paths) is NOT an empty scope: classifying reads against it would
-    report every read as out-of-scope while claiming completeness. The key
-    is manifest_sections.ASSIGNED_FILES_BY_AGENT — the producer's spelling.
-    """
-    assignment = manifest.get("assignment")
-    if isinstance(assignment, dict):
-        by_agent = assignment.get("assigned_files_by_agent")
-        paths = by_agent.get(agent) if isinstance(by_agent, dict) else None
-        if not isinstance(paths, list):
-            return None
-        return [path for path in paths if isinstance(path, str)]
-
-    agents = manifest.get("agents")
-    started = agents.get("started") if isinstance(agents, dict) else None
-    scope_paths: set[str] | None = None
-    for row in started if isinstance(started, list) else []:
-        if not isinstance(row, dict) or row.get("agent") != agent:
-            continue
-        scope = row.get("scope")
-        paths = scope.get("paths") if isinstance(scope, dict) else None
-        if isinstance(paths, list):
-            scope_paths = (scope_paths or set()) | {
-                path for path in paths if isinstance(path, str)
-            }
-    return sorted(scope_paths) if scope_paths is not None else None
-
-
-def _expected_agents(
-    manifest: dict[str, Any], recognized_agents: set[str]
-) -> tuple[bool, Counter[str], bool]:
-    """Return availability, safe manifest execution counts, and invalid state."""
-    agents = manifest.get("agents")
-    started = agents.get("started") if isinstance(agents, dict) else None
-    if not isinstance(started, list):
-        return False, Counter(), False
-    expected: Counter[str] = Counter()
-    invalid = False
-    for event in started:
-        name = event.get("agent") if isinstance(event, dict) else None
-        if (
-            not isinstance(name, str)
-            or not _SAFE_ID.fullmatch(name)
-            or not _is_recognized_reviewer(name, recognized_agents)
-        ):
-            invalid = True
-            continue
-        expected[name] += 1
-    return True, expected, invalid
 
 
 def _expected_call_counts(
@@ -2133,8 +1549,96 @@ def _expected_call_counts(
     )
 
 
-def _sorted_counts(counts: Counter[str]) -> dict[str, int]:
-    return {agent: counts[agent] for agent in sorted(counts) if counts[agent] > 0}
+class ClaudeRunSource:
+    """The Claude Code session source of one run (`run_payload.RunSource`).
+
+    The main session is the session file the manifest's session id names,
+    bounded to the run window (`_bounded_jsonl_entries`). A subagent's
+    session is the `subagents/agent-<id>.jsonl` beside it, found through
+    the agent id its dispatch's result carries
+    (`_correlate_run_agent_entries`) and bounded to the same window; a
+    dispatch's handle is that file's path. A path already measured, the
+    main session's included, is reported as a duplicate.
+    """
+
+    def __init__(
+        self,
+        manifest: dict[str, Any],
+        main_session: str | Path,
+        window: tuple[datetime, datetime | None],
+    ) -> None:
+        self._manifest = manifest
+        self._main_session = main_session
+        self._window = window
+        self._main_entries, self._main_parse_gap, self._main_time_gap = (
+            _bounded_jsonl_entries(main_session, window)
+        )
+        self._seen_paths = {str(Path(main_session).resolve(strict=False))}
+
+    def main(self, repo_path: str) -> SessionFacts:
+        stages, timeline_complete = _analyze_orchestrator_entry_steps(
+            self._main_entries, self._manifest
+        )
+        return SessionFacts(
+            analysis=_analyze_entries(self._main_entries, repo_path, []),
+            parse_gap=self._main_parse_gap,
+            time_gap=self._main_time_gap,
+            usage_by_step=stages,
+            stage_timeline_complete=timeline_complete,
+        )
+
+    def expected_calls(
+        self, output_dir: str, recognized: set[str]
+    ) -> tuple[Counter[str], set[str]]:
+        counts, schema_gaps = _expected_call_counts(
+            self._main_entries, output_dir, recognized
+        )
+        return counts, set(schema_gaps)
+
+    def dispatches(self, output_dir: str, recognized: set[str]) -> list[Dispatch]:
+        return [
+            Dispatch(
+                agent=dispatch["agent"],
+                agent_id=dispatch["agent_id"],
+                model=dispatch["model"],
+                dispatched_at=dispatch["dispatched_at"],
+                handle=dispatch["transcript"],
+            )
+            for dispatch in _correlate_run_agent_entries(
+                self._main_entries, self._main_session, output_dir, recognized
+            )
+        ]
+
+    def dispatch_facts(
+        self,
+        dispatch: Dispatch,
+        repo_path: str,
+        scope_paths: list[str],
+        patch: tuple[str, int] | None,
+    ) -> SessionFacts | str:
+        transcript = Path(dispatch.handle)
+        if not transcript.is_file():
+            return "missing"
+        resolved = str(transcript.resolve(strict=False))
+        if resolved in self._seen_paths:
+            return "duplicate"
+        self._seen_paths.add(resolved)
+        # The manifest run window bounds subagent evidence exactly like the
+        # orchestrator transcript: a resumed agent appends later turns to the
+        # same file, and reading them would let historical run metrics absorb
+        # post-run usage, reads, and failures.
+        entries, parse_gap, time_gap = _bounded_jsonl_entries(
+            transcript, self._window
+        )
+        return SessionFacts(
+            analysis=_analyze_entries(entries, repo_path, scope_paths, patch),
+            parse_gap=parse_gap,
+            time_gap=time_gap,
+            termination=_termination(entries),
+        )
+
+    def extra_warnings(self) -> list[dict[str, str]]:
+        return []
 
 
 def enrich_run_transcript(
@@ -2142,453 +1646,24 @@ def enrich_run_transcript(
     sessions_root: str | Path,
     recognized_agents: Iterable[str],
 ) -> dict[str, Any]:
-    """Build a safe transcript measurement view for one run manifest."""
+    """Build a safe transcript measurement view for one run manifest.
+
+    Locates the run's Claude Code session and hands a `ClaudeRunSource`
+    over it to `run_payload.assemble_run_payload()`.
+    """
     run = manifest.get("run") if isinstance(manifest, dict) else None
     run = run if isinstance(run, dict) else {}
     session_id = run.get("session_id")
     if not isinstance(session_id, str) or not session_id:
-        return _unavailable("missing_session_id")
+        return unavailable("missing_session_id")
     main_session = find_session_file(sessions_root, session_id)
     if main_session is None:
-        return _unavailable("session_not_found_or_ambiguous")
+        return unavailable("session_not_found_or_ambiguous")
     window = _run_window(manifest)
     if window is None:
-        return _unavailable("invalid_run_window")
-    main_entries, main_parse_gap, main_time_gap = _bounded_jsonl_entries(
-        main_session, window
+        return unavailable("invalid_run_window")
+    return assemble_run_payload(
+        manifest,
+        recognized_agents,
+        ClaudeRunSource(manifest, main_session, window),
     )
-
-    output_dir = run.get("output_dir")
-    output_dir = output_dir if isinstance(output_dir, str) else ""
-    repo_path = run.get("repo_path")
-    repo_path = repo_path if isinstance(repo_path, str) and repo_path else "."
-
-    recognized = {
-        item
-        for item in recognized_agents
-        if isinstance(item, str) and _SAFE_ID.fullmatch(item)
-    }
-    manifest_expected_available, manifest_expected, expected_invalid = _expected_agents(
-        manifest, recognized
-    )
-    warnings: list[dict[str, str]] = []
-    main_analysis = _analyze_entries(main_entries, repo_path, [])
-    if not main_analysis["usage_valid"]:
-        # Corrupted token counts are damaged records — same channel as
-        # undecodable lines.
-        main_parse_gap = True
-    # A running manifest's window is still open: its transcript keeps
-    # growing through later steps, completions, and resume turns, so no
-    # observed family may claim completeness until the run settles.
-    run_settled = window[1] is not None and manifest.get("status") != "running"
-    # The main session drove the pipeline, so its bounded window must
-    # contain usage-bearing assistant responses. An empty located file or
-    # usage-less records is absent evidence — reporting it complete would
-    # put exact zero-token totals into complete-cohort denominators.
-    main_usage_missing = (
-        main_analysis["usage_valid"] and not main_analysis["usage_observed"]
-    )
-    main_data_complete = (
-        not main_parse_gap
-        and not main_time_gap
-        and not main_analysis["unresolved_calls"]
-        and not main_usage_missing
-        and run_settled
-    )
-    expected_available = manifest_expected_available and main_data_complete
-    if main_parse_gap:
-        warnings.append({"code": "orchestrator_transcript_parse_gap"})
-    if main_time_gap:
-        warnings.append({"code": "orchestrator_transcript_time_gap"})
-    if run_settled and main_usage_missing and not main_parse_gap:
-        # Suppressed under a parse gap — damaged lines already explain the
-        # absence. Unsettled runs may simply not have assistant turns yet.
-        warnings.append({"code": "orchestrator_transcript_usage_missing"})
-    if main_analysis["unresolved_calls"]:
-        # Same contract as subagents: a call resolving to neither success
-        # nor failure is incomplete evidence, not a complete transcript.
-        warnings.append({"code": "orchestrator_transcript_unresolved_calls"})
-    if not manifest_expected_available:
-        warnings.append({"code": "expected_agents_unavailable"})
-    elif expected_invalid:
-        warnings.append({"code": "expected_agent_identity_invalid"})
-    orchestrator_usage_by_step, stage_timeline_complete = (
-        _analyze_orchestrator_entry_steps(main_entries, manifest)
-    )
-    if not stage_timeline_complete:
-        warnings.append({"code": "orchestrator_stage_timeline_invalid"})
-    total_usage = _empty_usage()
-    _add_usage(total_usage, main_analysis["usage"])
-    failures = [
-        {"actor": "orchestrator", **failure}
-        for failure in main_analysis["tool_failures"]
-    ]
-    artifact_by_agent: list[dict[str, Any]] = []
-    # Observed-read scope measures correlated reviewer and synthesis agents.
-    # Main-session reads belong to orchestration and have no generated reviewer
-    # scope, so including them would turn ordinary planning reads into apparent
-    # reviewer fallbacks and out-of-scope accesses.
-    read_all: set[str] = set()
-    read_in_scope: set[str] = set()
-    read_non_scope_comparable: set[str] = set()
-    agent_usage: list[dict[str, Any]] = []
-    seen_paths = {str(Path(main_session).resolve(strict=False))}
-    missing_transcripts: set[str] = set()
-    api_error_agents: set[str] = set()
-    agent_transcript_parse_gaps: set[str] = set()
-    unresolved_evidence: set[str] = set()
-    missing_scope_evidence: set[str] = set()
-
-    call_expected, dispatch_schema_gaps = _expected_call_counts(
-        main_entries, output_dir, recognized
-    )
-    for agent in sorted(dispatch_schema_gaps):
-        warnings.append({"code": "agent_dispatch_schema_gap", "agent": agent})
-    # The two ledgers observe the same executions without a shared dispatch ID.
-    # Their per-agent multiset union is therefore the larger observed count,
-    # not the sum; synthesis-only calls and retries remain visible.
-    expected_counts = Counter(
-        {
-            agent: max(manifest_expected[agent], call_expected[agent])
-            for agent in manifest_expected.keys() | call_expected.keys()
-        }
-    )
-    correlated = _correlate_run_agent_entries(
-        main_entries, main_session, output_dir, recognized
-    )
-    correlated_counts = Counter(dispatch["agent"] for dispatch in correlated)
-    missing_counts = Counter(
-        {
-            agent: expected_counts[agent] - correlated_counts[agent]
-            for agent in expected_counts
-            if expected_counts[agent] > correlated_counts[agent]
-        }
-    )
-    expected = sorted(expected_counts)
-    correlated_names = sorted(correlated_counts)
-    missing = sorted(missing_counts)
-    for agent in missing:
-        warnings.append({"code": "expected_agent_uncorrelated", "agent": agent})
-    for agent in sorted(correlated_counts):
-        if agent in _NON_SCOPE_COMPARABLE_AGENTS and correlated_counts[agent] > 1:
-            # The synthesis lifecycle row measures one dispatch; a second
-            # Agent call for the same identity is only visible here.
-            warnings.append({"code": "synthesis_redispatch", "agent": agent})
-    for dispatch in correlated:
-        transcript = Path(dispatch["transcript"])
-        metadata = {
-            "agent": dispatch["agent"],
-            "agent_id": dispatch["agent_id"],
-            "model": dispatch["model"],
-            # When the orchestrator issued the Agent call, which the
-            # pipeline's own step markers are written too early to see.
-            "dispatched_at": dispatch["dispatched_at"],
-        }
-        if not transcript.is_file():
-            missing_transcripts.add(dispatch["agent"])
-            warnings.append(
-                {"code": "agent_transcript_missing", "agent": dispatch["agent"]}
-            )
-            agent_usage.append(
-                {
-                    **metadata,
-                    "available": False,
-                    "usage": None,
-                    "usage_by_model": None,
-                    "tool_calls": None,
-                    "repository_reads": None,
-                    "patch_lines": None,
-                    "patch_lines_read": None,
-                    "in_scope_reads": None,
-                    "termination": None,
-                }
-            )
-            continue
-        resolved = str(transcript.resolve(strict=False))
-        if resolved in seen_paths:
-            missing_transcripts.add(dispatch["agent"])
-            warnings.append(
-                {"code": "duplicate_transcript_ignored", "agent": dispatch["agent"]}
-            )
-            continue
-        seen_paths.add(resolved)
-        # The manifest run window bounds subagent evidence exactly like the
-        # orchestrator transcript: a resumed agent appends later turns to the
-        # same file, and reading them would let historical run metrics absorb
-        # post-run usage, reads, and failures.
-        entries, parse_gap, time_gap = _bounded_jsonl_entries(transcript, window)
-        if parse_gap:
-            agent_transcript_parse_gaps.add(dispatch["agent"])
-            warnings.append(
-                {"code": "agent_transcript_parse_gap", "agent": dispatch["agent"]}
-            )
-        if time_gap:
-            agent_transcript_parse_gaps.add(dispatch["agent"])
-            warnings.append(
-                {"code": "agent_transcript_time_gap", "agent": dispatch["agent"]}
-            )
-
-        agent_scope = _scope_for_agent(manifest, dispatch["agent"])
-        if (
-            agent_scope is None
-            and dispatch["agent"] not in _NON_SCOPE_COMPARABLE_READ_AGENTS
-        ):
-            missing_scope_evidence.add(dispatch["agent"])
-            warnings.append(
-                {
-                    "code": "agent_scope_evidence_missing",
-                    "agent": dispatch["agent"],
-                }
-            )
-        patch = _reviewer_patch(output_dir, dispatch["agent"])
-        analysis = _analyze_entries(
-            entries,
-            repo_path,
-            agent_scope or [],
-            patch,
-        )
-        if not analysis["usage_valid"] and dispatch["agent"] not in (
-            agent_transcript_parse_gaps
-        ):
-            # Corrupted token counts are damaged records — same channel as
-            # undecodable lines.
-            agent_transcript_parse_gaps.add(dispatch["agent"])
-            warnings.append(
-                {
-                    "code": "agent_transcript_parse_gap",
-                    "agent": dispatch["agent"],
-                }
-            )
-        if (
-            analysis["usage_valid"]
-            and not analysis["usage_observed"]
-            and dispatch["agent"] not in agent_transcript_parse_gaps
-        ):
-            # An expected agent transcript with zero usage-bearing assistant
-            # responses is absent evidence, not a measured zero-token run.
-            agent_transcript_parse_gaps.add(dispatch["agent"])
-            warnings.append(
-                {
-                    "code": "agent_transcript_usage_missing",
-                    "agent": dispatch["agent"],
-                }
-            )
-        if analysis["unresolved_calls"]:
-            unresolved_evidence.add(dispatch["agent"])
-            warnings.append(
-                {
-                    "code": "agent_transcript_unresolved_calls",
-                    "agent": dispatch["agent"],
-                }
-            )
-        _add_usage(total_usage, analysis["usage"])
-        termination = _termination(entries)
-        agent_usage.append(
-            {
-                **metadata,
-                "available": True,
-                "usage": analysis["usage"],
-                "usage_by_model": analysis["usage_by_model"],
-                "tool_calls": analysis["tool_calls"],
-                # Count distinct repository files in normalized read evidence.
-                "repository_reads": len(analysis["observed_reads"]["all"]),
-                "patch_lines": patch[1] if patch else None,
-                "patch_lines_read": analysis["patch_lines_read"],
-                "in_scope_reads": (
-                    None
-                    if agent_scope is None
-                    or dispatch["agent"] in _NON_SCOPE_COMPARABLE_READ_AGENTS
-                    else len(analysis["observed_reads"]["in_scope"])
-                ),
-                "termination": termination,
-            }
-        )
-        if termination["api_errors"] and dispatch["agent"] not in api_error_agents:
-            api_error_agents.add(dispatch["agent"])
-            warnings.append({"code": "agent_api_error", "agent": dispatch["agent"]})
-        failures.extend(
-            {"actor": dispatch["agent"], **failure}
-            for failure in analysis["tool_failures"]
-        )
-        # Only regular reviewers are subject to the bootstrap builder-envelope
-        # contract; synthesis agents (reconciliator, decision-reviewer,
-        # critic) save through other mechanisms, and counting their normal
-        # builder_attempted=false entries would inflate the reviewer
-        # noncompliance denominator.
-        if dispatch["agent"] not in _NON_SCOPE_COMPARABLE_AGENTS:
-            artifact_by_agent.append(
-                {"agent": dispatch["agent"], **analysis["artifact_writes"]}
-            )
-        if dispatch["agent"] in _NON_SCOPE_COMPARABLE_READ_AGENTS:
-            # Scope-exempt reviewers have no scope to compare against —
-            # partitioning their self-discovered reads would report every
-            # legitimate read as out-of-scope.
-            read_non_scope_comparable.update(
-                analysis["observed_reads"]["all"]
-            )
-        else:
-            read_all.update(analysis["observed_reads"]["all"])
-            read_in_scope.update(analysis["observed_reads"]["in_scope"])
-
-    incomplete_read_agents = (
-        set(missing_counts)
-        | missing_transcripts
-        | agent_transcript_parse_gaps
-        | unresolved_evidence
-    )
-    # A partial actor transcript cannot establish an exact read count, even
-    # zero. Preserve its usable token usage and other actors' complete counts.
-    for row in agent_usage:
-        if row["agent"] in incomplete_read_agents:
-            row["repository_reads"] = None
-            row["patch_lines_read"] = None
-            row["in_scope_reads"] = None
-    # A row's termination was computed from the same bounded entry stream a
-    # parse gap or a timestamp gap truncated (agent_transcript_parse_gaps
-    # covers both — _bounded_jsonl_entries drops an undecodable line and an
-    # untimestamped assistant/user turn alike). An empty api_errors list
-    # from a cut-off stream reads as a clean ending, so the record itself
-    # is dropped rather than kept half-true. missing_counts and
-    # unresolved_evidence do not drop entries from what was already read,
-    # so they leave termination alone. A real API error observed before the
-    # gap already raised agent_api_error above; only the row's own record
-    # stops claiming completeness.
-    for row in agent_usage:
-        if row["agent"] in agent_transcript_parse_gaps:
-            row["termination"] = None
-    # Two independent completeness axes: whether every expected transcript
-    # was observed and classified (per actor family), and — for the reads
-    # partition only — whether an authoritative scope mapping backed the
-    # in/out-of-scope classification of each regular reviewer.
-    #
-    # Two family partitions of the same incomplete set, because scope-exempt
-    # reviewers straddle them: for builder/artifact metrics they are regular
-    # reviewers (synthesis identity is the split), while their reads route
-    # to the non-scope-comparable bucket (the read routing set is the
-    # split). Each completeness flag must partition by the same set its
-    # metric routes by.
-    evidence_observed = expected_available and not expected_invalid
-    regular_transcripts_complete = evidence_observed and not (
-        incomplete_read_agents - _NON_SCOPE_COMPARABLE_AGENTS
-    )
-    synthesis_transcripts_complete = evidence_observed and not (
-        incomplete_read_agents & _NON_SCOPE_COMPARABLE_AGENTS
-    )
-    scope_comparable_reads_complete = (
-        evidence_observed
-        and not (incomplete_read_agents - _NON_SCOPE_COMPARABLE_READ_AGENTS)
-        and not missing_scope_evidence
-    )
-    non_scope_comparable_reads_complete = evidence_observed and not (
-        incomplete_read_agents & _NON_SCOPE_COMPARABLE_READ_AGENTS
-    )
-    agent_data_complete = (
-        regular_transcripts_complete and synthesis_transcripts_complete
-    )
-    usage_complete = main_data_complete and agent_data_complete
-    correlation = {
-        "expected_available": expected_available,
-        "expected": expected,
-        "expected_by_agent": _sorted_counts(expected_counts),
-        "correlated": correlated_names,
-        "correlated_by_agent": _sorted_counts(correlated_counts),
-        "missing": missing,
-        "missing_by_agent": _sorted_counts(missing_counts),
-        "missing_transcripts": sorted(missing_transcripts),
-        "expected_count": sum(expected_counts.values()),
-        "correlated_count": sum(correlated_counts.values()),
-        "missing_count": sum(missing_counts.values()),
-        "complete": agent_data_complete,
-    }
-    builder_observed = any(
-        item["builder_attempted"] for item in artifact_by_agent
-    )
-    # Builder metrics measure regular reviewers only — a complete run whose
-    # expected agents are all synthesis identities has nothing to observe
-    # and is available-and-empty, not missing.
-    expected_regular_reviewers = [
-        agent
-        for agent in expected_counts
-        if agent not in _NON_SCOPE_COMPARABLE_AGENTS
-    ]
-    # Builder compliance is regular-reviewer evidence only — a missing
-    # synthesis transcript must not downgrade fully observed reviewer data.
-    artifact_available = bool(artifact_by_agent) or (
-        regular_transcripts_complete and not expected_regular_reviewers
-    )
-    artifact_writes = {
-        "available": artifact_available,
-        "complete": regular_transcripts_complete,
-        "builder_attempted": (
-            True
-            if builder_observed
-            else (False if regular_transcripts_complete else None)
-        ),
-        "builder_attempts": sum(
-            item["builder_attempts"] for item in artifact_by_agent
-        ),
-        "builder_successes": sum(
-            item["builder_successes"] for item in artifact_by_agent
-        ),
-        "builder_failures": sum(
-            item["builder_failures"] for item in artifact_by_agent
-        ),
-        "recovered": any(item["recovered"] for item in artifact_by_agent),
-        "by_agent": artifact_by_agent,
-    }
-    observed_reads = {
-        "schema": _OBSERVED_READS_SCHEMA,
-        "all": sorted(read_all),
-        "in_scope": sorted(read_in_scope),
-        "out_of_scope": sorted(read_all - read_in_scope),
-        "non_scope_comparable": sorted(read_non_scope_comparable),
-        "exhaustive": False,
-        "scope_comparable_transcript_data_complete": (
-            scope_comparable_reads_complete
-        ),
-        "non_scope_comparable_transcript_data_complete": (
-            non_scope_comparable_reads_complete
-        ),
-        "transcript_data_complete": (
-            usage_complete and scope_comparable_reads_complete
-        ),
-    }
-    # Keyed by the model each response reports. The orchestrator is not
-    # dispatched, so this per-message spelling is the only record of its
-    # model; it drops the context-window variant tag a dispatch carries.
-    # Whole or None: a response whose model `_safe_model` rejects is in the
-    # total and in no bucket, and a map that cannot account for the total
-    # would be priced as if it could.
-    orchestrator_usage_by_model = main_analysis["usage_by_model"] or None
-    if orchestrator_usage_by_model is not None:
-        accounted = _empty_usage()
-        for model_usage in orchestrator_usage_by_model.values():
-            _add_usage(accounted, model_usage)
-        if accounted != main_analysis["usage"]:
-            orchestrator_usage_by_model = None
-    completeness = {
-        "orchestrator_data": main_data_complete and stage_timeline_complete,
-        "agent_data": agent_data_complete,
-        "usage": usage_complete,
-        "tool_failures": usage_complete,
-        "artifact_writes": regular_transcripts_complete,
-        "scope_comparable_reads": scope_comparable_reads_complete,
-        "non_scope_comparable_reads": non_scope_comparable_reads_complete,
-        "observed_reads": usage_complete and scope_comparable_reads_complete,
-    }
-    return {
-        "available": True,
-        "reason": None,
-        "warnings": warnings,
-        "correlation": correlation,
-        "agent_data_complete": agent_data_complete,
-        "usage_complete": usage_complete,
-        "completeness": completeness,
-        "orchestrator_usage_by_step": orchestrator_usage_by_step,
-        "orchestrator_usage_by_model": orchestrator_usage_by_model,
-        "agent_usage": agent_usage,
-        "usage": total_usage,
-        "tool_failures": failures,
-        "artifact_writes": artifact_writes,
-        "observed_reads": observed_reads,
-    }
