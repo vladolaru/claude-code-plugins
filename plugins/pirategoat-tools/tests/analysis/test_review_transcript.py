@@ -3535,7 +3535,8 @@ class TestEnrichRunTranscript:
     ):
         """One response is several records sharing a message id, and each
         carries the response's usage so far. A text record written before
-        the allocating call belongs to the next run with the rest of it."""
+        the allocating call belongs to the next run with the rest of it,
+        whatever the harness wrote between the two."""
         sessions = tmp_path / "sessions"
         output_dir = tmp_path / "run"
         entries = self._turn_that_goes_on_to_another_run(
@@ -3549,6 +3550,7 @@ class TestEnrichRunTranscript:
                     ),
                     64,
                 ),
+                _at({"type": "progress", "data": {"type": "hook_progress"}}, 64),
                 _at(
                     _assistant(
                         _call(

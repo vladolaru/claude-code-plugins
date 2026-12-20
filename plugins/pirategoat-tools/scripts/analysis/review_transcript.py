@@ -364,12 +364,12 @@ def _bounded_jsonl_entries(
                     # The response is several records sharing one message
                     # id; the ones already taken belong to the next run too.
                     next_run_response = _message_id(value)
-                    while (
-                        next_run_response is not None
-                        and entries
-                        and _message_id(entries[-1]) == next_run_response
-                    ):
-                        entries.pop()
+                    if next_run_response is not None:
+                        entries = [
+                            entry
+                            for entry in entries
+                            if _message_id(entry) != next_run_response
+                        ]
                     break
                 entries.append(value)
     except OSError:
@@ -379,7 +379,10 @@ def _bounded_jsonl_entries(
 
 # Every pirategoat run (a review, a branch review, an iterative review, a
 # runtime test) gets its directory from one of these two `run_paths.py`
-# commands, issued by the orchestrator before the run's first step.
+# commands, issued by the orchestrator before the run's first step. The
+# match is on the command's text, which the one-line form the commands and
+# the skill document always satisfies; a form it misses leaves the window
+# closing at the next human prompt, as before.
 _RUN_ALLOCATION = re.compile(r"run_paths\.py[\"']?\s+allocate(?:-pr-test)?(?![\w-])")
 
 
