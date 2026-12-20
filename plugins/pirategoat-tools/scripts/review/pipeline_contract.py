@@ -97,6 +97,66 @@ def _codex_agent_instruction(agent_name):
     )
 
 
+# The `reasoning_effort` values every model Codex lists accepts (nine of
+# nine, Codex 0.179.0, 20 December 2026); a value a model does not support
+# fails the spawn, so `agent_effort()` passes on nothing outside this set.
+CODEX_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+def agent_effort(agent_name):
+    """Return the `effort` an agent's definition sets, or None.
+
+    Reads the `effort:` line of the YAML frontmatter in
+    `agents/<agent_name>.md`. None when the file or the key is missing, or
+    the value is not one of `CODEX_EFFORTS`. None means the spawn leaves out
+    `reasoning_effort`, so the Codex subagent inherits the orchestrator's
+    effort, as an agent without `effort` does on Claude Code; passing a
+    value outside the set would fail the spawn instead.
+    """
+    try:
+        text = _agent_definition_path(agent_name).read_text(encoding="utf-8")
+    except OSError:
+        return None
+    if not text.startswith("---"):
+        return None
+    end = text.find("\n---", 3)
+    if end == -1:
+        return None
+    for line in text[3:end].splitlines():
+        key, separator, value = line.partition(":")
+        if separator and key.strip() == "effort":
+            value = value.strip()
+            return value if value in CODEX_EFFORTS else None
+    return None
+
+
+def _codex_spawn_instruction(task_name, effort=None):
+    """Return the one sentence that tells the orchestrator how to spawn on Codex.
+
+    `fork_turns` is `none` because Codex forks by default: a subagent
+    spawned without it starts with a copy of the orchestrator's whole
+    conversation, while a reviewer must start clean, as it does on Claude
+    Code. `agent_type` is not passed because Codex refuses a spawn whose
+    `agent_type` is not a role registered on that machine, and the plugin
+    registers none; the subagent reads its definition file instead. With
+    `effort` (from `agent_effort()`) the spawn names `reasoning_effort`;
+    without it the clause is left out and the subagent inherits the
+    orchestrator's effort.
+    """
+    if effort:
+        arguments = (
+            f"task name `{task_name}`, `fork_turns` set to `none` and "
+            f"`reasoning_effort` set to `{effort}`"
+        )
+    else:
+        arguments = f"task name `{task_name}` and `fork_turns` set to `none`"
+    return (
+        f"Call `spawn_agent` with {arguments}. Do not pass `agent_type`. "
+        "The subagent starts with nothing but your message, so put the "
+        "whole text below in it."
+    )
+
+
 def _stop_operation(config):
     """Return the host-native operation used to stop a subagent."""
     return "interrupt_agent" if _host(config) == HOST_CODEX else "TaskStop"

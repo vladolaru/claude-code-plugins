@@ -8,10 +8,12 @@ from pathlib import Path
 
 import pytest
 
+from helpers.command_helpers import parse_frontmatter
 from helpers.context_fixtures import COMPLETE_CONTEXT
 from helpers.pipeline_process import PIPELINE_SCRIPT_PATH as SCRIPT_PATH
 from helpers.pipeline_process import init_repo, run_pipeline
 from helpers.review_fixtures import canonical_findings_ledger
+from review.run_paths import run_tag
 
 
 from helpers.review_fixtures import artifact_file as _artifact  # noqa: E402
@@ -1005,10 +1007,11 @@ class TestStep6DispatchAgents:
             6, "full", state, ctx, config=config, output_dir=str(tmp_path)
         )
         text = "\n".join(g["actions"])
+        tag = run_tag(tmp_path)
 
         for reviewer, task in (
-            ("code-reviewer", "code_reviewer"),
-            ("security-reviewer", "security_reviewer"),
+            ("code-reviewer", f"code_reviewer_{tag}"),
+            ("security-reviewer", f"security_reviewer_{tag}"),
         ):
             block = text.split(f"**{reviewer}:**", 1)[1]
             instructions, command, _ = block.split("```", 2)
@@ -1063,6 +1066,63 @@ class TestStep6DispatchAgents:
     ])
     def test_a_task_name_is_matched_to_its_agent_run_and_attempt(self, mod, segment, expected):
         assert mod.codex_task_attempt(segment, "code-reviewer", "2d29") == expected
+
+    def test_a_shortened_long_task_name_is_matched_to_its_attempt(self, mod):
+        long = "repo-" + "x" * 80 + "-reviewer"
+        assert mod.codex_task_attempt(mod._codex_task_name(long, "2d29", 2), long, "2d29") == 2
+
+    def _render(self, mod, tmp_path, step, config):
+        """Render step 6, 8 or 10 in a run directory whose tag is `2d29`."""
+        output_dir = tmp_path / "20261220T141858Z-2d29"
+        output_dir.mkdir(exist_ok=True)
+        state = {
+            6: self._make_state_with_agents(),
+            8: TestStep8Reconcile()._make_state_with_agents(),
+            10: {"completed_steps": [], "ledger_status": "ok"},
+        }[step]
+        ctx = {"git": {"git_range": "abc..HEAD", "changed_files_csv": "a.py"}}
+        g = mod.get_step_guidance(
+            step, "pr", state, ctx, config=config, output_dir=str(output_dir)
+        )
+        return "\n".join(g["actions"])
+
+    def _codex_briefing(self, mod, tmp_path, step):
+        return self._render(mod, tmp_path, step, {"host": "codex"})
+
+    def _claude_briefing(self, mod, tmp_path, step):
+        return self._render(mod, tmp_path, step, None)
+
+    @pytest.mark.parametrize("step", [6, 8, 10])
+    def test_codex_spawn_isolates_the_subagent(self, mod, tmp_path, step):
+        """Codex forks by default (44 of 44 subagents in three runs), and
+        refuses a second spawn under a used task name."""
+        text = self._codex_briefing(mod, tmp_path, step)
+        assert "`fork_turns` set to `none`" in text
+        assert "nothing but your message" in text
+        assert "_2d29`" in text and "Do not pass `agent_type`" in text
+
+    def test_codex_critic_retry_uses_a_new_task_name(self, mod, tmp_path):
+        text = self._codex_briefing(mod, tmp_path, 10)
+        assert "decision_reviewer_2d29_2" in text and "followup_task" in text
+
+    def test_codex_spawn_passes_the_effort_the_definition_sets(self, mod, tmp_path):
+        assert mod.agent_effort("code-reviewer") == "high"
+        assert mod.agent_effort("repo-reviewer-adapter") is None
+        assert mod.agent_effort("no-such-agent") is None
+        assert "`reasoning_effort` set to `high`" in mod._codex_spawn_instruction("code_reviewer_2d29", "high")
+        assert "reasoning_effort" not in mod._codex_spawn_instruction("repo_reviewer_adapter_2d29")
+        for step in (8, 10):  # reconciliator and critic both set effort: high
+            assert "`reasoning_effort` set to `high`" in self._codex_briefing(mod, tmp_path, step)
+
+    def test_every_agent_definition_uses_an_effort_codex_accepts(self, mod):
+        for path in mod.AGENTS_DIR.glob("*.md"):
+            declared = parse_frontmatter(path.read_text()).get("effort")
+            assert declared is None or mod.agent_effort(path.stem) == declared, path.name
+
+    def test_claude_dispatch_text_is_unchanged(self, mod, tmp_path):
+        for step in (6, 8, 10):
+            text = self._claude_briefing(mod, tmp_path, step)
+            assert "fork_turns" not in text and "spawn_agent" not in text
 
     def test_claude_remains_default_dispatch_host(self, mod, tmp_path):
         state = self._make_state_with_agents()
@@ -1161,11 +1221,14 @@ class TestStep6DispatchAgents:
             for line in g["actions"]
             if (match := re.search(r"task name `([^`]+)`", line))
         }
+        tag = run_tag(tmp_path)
         assert step_6_task_names == {
-            "repo_renewals_reviewer",
-            "repo_billing_reviewer",
+            f"repo_renewals_reviewer_{tag}",
+            f"repo_billing_reviewer_{tag}",
         }
-        assert "task name `repo_reviewer_adapter`" not in text
+        assert "repo_reviewer_adapter" not in text
+        # The adapter definition sets no effort, so neither spawn names one.
+        assert "reasoning_effort" not in text
         adapter_definition = mod.AGENTS_DIR / "repo-reviewer-adapter.md"
         adapter_instruction = (
             f"In the message, first read `{adapter_definition}` completely. "
@@ -1597,10 +1660,11 @@ class TestStep8Reconcile:
         text = "\n".join(g["actions"])
 
         assert "spawn_agent" in text
+        tag = run_tag(tmp_path)
         assert "agents/review-reconciliator.md" in text
-        assert "task name `review_reconciliator`" in text
+        assert f"task name `review_reconciliator_{tag}`" in text
         assert "interrupt_agent" in text
-        assert "`code_reviewer`" in text
+        assert f"`code_reviewer_{tag}`" in text
         assert "TaskStop" not in text
 
     def test_presents_agent_completion_summary(self, mod, tmp_path):
@@ -2460,7 +2524,7 @@ class TestStep10DecisionCritic:
 
         assert "spawn_agent" in text
         assert "agents/decision-reviewer.md" in text
-        assert "task name `decision_reviewer`" in text
+        assert f"task name `decision_reviewer_{run_tag(tmp_path)}`" in text
 
 
     def test_reviews_record_not_findings(self, mod, tmp_path):
