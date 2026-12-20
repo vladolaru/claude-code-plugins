@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The run manifest records which host ran the review (`run.host`).
 
+### Changed
+
+- A file read through a short pipe (`nl file | sed -n ...`, `cat file | head`) now counts as a read when the command's output shows the reader did not fail.
+
 ### Fixed
 
 - A Codex run no longer records Claude model tiers for its reviewers.

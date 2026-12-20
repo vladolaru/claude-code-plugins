@@ -613,6 +613,15 @@ def _result_text(result: dict[str, Any]) -> str:
     return ""
 
 
+def _shell_output(result: dict[str, Any] | None) -> str | None:
+    """A Bash result's text for the read detector's check, or None when the
+    result carries none. The harness puts stderr after stdout in this text.
+    Like `_result_text`, never retained."""
+    if result is None or not isinstance(result.get("block", {}).get("content"), (str, list)):
+        return None
+    return _result_text(result)
+
+
 def _structured_failure(structured: object) -> bool:
     if not isinstance(structured, dict):
         return False
@@ -1940,7 +1949,9 @@ def _pipeline_reader(simple: list[str]) -> tuple[list[str], list[str], bool]:
     a bare fd number before it (`2>&1`) is not one. An input redirect's
     target (`sed -n 1p < foo.php`) is read. A piped reader's exit status
     is masked by the last stage's (no pipefail), so the caller treats it as
-    uncertain.
+    uncertain, except for the short pipe `_short_pipe_read` certifies from
+    the command's output: the status is masked, the reader's error line is
+    not.
     """
     cut = len(simple)
     redirected_input: list[str] = []
@@ -1957,6 +1968,74 @@ def _pipeline_reader(simple: list[str]) -> tuple[list[str], list[str], bool]:
                 piped = True
                 break
     return simple[:cut], redirected_input, piped
+
+
+_SED_LINE_RANGE = re.compile(r"([1-9]\d*)(?:,([1-9]\d*|\$))?p")
+_LINE_COUNT = re.compile(r"[1-9]\d*")
+# What `cat` or `nl` prints, and all it prints, when it cannot open a file.
+_READER_ERROR_LINE = re.compile(
+    r"^(cat|nl): .*: (No such file or directory|Is a directory|Permission denied)\s*$",
+    re.MULTILINE,
+)
+_SHORT_PIPE_READERS = frozenset({"cat", "nl"})
+
+
+def _line_range(tokens: list[str]) -> tuple[int, int | None] | None:
+    """The 1-based inclusive lines a range command prints, or None.
+
+    `tokens` are the command without its file operand, and only these exact
+    forms are recognised: `sed -n 'Ap'`, `sed -n 'A,Bp'`, `sed -n 'A,$p'`,
+    `head -n N`, `head -N` and `tail -n +A`. An end of None runs to the
+    end of the file; `sed -n 'A,Bp'` with B before A prints line A alone.
+    """
+    if len(tokens) == 3 and tokens[:2] == ["sed", "-n"]:
+        match = _SED_LINE_RANGE.fullmatch(tokens[2])
+        if match is None:
+            return None
+        start, end = int(match.group(1)), match.group(2)
+        if end is None:
+            return start, start
+        return (start, None) if end == "$" else (start, max(start, int(end)))
+    if len(tokens) == 3 and tokens[:2] == ["head", "-n"] and _LINE_COUNT.fullmatch(tokens[2]):
+        return 1, int(tokens[2])
+    if len(tokens) == 2 and tokens[0] == "head" and tokens[1].startswith("-") and _LINE_COUNT.fullmatch(tokens[1][1:]):
+        return 1, int(tokens[1][1:])
+    if len(tokens) == 3 and tokens[:2] == ["tail", "-n"] and tokens[2].startswith("+") and _LINE_COUNT.fullmatch(tokens[2][1:]):
+        return int(tokens[2][1:]), None
+    return None
+
+
+def _short_pipe_read(
+    simple: list[str], output: str | None
+) -> tuple[list[str], tuple[int, int | None]] | None:
+    """The file operands of a short piped read and the line range its
+    second stage keeps, or None when the pipe is not one.
+
+    A pipeline reports its last stage's exit status, so a reader that could
+    not open its file is hidden by it: `nl -ba missing | sed -n 1,25p`
+    exits 0. What the failed reader cannot hide is its error line, so a
+    short pipe is a read only when its output is available and holds no
+    such line (`_READER_ERROR_LINE`). The shape is exactly two stages
+    joined by one `|`: `cat` or `nl`, with the options and literal file
+    operands the detector accepts for them, then one `_line_range` form.
+    Any redirect, `|&` or further stage could hide or swallow that error
+    line, so it leaves the pipe uncertified. The output is only checked,
+    never kept.
+    """
+    if output is None or _READER_ERROR_LINE.search(output):
+        return None
+    operators = [token for token in simple if token and set(token) <= _OPERATOR_CHARS]
+    if operators != ["|"]:
+        return None
+    pipe = simple.index("|")
+    reader, stage = simple[:pipe], simple[pipe + 1:]
+    if not reader or reader[0] not in _SHORT_PIPE_READERS:
+        return None
+    operands = _simple_command_read_paths(reader)
+    line_range = _line_range(stage)
+    if not operands or line_range is None:
+        return None
+    return operands, line_range
 
 
 def _may_end_shell_successfully(simple: list[str]) -> bool:
@@ -2030,19 +2109,28 @@ def _is_poll_outcome(command: object, result: dict[str, Any]) -> bool:
 
 
 def _bash_read_paths(
-    command: object, repo_root: Path, start_cwd: str | None = ""
+    command: object,
+    repo_root: Path,
+    start_cwd: str | None = "",
+    output: str | None = None,
 ) -> list[str]:
     """Every repository-relative or absolute path a Bash command reads.
 
     Relative operands resolve against `start_cwd`, the directory the shell
     was in when the call was issued, until the command's own `cd` moves it.
+    `output` is the call's captured output, or None when it is not
+    available; it is only checked for a short pipe's reader error line,
+    never kept or returned.
 
     Compounds are walked as the shell would run them: lines and `;`, `&&`,
     `||`, `&` separate simple commands; the first segment of a pipeline is
     the reader, but a piped reader is not counted, because a pipeline's
     exit status is its last stage's and a reader that failed before
-    opening its file (`sed -n '[' a.php | head` exits 0) is masked; a
-    redirection ends the operand list (an output target is
+    opening its file (`sed -n '[' a.php | head` exits 0) is masked. The
+    exception is the short pipe `_short_pipe_read` recognises (`cat` or
+    `nl` into one line-range stage): its reader's error line is not
+    masked, so an output without one certifies it like a single command;
+    a redirection ends the operand list (an output target is
     written, an input target `< file` is read); `cd <dir>` moves the working
     directory for the relative operands that follow it, and a `cd` to an
     unresolvable directory (a variable, `~`, `-`) or to one that is not a
@@ -2099,10 +2187,17 @@ def _bash_read_paths(
             if _may_end_shell_successfully(simple):
                 may_have_exited = True
                 continue
-            simple, redirected_input, piped = _pipeline_reader(simple)
+            reader, redirected_input, piped = _pipeline_reader(simple)
             # A pipeline runs its stages in subshells: a piped `cd` moves
-            # nothing, and a piped reader's success is unknown.
-            if not simple or piped:
+            # nothing, and a piped reader's success is unknown unless its
+            # output shows it (`_short_pipe_read`).
+            if piped:
+                short_pipe = _short_pipe_read(simple, output) if every_command_ran else None
+                if short_pipe is not None:
+                    reads.extend(_cwd_operands(short_pipe[0], cwd))
+                continue
+            simple = reader
+            if not simple:
                 continue
             if simple[0] == "cd":
                 target = simple[1] if len(simple) > 1 else None
@@ -2127,12 +2222,21 @@ def _bash_read_paths(
             # Ran is not succeeded: only the certified list counts reads.
             if not every_command_ran:
                 continue
-            for operand in _simple_command_read_paths(simple) + redirected_input:
-                if os.path.isabs(operand) or operand.startswith("~"):
-                    reads.append(operand)
-                elif cwd is not None:
-                    reads.append(os.path.join(cwd, operand) if cwd else operand)
+            reads.extend(_cwd_operands(_simple_command_read_paths(simple) + redirected_input, cwd))
     return reads
+
+
+def _cwd_operands(operands: list[str], cwd: str | None) -> list[str]:
+    """The operands as `_bash_read_paths` returns them: absolute and `~`
+    ones unchanged, a relative one joined to the shell's repo-relative
+    `cwd`, and none of the relative ones when that directory is unknown."""
+    joined: list[str] = []
+    for operand in operands:
+        if os.path.isabs(operand) or operand.startswith("~"):
+            joined.append(operand)
+        elif cwd is not None:
+            joined.append(os.path.join(cwd, operand) if cwd else operand)
+    return joined
 
 
 def _entry_cwd(entry: dict[str, Any], repo_root: Path) -> str | None:
@@ -2212,7 +2316,10 @@ def _patch_lines_read(
             covered.update(range(start, min(start + count, line_count + 1)))
         elif call["name"] == "Bash":
             operands = _bash_read_paths(
-                call["input"].get("command"), repo, _entry_cwd(entries[call["index"]], repo)
+                call["input"].get("command"),
+                repo,
+                _entry_cwd(entries[call["index"]], repo),
+                item["output"],
             )
             # `_bash_read_paths` returns absolute and `~/` operands unchanged
             # and a relative one against the shell's repo-relative cwd, so
@@ -2321,6 +2428,8 @@ def _analyze_entries(
                 "state": state,
                 "category": category,
                 "detector": detector,
+                # For the read detector's check only; never returned.
+                "output": _shell_output(result) if call["name"] == "Bash" else None,
             }
         )
 
@@ -2407,7 +2516,10 @@ def _analyze_entries(
             candidates = [call["input"].get("file_path")]
         elif call["name"] == "Bash":
             candidates = _bash_read_paths(
-                call["input"].get("command"), repo, _entry_cwd(entries[call["index"]], repo)
+                call["input"].get("command"),
+                repo,
+                _entry_cwd(entries[call["index"]], repo),
+                item["output"],
             )
         for candidate in candidates:
             normalized = _normalize_repo_path(candidate, repo)

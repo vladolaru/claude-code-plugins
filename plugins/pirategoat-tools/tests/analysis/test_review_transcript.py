@@ -2310,8 +2310,13 @@ class TestAnalyzeSubagent:
         # A pipeline's exit status is its last stage's: without pipefail a
         # reader that failed before opening its file (`sed -n '[' a.php |
         # head` exits 0) is masked, so a piped reader is uncertain and not
-        # counted. `|&` is a pipeline separator like `|`.
-        ("cat src/a.py | head -5", []),
+        # counted. `|&` is a pipeline separator like `|`. The one exception
+        # is a short `cat`/`nl` pipe into a line range whose output (here
+        # "ok") carries no reader error line; a redirect or `|&` that could
+        # hide or swallow that line leaves it uncounted.
+        ("cat src/a.py | head -5", ["src/a.py"]),
+        ("nl -ba src/a.py 2>/dev/null | sed -n '1,25p'", []),
+        ("nl -ba src/a.py |& sed -n '2,5p'", []),
         ("cat src/a.py |& grep x", []),
         ("head -5 src/a.py", ["src/a.py"]),
         # `cd -` is unknown, like a variable.
@@ -5190,6 +5195,36 @@ class TestBudgetAndEvidenceCounts:
 
         [entry] = result["agent_usage"]
         assert entry["patch_lines_read"] == 10
+
+    @pytest.mark.parametrize("output, counted", [
+        ("     1\tline 0\n", True),
+        # What a first stage that failed prints, and all it prints: the
+        # pipe's exit status hides the failure, its error line does not.
+        ("nl: {patch}: No such file or directory\n", False),
+        # No output to check: the reader's success stays unknown.
+        (None, False),
+    ])
+    def test_a_piped_read_counts_only_when_its_output_shows_the_reader_ran(
+        self, tmp_path, output, counted
+    ):
+        patch = self._patch(tmp_path)
+        content = None if output is None else output.format(patch=patch)
+        result = self._run_with_subagent(
+            tmp_path,
+            [
+                _assistant(
+                    _call("sh", "Bash", command=f"nl -ba {patch} | sed -n '1,25p'"),
+                    usage=_usage(1, 2),
+                ),
+                _result("sh", content=content),
+            ],
+        )
+
+        [entry] = result["agent_usage"]
+        read = ["run/reviewers/security/scoped-diff.patch"] if counted else []
+        assert result["observed_reads"]["all"] == read
+        assert entry["repository_reads"] == len(read)
+        assert (entry["patch_lines_read"] > 0) is counted
 
     def test_a_running_manifest_takes_the_scope_from_the_agent_start_event(self, tmp_path):
         """The step-11 usage snapshot measures a running manifest, which has
