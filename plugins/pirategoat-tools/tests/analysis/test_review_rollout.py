@@ -333,8 +333,11 @@ def test_each_tool_item_is_a_call_and_a_failed_one_a_failure_row(tmp_path):
         _command("cat missing.txt", "2026-12-20T10:20:00.000Z", exit_code=1, output="cat: missing.txt: No such file\n"),
         _command(poll, "2026-12-20T10:20:01.000Z", exit_code=2, output=f"{STATUS_ENVELOPE_PREFIX}false\n"),
         _command("sleep 600", "2026-12-20T10:20:02.000Z", exit_code=None),
-        item_line("FileChange", timestamp="2026-12-20T10:20:03.000Z", status="failed", changes={}),
-        item_line("McpToolCall", timestamp="2026-12-20T10:20:04.000Z", status="completed", result={"content": []}),
+        _command('rg -n "absent|gone" src', "2026-12-20T10:20:03.000Z", exit_code=1, output=""),
+        _command("rg -n absent *.zzz", "2026-12-20T10:20:04.000Z", exit_code=1,
+                 output="zsh:1: no matches found: *.zzz\n"),
+        item_line("FileChange", timestamp="2026-12-20T10:20:05.000Z", status="failed", changes={}),
+        item_line("McpToolCall", timestamp="2026-12-20T10:20:06.000Z", status="completed", result={"content": []}),
         event_line("task_complete", timestamp="2026-12-20T10:29:00.000Z", turn_id="turn-1"),
     ]
 
@@ -343,6 +346,8 @@ def test_each_tool_item_is_a_call_and_a_failed_one_a_failure_row(tmp_path):
     assert [(row["tool"], row["category"], row["detector"]) for row in payload["tool_failures"]] == [
         ("Bash", "structured_failure", "structured"),
         ("Bash", "poll_outcome", "structured"),
+        ("Bash", "search_miss", "structured"),
+        ("Bash", "structured_failure", "structured"),
         ("Other", "structured_failure", "structured"),
     ]
     assert "orchestrator_transcript_unresolved_calls" in _codes(payload)

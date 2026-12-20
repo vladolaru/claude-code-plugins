@@ -165,6 +165,44 @@ def test_a_sources_own_warning_codes_follow_the_assemblys(run):
     assert payload["warnings"][-1] == {"code": "source_specific_code"}
 
 
+_LONE_SEARCHES = ['rg -n foo src', 'grep -rn "a b" .', "git grep -n foo", "git -C sub grep foo"]
+
+
+@pytest.mark.parametrize(
+    "command,exit_code,output,expected",
+    [
+        *(pytest.param(command, 1, "", True, id=f"miss:{command}") for command in _LONE_SEARCHES),
+        *(
+            pytest.param(command, code, "", False, id=f"exit-{code}:{command}")
+            for command in _LONE_SEARCHES
+            for code in (0, 2, None)
+        ),
+        pytest.param("rg -n foo src", 1, " \n\t", True, id="whitespace-only-output"),
+        pytest.param("rg -n foo src", 1, None, False, id="output-not-recorded"),
+        pytest.param("rg -n foo src", 1, "rg: x: No such file or directory\n", False, id="output-says-why"),
+        pytest.param("rg foo *.zzz", 1, "zsh:1: no matches found: *.zzz\n", False, id="zsh-glob-abort"),
+        pytest.param('rg "a|b" src', 1, "", True, id="quoted-alternation"),
+        pytest.param("rg 'foo(bar)' src", 1, "", True, id="quoted-parentheses"),
+        pytest.param("rg foo | head", 1, "", False, id="pipe"),
+        pytest.param("cd src && rg foo", 1, "", False, id="and-list"),
+        pytest.param("rg foo; echo done", 1, "", False, id="sequence"),
+        pytest.param("rg foo src 2>/dev/null", 1, "", False, id="redirection"),
+        pytest.param("LC_ALL=C grep foo x", 1, "", False, id="environment-assignment"),
+        pytest.param("rg foo $(cat list)", 1, "", False, id="unquoted-substitution"),
+        pytest.param('rg "$(cat p)" src', 1, "", False, id="quoted-substitution"),
+        pytest.param("rg `cat p` src", 1, "", False, id="unquoted-backticks"),
+        pytest.param('rg "`cat p`" src', 1, "", False, id="quoted-backticks"),
+        pytest.param('rg "|" src', 1, "", False, id="quoted-operator-unquotes-to-a-pipe-lower-bound"),
+        pytest.param("rg 'foo src", 1, "", False, id="unbalanced-quote"),
+        pytest.param("cat a.py", 1, "", False, id="not-a-search"),
+        pytest.param("rg foo src\nrg bar src", 1, "", False, id="two-line-script"),
+        pytest.param(None, 1, "", False, id="no-command"),
+    ],
+)
+def test_a_lone_search_that_exits_1_and_prints_nothing_is_a_search_miss(command, exit_code, output, expected):
+    assert run_payload._is_search_miss(command, exit_code, output) is expected
+
+
 def test_a_base_module_from_another_directory_fails_the_readers_load(tmp_path, monkeypatch):
     """The reader imports its base modules by name, so a copy another
     checkout already loaded would answer; it must fail the exact-path load

@@ -160,8 +160,9 @@ every run whose window holds its start.
 - Calls: each `CommandExecution` in the window is a `Bash` call record
   (`run_payload`'s docstring) carrying its script, its exit code's state
   (0 success; non-zero a `structured_failure`, or `poll_outcome` when
-  `run_payload._is_poll_outcome` recognises it; none unresolved), its
-  repository-relative directory and its output. Each other tool item
+  `run_payload._is_poll_outcome` recognises it, or `search_miss` when
+  `run_payload._is_search_miss` does on the item's output; none
+  unresolved), its repository-relative directory and its output. Each other tool item
   (`apply_patch`, `mcp`, `web_search`) is a call under that name with an
   empty input, reported as `Other` in a failure row, as an MCP call is on
   Claude Code. Calls are in the order their items completed, which is
@@ -231,6 +232,7 @@ from run_payload import (  # noqa: E402
     _expected_agents,
     _is_poll_outcome,
     _is_recognized_reviewer,
+    _is_search_miss,
     _repo_relative_cwd,
     _run_settled,
     _run_window,
@@ -464,6 +466,9 @@ def _command_record(command: dict[str, Any], repo: Path) -> dict[str, Any]:
     elif _is_poll_outcome(script, exit_code, command["output"] or ""):
         # A poll saying "still running" is the instrument working.
         state, category, detector = _failure("poll_outcome")
+    elif _is_search_miss(script, exit_code, command["output"]):
+        # A search that printed nothing found nothing.
+        state, category, detector = _failure("search_miss")
     else:
         state, category, detector = _failure("structured_failure")
     return {

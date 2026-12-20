@@ -46,8 +46,8 @@ What this module owns:
   (`parse_builder_envelope`), recovery and the failure rows, artifact
   writes, observed reads and their in-scope split
   (`_normalize_repo_path`), and patch lines read (`_patch_lines_read`);
-- the poll-outcome recogniser (`_is_poll_outcome`) and
-  `EXPECTED_EXIT_CATEGORIES`;
+- the expected-exit recognisers (`_is_poll_outcome`, `_is_search_miss`)
+  and `EXPECTED_EXIT_CATEGORIES`;
 - the run window (`_run_window`, `_aware_timestamp`), whether the run is
   over (`_run_settled`), the run-allocation
   pattern (`_RUN_ALLOCATION`), the shell's repository-relative directory
@@ -112,13 +112,15 @@ list order. Every record carries every key:
   naming its kind; None for any other state. The Claude source writes
   `structured_failure` (the host flagged the call failed),
   `write_requires_read`, `sibling_tool_failure`, `tool_use_error`,
-  `api_error` and `poll_outcome`. A category reaches the report as
-  written, and this module reads only whether it is in
+  `api_error`, `poll_outcome` and `search_miss`. A category reaches the
+  report as written, and this module reads only whether it is in
   `EXPECTED_EXIT_CATEGORIES`: such a failure is listed but not counted a
-  fault, and has no recovery. Only `"poll_outcome"` is, and a source
-  sets it for a failed `Bash` call when `_is_poll_outcome(command,
-  exit_code, text)` says so; the exit code and the result text are
-  that recogniser's arguments, not record keys.
+  fault, and has no recovery. Two are. A source sets `"poll_outcome"`
+  for a failed `Bash` call when `_is_poll_outcome(command, exit_code,
+  text)` says so, and otherwise `"search_miss"` when
+  `_is_search_miss(command, exit_code, output)` does; the exit code, the
+  result text and the command's own output are those recognisers'
+  arguments, not record keys.
 - `detector` (str | None): for a failure, which kind of evidence decided
   it: `structured` when the host's own record flags the call failed,
   `signature` when the source matched an error text. None for any other
@@ -332,12 +334,14 @@ _SAFE_TOKEN = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 _MAX_API_ERRORS = 20
 
 
-# Categories a call is LISTED under but never counted a fault: an
-# instrument of the pipeline's own reporting its contractual non-zero
-# exit. This module owns the list; `review_metrics/cohort.py` reads it to
-# keep those entries out of its failure totals, so a reader still sees
-# them by category without mistaking them for breakage.
-EXPECTED_EXIT_CATEGORIES = frozenset({"poll_outcome"})
+# Categories a call is LISTED under but never counted a fault: a non-zero
+# exit that is the program's documented answer, not breakage. A poll of
+# the pipeline's own instrument reporting "still running"
+# (`_is_poll_outcome`), and a shell search that found nothing
+# (`_is_search_miss`). This module owns the list; `review_metrics/cohort.py`
+# reads it to keep those entries out of its failure totals, so a reader
+# still sees them by category without mistaking them for breakage.
+EXPECTED_EXIT_CATEGORIES = frozenset({"poll_outcome", "search_miss"})
 # `agents_status.py` exits 2 for "some agents still running or not
 # dispatched" and 3 for "--wait expired" by contract (its docstring, which
 # the step-7 briefing and the Codex adapter read); 0 is ALL_DONE and 1 is
@@ -350,6 +354,15 @@ EXPECTED_EXIT_CATEGORIES = frozenset({"poll_outcome"})
 _POLL_PROGRAM = "agents_status.py"
 _POLL_OUTCOME_EXIT_CODES = frozenset({2, 3})
 _PYTHON_PROGRAMS = frozenset({"python", "python3"})
+# The searches whose exit 1 means "no line selected" and whose errors exit
+# 2 or higher with a message (`_is_search_miss`). `git grep` is `git`
+# followed, after any `-C <dir>` pairs, by `grep`.
+_SEARCH_PROGRAMS = frozenset({"grep", "egrep", "fgrep", "rg"})
+_SEARCH_MISS_EXIT_CODE = 1
+# What `shlex` with `punctuation_chars=True` splits out of unquoted text
+# as operator tokens: a token made only of these is a pipe, list,
+# background, group, subshell or redirection.
+_SHELL_OPERATOR_CHARS = frozenset("();<>|&")
 
 
 _SAFE_TOOL_NAMES = {
@@ -708,6 +721,92 @@ def _is_poll_outcome(command: object, exit_code: int | None, text: str) -> bool:
     if tokens is None or not _names_poll_program(tokens):
         return False
     return STATUS_ENVELOPE_PREFIX in text
+
+
+def _names_search_program(tokens: list[str]) -> bool:
+    """Whether the first tokens name a search program, by exact name."""
+    if tokens[0] in _SEARCH_PROGRAMS:
+        return True
+    if tokens[0] != "git":
+        return False
+    index = 1
+    while index + 1 < len(tokens) and tokens[index] == "-C":
+        index += 2
+    return index < len(tokens) and tokens[index] == "grep"
+
+
+def _is_search_miss(command: object, exit_code: int | None, output: str | None) -> bool:
+    """Whether a failed Bash call is a shell search that found nothing
+    rather than a fault.
+
+    All of these hold:
+
+    - The exit code is exactly 1: the documented "no line selected" status
+      of `grep`, `egrep`, `fgrep`, `rg` and `git grep`, whose errors exit 2
+      or higher. `grep -q` and `rg -q` also exit 1 only on no match.
+    - `output`, everything the command printed (stdout and stderr), is
+      available and empty once stripped. This is the evidence that the
+      search printed nothing, and it refuses every other way to exit 1:
+      a missing file or a bad option prints a message, and so does zsh
+      when an unquoted glob matches nothing (`no matches found`, exit 1,
+      the search never ran). None (not recorded, or cut at the host's
+      cap) is never a miss.
+    - The command is one command and nothing else, as the standard
+      library's quote-aware tokenizer reads it: `shlex` in POSIX mode
+      with `punctuation_chars=True` and no comment character. Verified
+      behaviour, and why each construct is refused or allowed:
+      - A newline or carriage return anywhere is refused before
+        tokenizing: a second line is a second command.
+      - An unbalanced quote or a trailing backslash raises `ValueError`:
+        refused, the command is not readable.
+      - Unquoted `|`, `;`, `&`, `&&`, `||`, `;;`, `|&`, `(`, `)`, `<`,
+        `>`, `2>/dev/null`, `<(...)` and `$((...))` come out as tokens
+        made only of `_SHELL_OPERATOR_CHARS`: a pipe, list, background,
+        group, subshell or redirection, refused. A redirection could not
+        change the status, but it can hide the output this rule needs.
+      - Quoted text is one word: `"a|b"` and `'foo(bar)'` are a pattern,
+        allowed. A backslash-escaped `\\;` or `\\&\\&` is part of its word,
+        as the shell also reads it.
+      - A token holding a backtick or `$(` is a command substitution,
+        refused: unquoted backticks come out as their own tokens, and
+        `"$(...)"` or "`...`" inside double quotes stay inside one word, so
+        the operator check alone lets them through. A substitution is a
+        second command, even though its status would not replace the
+        search's. `$(` unquoted is already refused by its `(`.
+      - With no comment character, `#` is a token of its own; the shell
+        ignores the rest of the line as a comment, still one command.
+    - The first token is `grep`, `egrep`, `fgrep` or `rg`, or `git`
+      followed, after any `-C <dir>` pairs, by `grep`
+      (`_names_search_program`). Exact names: a path, an environment
+      assignment (`LC_ALL=C grep`) or a wrapper (`time`, `command`, `!`)
+      is not recognised.
+
+    Certainty over coverage, so the count of search misses is a lower
+    bound: a miss that prints something (`grep -c` prints `0`), a search
+    inside a compound script, behind an assignment or a wrapper, and a
+    quoted pattern that is exactly an operator (`rg "|" src` unquotes to
+    a `|` token) all stay failures.
+
+    `output` is the command's own output as the source knows it, which
+    for a failed call need not be the call record's `output`; a source
+    passes None when it cannot separate it from its host's own text.
+    """
+    if exit_code != _SEARCH_MISS_EXIT_CODE or not isinstance(output, str) or output.strip():
+        return False
+    if not isinstance(command, str) or "\n" in command or "\r" in command:
+        return False
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.commenters = ""
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return False
+    if not tokens or any(
+        (token and set(token) <= _SHELL_OPERATOR_CHARS) or "`" in token or "$(" in token
+        for token in tokens
+    ):
+        return False
+    return _names_search_program(tokens)
 
 
 def _repo_relative_cwd(raw: object, repo_root: Path) -> str | None:

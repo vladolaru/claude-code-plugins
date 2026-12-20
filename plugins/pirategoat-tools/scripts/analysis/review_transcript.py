@@ -44,6 +44,7 @@ from run_payload import (  # noqa: E402
     _aware_timestamp,
     _empty_usage,
     _is_poll_outcome,
+    _is_search_miss,
     _operation,
     _repo_relative_cwd,
     _run_window,
@@ -111,8 +112,9 @@ _FAILURE_SIGNATURES = (
 # The harness frames a failed Bash result as `Exit code <n>` on the FIRST
 # line, ahead of the command's own output, and gives it a plain-string
 # `toolUseResult`; no recorded transcript carries a structured exit code
-# for Bash. Reading line one is reading the harness's framing, never the
-# command's stdout — and only for a result the harness already flagged.
+# for Bash. The code is read from line one, the harness's framing, never
+# from the command's output, which is what follows it (`_harness_exit`) —
+# and only for a result the harness already flagged.
 _HARNESS_EXIT_LINE = re.compile(r"Exit code (\d{1,3})")
 _SHELL_OPERATORS = {";", "&", "&&", "|", "||", "<", ">", "<<", ">>"}
 # Both current and legacy names of the subagent dispatch tool. Dispatch
@@ -554,23 +556,32 @@ def _structured_failure(structured: object) -> bool:
     return error not in (None, "", False, [], {})
 
 
-def _exit_code(result: dict[str, Any]) -> int | None:
-    """The exit code a failed call reports, or None.
+def _harness_exit(result: dict[str, Any]) -> tuple[int | None, str | None]:
+    """The exit code a failed call reports, and what the command itself
+    printed; None for either one the result does not tell apart.
 
-    Two recorded shapes: a structured payload carrying the code, and the
+    Two recorded shapes: a structured payload carrying the code, whose
+    text is then free-form, so the command's output is None; and the
     harness's own `Exit code <n>` first line on a result it flagged
-    `is_error`. Never the command's output.
+    `is_error`, followed by the command's stdout and stderr, which is
+    everything after that line (`""` when the line stands alone). On the
+    last 40 real runs (2026-12-20) all 218 failed Bash results had the
+    second shape, and nothing the harness wrote followed the line (no
+    persisted-output, truncation or cwd-reset note); were it to append a
+    note, the output would read non-empty, which only ever keeps a call
+    a failure. The code is never read from the command's output.
     """
     structured = result.get("structured")
     if isinstance(structured, dict):
         for key in ("exitCode", "exit_code", "returncode"):
             value = structured.get(key)
             if isinstance(value, int) and not isinstance(value, bool):
-                return value
+                return value, None
     if result.get("block", {}).get("is_error") is not True:
-        return None
-    match = _HARNESS_EXIT_LINE.fullmatch(_result_text(result).split("\n", 1)[0])
-    return int(match.group(1)) if match else None
+        return None, None
+    first, _, printed = _result_text(result).partition("\n")
+    match = _HARNESS_EXIT_LINE.fullmatch(first)
+    return (int(match.group(1)), printed) if match else (None, None)
 
 
 def _structured_success(structured: object) -> bool:
@@ -1398,7 +1409,8 @@ def _call_records(
 
     Everything read from a Claude Code result is decided here: the pairing
     of a call with its one result, its state and a failure's category and
-    detector (`_result_state`), the poll-outcome exemption, the shell's
+    detector (`_result_state`), the poll-outcome and search-miss
+    exemptions (`_harness_exit` gives both their exit code), the shell's
     directory from the entry's `cwd`, a Bash call's output text, and the
     lines a Read asked for. `repo` is the resolved repository root.
     """
@@ -1417,17 +1429,17 @@ def _call_records(
         state, category, detector = _result_state(
             result, call["name"], operation
         )
-        if (
-            state == "failure"
-            and call["name"] == "Bash"
-            and _is_poll_outcome(
-                call["input"].get("command"), _exit_code(result), _result_text(result)
-            )
-        ):
-            # A poll saying "still running" is the instrument working, not
-            # the call failing. It stays in the list under its own category
-            # and out of the counted totals.
-            category = "poll_outcome"
+        if state == "failure" and call["name"] == "Bash":
+            # A poll saying "still running" is the instrument working, and
+            # a search that printed nothing found nothing, not the call
+            # failing. Each stays in the list under its own category and
+            # out of the counted totals.
+            command = call["input"].get("command")
+            exit_code, printed = _harness_exit(result)
+            if _is_poll_outcome(command, exit_code, _result_text(result)):
+                category = "poll_outcome"
+            elif _is_search_miss(command, exit_code, printed):
+                category = "search_miss"
         bash = call["name"] == "Bash"
         records.append(
             {

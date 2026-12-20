@@ -7304,6 +7304,25 @@ class TestAggregateCohort:
         }
         assert cohort["observed_reads"]["exhaustive"] is False
 
+    @pytest.mark.parametrize("category", ["poll_outcome", "search_miss"])
+    @pytest.mark.parametrize("transcript_state,total_key", [
+        ("complete", "total"), ("partial", "partial_observed_total"),
+    ])
+    def test_an_expected_exit_is_listed_but_not_counted(self, category, transcript_state, total_key):
+        failure = {"category": category, "recovered": False, "recovery": "not_applicable", "actor": "code-reviewer"}
+        run = _measured_run(
+            "only-expected-exit",
+            transcript_state=transcript_state,
+            completeness={"tool_failures": False} if transcript_state == "partial" else None,
+            failures=[failure],
+        )
+
+        cohort = aggregate_cohort([run])
+
+        assert cohort["tool_failures"][total_key] == 0
+        if transcript_state == "complete":
+            assert (cohort["tool_failures"]["recovered"], cohort["tool_failures"]["by_category"]) == (0, {category: 1})
+
     def test_non_scope_comparable_reads_do_not_inflate_reviewer_totals(self):
         complete = _measured_run(
             "complete-synthesis",

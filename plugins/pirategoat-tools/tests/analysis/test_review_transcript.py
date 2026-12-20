@@ -1510,10 +1510,43 @@ class TestAnalyzeSubagent:
             ("poll_outcome", False),
         ]
 
+    @pytest.mark.parametrize(
+        "content,structured,category,recovery",
+        [
+            pytest.param("Exit code 1", "Error: Exit code 1", "search_miss", "not_applicable",
+                         id="exit-line-alone"),
+            pytest.param("Exit code 1\n", "Error: Exit code 1\n", "search_miss", "not_applicable",
+                         id="exit-line-and-empty-output"),
+            pytest.param("Exit code 1\nzsh:1: no matches found: *.zzz", "Error: Exit code 1",
+                         "structured_failure", "none", id="output-after-the-exit-line"),
+            pytest.param("Exit code 2\n", "Error: Exit code 2\n", "structured_failure", "none",
+                         id="search-error"),
+            # The code from a structured field leaves the text free-form, so
+            # what the command printed is not known.
+            pytest.param("", {"exitCode": 1}, "structured_failure", "none", id="structured-exit-code"),
+        ],
+    )
+    def test_a_flagged_lone_search_that_printed_nothing_is_a_search_miss(
+        self, tmp_path, content, structured, category, recovery
+    ):
+        transcript = _write_jsonl(
+            tmp_path / "search.jsonl",
+            [
+                _assistant(_call("search", "Bash", command='rg -n "absent|gone" src')),
+                _result("search", content, is_error=True, structured=structured),
+            ],
+        )
+
+        [failure] = analyze_subagent(transcript, tmp_path, [])["tool_failures"]
+
+        assert (failure["category"], failure["recovered"], failure["recovery"]) == (
+            category, False, recovery,
+        )
+
     def test_search_miss_the_harness_interprets_is_not_a_failure(self, tmp_path):
-        """The harness records a grep/rg miss as a success carrying
-        `returnCodeInterpretation`, never as `is_error`, so a search that
-        found nothing needs no category of its own."""
+        """The harness records most grep/rg misses as a success carrying
+        `returnCodeInterpretation`, not as `is_error`, so they are no
+        failure row at all."""
         transcript = _write_jsonl(
             tmp_path / "grep-miss.jsonl",
             [
