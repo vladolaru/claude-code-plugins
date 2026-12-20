@@ -1354,10 +1354,14 @@ def measure_run(
     from its Claude Code transcripts under `sessions_root`. A manifest
     from before `run.host` existed is read as Claude Code; a caller that
     knows better from the run's own config says so in the manifest it
-    passes (`usage_snapshot._measurement_view`).
+    passes (`usage_snapshot._measurement_view`). The view carries that host
+    as `host` (`claude` or `codex`), the one the cohort groups it under.
     """
     duplicate_conflict = _is_duplicate_conflict(manifest)
     measured = _sanitize_manifest(copy.deepcopy(manifest))
+    # The host the run is measured and summarised as; `run.host` keeps what
+    # the manifest recorded, None included.
+    measured["host"] = _run_host(measured.get("run"))
     measured["wall_time_ms"] = _wall_time(measured)
     lifecycle = _lifecycle_summary(measured)
     measured["lifecycle"] = lifecycle
@@ -1392,7 +1396,7 @@ def measure_run(
             transcript = _unavailable_transcript("registry_unavailable")
             warnings.append("registry_unavailable")
         else:
-            host = _run_host(measured.get("run"))
+            host = measured["host"]
             root = sessions_root
             if host == HOST_CODEX:
                 root = (

@@ -5117,6 +5117,122 @@ class TestSourceByHost:
         assert codex_rollout.sessions_dir(environ) == expected
 
 
+def _integers(value: object) -> list[int]:
+    """Every integer in a JSON value, booleans excluded."""
+    if isinstance(value, bool):
+        return []
+    if isinstance(value, int):
+        return [value]
+    if isinstance(value, dict):
+        return [item for child in value.values() for item in _integers(child)]
+    if isinstance(value, list):
+        return [item for child in value for item in _integers(child)]
+    return []
+
+
+class TestCohortPerHost:
+    """A selection is summarised per host: the hosts' models, token
+    accounting and tools differ, so a total across them measures nothing."""
+
+    # Tokens per run, distinct per host so a cross-host sum stands out.
+    TOKENS = {"claude": 100, "codex": 7}
+
+    def _report(self, monkeypatch, directory, hosts, report_format="json"):
+        log_dir = directory / "logs"
+        for index, host in enumerate(hosts):
+            manifest = _manifest(
+                f"run-{index}",
+                started_at=f"2026-07-19T10:0{index}:00+00:00",
+                ended_at=f"2026-07-19T10:0{index}:30+00:00",
+                session_id="session-1",
+            )
+            manifest["run"]["host"] = host
+            _write_manifest(log_dir / f"run-{index}.manifest.json", manifest)
+
+        def enrichment_for(host):
+            def enrich(*_args):
+                transcript = _complete_empty_transcript()
+                transcript["usage"] = _usage(self.TOKENS[host])
+                return transcript
+            return enrich
+
+        monkeypatch.setattr(measure, "_enrichment_for", enrichment_for)
+        output = directory / f"report.{report_format}"
+        assert main([
+            "--log-dir", str(log_dir),
+            "--last", str(len(hosts)),
+            "--format", report_format,
+            "--output", str(output),
+        ]) == 0
+        return output.read_text(encoding="utf-8")
+
+    def test_a_selection_of_both_hosts_has_one_cohort_per_host(
+        self, monkeypatch, tmp_path
+    ):
+        hosts = ["claude", "codex", None, "codex", "claude"]
+
+        report = json.loads(self._report(monkeypatch, tmp_path, hosts))
+
+        by_host = report["cohorts_by_host"]
+        assert report["aggregate"] is None
+        assert {host: cohort["runs"] for host, cohort in by_host.items()} == {
+            "claude": 3,
+            "codex": 2,
+        }
+        assert sorted(run["host"] for run in report["runs"]) == [
+            "claude", "claude", "claude", "codex", "codex",
+        ]
+        assert by_host["claude"]["usage"]["complete_totals"] == _usage(300)
+        assert by_host["codex"]["usage"]["complete_totals"] == _usage(14)
+        cross_host_sums = {
+            by_host["claude"]["usage"]["complete_totals"][field]
+            + by_host["codex"]["usage"]["complete_totals"][field]
+            for field in contracts._USAGE_FIELDS
+        } | {
+            by_host["claude"]["wall_time"]["total_ms"]
+            + by_host["codex"]["wall_time"]["total_ms"]
+        }
+        assert not cross_host_sums & set(_integers(report))
+
+    def test_a_selection_of_one_host_reports_one_top_level_cohort(
+        self, monkeypatch, tmp_path
+    ):
+        """Runs that recorded no host (every manifest before 1.129.0) are
+        Claude Code runs, so they join the recorded ones in one cohort."""
+        hosts = ["claude", None, "claude", None, "claude"]
+
+        report = json.loads(self._report(monkeypatch, tmp_path, hosts))
+
+        assert set(report) == {"schema", "runs", "aggregate"}
+        assert {run["host"] for run in report["runs"]} == {"claude"}
+        assert report["aggregate"] == json.loads(
+            json.dumps(aggregate_cohort(report["runs"]))
+        )
+        assert report["aggregate"]["usage"]["complete_totals"] == _usage(500)
+
+    def test_the_table_prints_each_host_as_its_own_selection(
+        self, monkeypatch, tmp_path
+    ):
+        def selection(name, hosts):
+            directory = tmp_path / name
+            rows = json.loads(self._report(monkeypatch, directory, hosts))["runs"]
+            table = self._report(monkeypatch, directory, hosts, "table")
+            return rows, table
+
+        def block(rows, host):
+            runs = [run for run in rows if run["host"] == host]
+            return format_table(runs, aggregate_cohort(runs))
+
+        rows, table = selection("mixed", ["claude", "codex", "claude", "codex"])
+        assert table == (
+            "## Claude Code\n\n" + block(rows, "claude")
+            + "\n## Codex\n\n" + block(rows, "codex")
+        )
+
+        rows, table = selection("single", ["claude", None, "claude"])
+        assert table == format_table(rows, aggregate_cohort(rows))
+
+
 class TestTranscriptFamilyAvailability:
 
     FAMILIES = (

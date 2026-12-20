@@ -6,7 +6,10 @@ import json
 import unicodedata
 from typing import Any
 
+from .cohort import runs_by_host
 from .contracts import (
+    HOST_CLAUDE,
+    HOST_CODEX,
     _ASSIGNMENT_TABLE_FIELDS,
     _ANSI_ESCAPE_RE,
     _CRITIC_VERDICTS,
@@ -15,6 +18,9 @@ from .contracts import (
     _SYNTHESIS_RECONCILIATOR,
     _TABLE_CELL_LIMIT,
 )
+
+# The heading over each host's block in a table of several hosts.
+_HOST_LABELS = {HOST_CLAUDE: "Claude Code", HOST_CODEX: "Codex"}
 
 
 def _build_identity(identity: dict) -> str:
@@ -243,8 +249,28 @@ def _table_row(run: dict[str, Any]) -> list[str]:
     ]
 
 
-def format_table(runs: list[dict[str, Any]], aggregate: dict[str, Any]) -> str:
-    """Render a compact, missing-aware cohort table."""
+def format_table(
+    runs: list[dict[str, Any]],
+    aggregate: dict[str, Any] | None,
+    cohorts_by_host: dict[str, dict[str, Any]] | None = None,
+) -> str:
+    """Render a compact, missing-aware cohort table.
+
+    With `cohorts_by_host` (a selection of several hosts,
+    `cohort.aggregate_by_host`) each host prints, under a heading that
+    names it, exactly the table a selection of its runs alone prints.
+    """
+    if cohorts_by_host is None:
+        return _cohort_table(runs, aggregate)
+    return "\n".join(
+        f"## {_HOST_LABELS[host]}\n\n"
+        + _cohort_table(host_runs, cohorts_by_host[host])
+        for host, host_runs in runs_by_host(runs).items()
+    )
+
+
+def _cohort_table(runs: list[dict[str, Any]], aggregate: dict[str, Any]) -> str:
+    """One cohort's table: its runs' rows, then the cohort's footer."""
     if not runs:
         return "No review runs found.\n"
     shared = any(run.get("uploaded_by") is not None for run in runs)
@@ -304,8 +330,18 @@ def format_table(runs: list[dict[str, Any]], aggregate: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def format_json(runs: list[dict[str, Any]], aggregate: dict[str, Any]) -> str:
-    """Render the stable structured report."""
+def format_json(
+    runs: list[dict[str, Any]],
+    aggregate: dict[str, Any] | None,
+    cohorts_by_host: dict[str, dict[str, Any]] | None = None,
+) -> str:
+    """Render the stable structured report.
+
+    `aggregate` is the selection's one cohort, None for a selection of
+    several hosts, whose report carries `cohorts_by_host` instead; a
+    selection of one host carries no `cohorts_by_host` key
+    (`cohort.aggregate_by_host`).
+    """
     report_runs = [
         {**run, "uploaded_by": run.get("uploaded_by")}
         for run in runs
@@ -315,6 +351,10 @@ def format_json(runs: list[dict[str, Any]], aggregate: dict[str, Any]) -> str:
             "schema": _REPORT_SCHEMA,
             "runs": report_runs,
             "aggregate": aggregate,
+            **(
+                {"cohorts_by_host": cohorts_by_host}
+                if cohorts_by_host is not None else {}
+            ),
         },
         allow_nan=False,
         indent=2,

@@ -1045,3 +1045,35 @@ def aggregate_cohort(runs: Iterable[dict[str, Any]]) -> dict[str, Any]:
         "observed_reads": observed_reads,
     }
     return aggregate
+
+
+def runs_by_host(runs: Iterable[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """The runs grouped by the host that ran them, hosts in name order.
+
+    The host is `contracts._run_host` of each run section, the pipeline's
+    own rule: a run that recorded none is a Claude Code run, so a Codex run
+    made before `run.host` existed lands with the Claude Code runs (and is
+    read unmeasured there).
+    """
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for run in runs:
+        groups.setdefault(_run_host(run.get("run")), []).append(run)
+    return dict(sorted(groups.items()))
+
+
+def aggregate_by_host(
+    runs: Iterable[dict[str, Any]],
+) -> tuple[dict[str, Any] | None, dict[str, dict[str, Any]] | None]:
+    """The report's cohorts: `(aggregate, cohorts_by_host)`.
+
+    The hosts' models, token accounting and tools differ, so no figure may
+    add one host's runs to another's. A selection of one host (or of none)
+    is one cohort, `(aggregate_cohort(runs), None)`, exactly as before hosts
+    were told apart. A selection of several hosts has no cohort over all
+    of them: `(None, {host: aggregate_cohort(that host's runs)})`.
+    """
+    run_list = list(runs)
+    groups = runs_by_host(run_list)
+    if len(groups) < 2:
+        return aggregate_cohort(run_list), None
+    return None, {host: aggregate_cohort(group) for host, group in groups.items()}

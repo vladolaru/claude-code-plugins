@@ -9,7 +9,7 @@ from pathlib import Path
 from .contracts import DEFAULT_CODEX_SESSIONS_ROOT, DEFAULT_LOG_DIR, DEFAULT_SESSIONS_ROOT
 from .load import load_runs, load_shared_runs
 from .measure import measure_run
-from .cohort import aggregate_cohort
+from .cohort import aggregate_by_host
 from .render import format_json, format_table
 
 
@@ -101,11 +101,11 @@ def main(argv: list[str] | None = None) -> int:
             }
             for manifest, uploaded_by in manifests
         ]
-        aggregate = aggregate_cohort(runs)
+        aggregate, cohorts_by_host = aggregate_by_host(runs)
         rendered = (
-            format_json(runs, aggregate)
+            format_json(runs, aggregate, cohorts_by_host)
             if args.format == "json"
-            else format_table(runs, aggregate)
+            else format_table(runs, aggregate, cohorts_by_host)
         )
         if args.output:
             output = Path(args.output).expanduser()
