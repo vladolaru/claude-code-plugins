@@ -728,6 +728,32 @@ _ABSENT = object()
 
 
 @pytest.mark.parametrize(
+    "recorded,cwd",
+    [
+        # The shape every command of 2026-12-20 records (CLI 0.179.0).
+        pytest.param("file:///work/project", "/work/project", id="file-uri"),
+        pytest.param("file:///work/my%20project", "/work/my project", id="file-uri-percent-encoded"),
+        pytest.param("file://localhost/work/project", "/work/project", id="file-uri-localhost"),
+        pytest.param("/work/project", "/work/project", id="absolute-path"),
+        pytest.param("file://elsewhere/work/project", None, id="file-uri-of-another-host"),
+        pytest.param("https://example.com/work", None, id="another-scheme"),
+        pytest.param("work/project", None, id="relative-path"),
+        pytest.param(_ABSENT, None, id="no-cwd"),
+    ],
+)
+def test_a_commands_cwd_is_its_absolute_directory(tmp_path, recorded, cwd):
+    fields = {} if recorded is _ABSENT else {"cwd": recorded}
+    path = write_lines(
+        tmp_path / "rollout-cwd.jsonl",
+        [meta_line(), item_line("CommandExecution", command=["/bin/zsh", "-lc", "pwd"], exit_code=0, **fields)],
+    )
+
+    [first] = codex_rollout.commands(_own(path))
+
+    assert first["cwd"] == cwd
+
+
+@pytest.mark.parametrize(
     "recorded,output",
     [
         pytest.param("", "", id="printed-nothing"),

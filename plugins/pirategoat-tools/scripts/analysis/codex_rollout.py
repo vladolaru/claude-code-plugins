@@ -51,6 +51,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Iterator
+from urllib.parse import unquote, urlsplit
 
 DEFAULT_SESSIONS_DIR = Path.home() / ".codex" / "sessions"
 
@@ -919,14 +920,35 @@ def _int_or_none(value) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def _command_cwd(value) -> str | None:
+    """A `CommandExecution.cwd` as an absolute directory, or None.
+
+    The CLI records the directory as a `file://` URI (16,901 of 16,901
+    commands on 2026-12-20, CLI 0.179.0), whose path is percent-encoded;
+    a bare absolute path (older fixtures) is taken as is. A URI naming
+    another host, another scheme, a relative path or anything else is
+    None, since it names no directory on this machine.
+    """
+    if not isinstance(value, str) or not value:
+        return None
+    if value.startswith("/"):
+        return value
+    parts = urlsplit(value)
+    if parts.scheme != "file" or parts.netloc not in ("", "localhost") or not parts.path.startswith("/"):
+        return None
+    return unquote(parts.path)
+
+
 def commands(entries) -> Iterator[dict]:
     """One dict per `CommandExecution` item these entries hold, in order.
 
     Each is `{"script", "cwd", "exit_code", "output", "timestamp"}`:
 
     - `script` (str): see `_script()`.
-    - `cwd` (str | None): the item's `cwd` as recorded, an absolute
-      directory; None when absent.
+    - `cwd` (str | None): the directory the command ran in, as an
+      absolute path decoded from the `file://` URI the item records
+      (`_command_cwd`); None when absent or not a directory on this
+      machine.
     - `exit_code` (int | None): the item's `exit_code`; None when absent or
       not an integer. `status` `failed` equals a non-zero exit code on
       every item checked (4,269 of 4,269 at CLI 0.174 and later), so the
@@ -969,7 +991,7 @@ def commands(entries) -> Iterator[dict]:
             output = None
         yield {
             "script": _script(item.get("command")),
-            "cwd": _text_or_none(item.get("cwd")),
+            "cwd": _command_cwd(item.get("cwd")),
             "exit_code": _int_or_none(item.get("exit_code")),
             "output": output,
             "timestamp": _parse_timestamp(entry.get("timestamp")),
