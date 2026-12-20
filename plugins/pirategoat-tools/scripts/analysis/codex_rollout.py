@@ -890,12 +890,16 @@ def commands(entries) -> Iterator[dict]:
     rollout keeps no full copy. An output that happens to be exactly
     65,536 bytes and complete is also returned as None, so a caller's
     count of commands with output is a lower bound.
+
+    The length is measured with `surrogatepass`, so an output holding a
+    lone surrogate (a `\\ud800` escape in a damaged file) is measured
+    instead of raising and ending the caller's iteration.
     """
     for entry, item in _completed_items(entries):
         if item.get("type") != ITEM_COMMAND:
             continue
         output = item.get("aggregated_output")
-        if not isinstance(output, str) or len(output.encode("utf-8")) >= OUTPUT_CAP_BYTES:
+        if not isinstance(output, str) or len(output.encode("utf-8", "surrogatepass")) >= OUTPUT_CAP_BYTES:
             output = None
         yield {
             "script": _script(item.get("command")),

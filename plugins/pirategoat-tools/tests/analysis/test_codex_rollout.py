@@ -770,6 +770,8 @@ _ABSENT = object()
         # 32,768 two-byte characters: at the cap in UTF-8 bytes, half of it in characters.
         pytest.param("\u00e9" * (codex_rollout.OUTPUT_CAP_BYTES // 2), None, id="at-the-cap"),
         pytest.param(_ABSENT, None, id="no-output-recorded"),
+        # A `\ud800` escape in a damaged file: strict UTF-8 cannot measure it.
+        pytest.param("ok \ud800", "ok \ud800", id="lone-surrogate"),
     ],
 )
 def test_command_output_is_everything_printed_or_none(tmp_path, recorded, output):
