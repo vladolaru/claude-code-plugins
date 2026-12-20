@@ -18,8 +18,9 @@ back at it. On Codex the manifest's `run.session_id` is the
 orchestrator's thread id: the Codex adapters pass `--session-id
 "${CODEX_THREAD_ID}"` to step 1 (`generate_codex_compat.py`), and a
 root's thread id is its session id. `codex_rollout.find_thread()`
-locates the rollout by that id, and each child's by the thread id its
-parent recorded.
+locates the rollout by that id, and `codex_rollout.find_child_thread()`
+each child's, by the thread id its parent recorded, in the day
+directories around the instant the child started.
 
 ## A run's children
 
@@ -545,9 +546,11 @@ class CodexRunSource:
 
     `thread` is the orchestrator's rollout (`codex_rollout.ThreadMeta`).
     Its own entries are read once, here, and cut to the run's window
-    (this module's docstring). A child's rollout is looked up by thread id
-    under `sessions_root`; a dispatch's handle is `(thread id, bare)`, bare
-    when the child's task name carries no run tag. A thread already read,
+    (this module's docstring). A child's rollout is looked up under
+    `sessions_root` by thread id near the day it started
+    (`codex_rollout.find_child_thread`); a dispatch's handle is `(thread
+    id, bare, start instant)`, bare when the child's task name carries no
+    run tag. A thread already read,
     the orchestrator's included, is reported as a duplicate.
     """
 
@@ -637,7 +640,7 @@ class CodexRunSource:
                     ),
                     # With no tag the bare name is the only spelling
                     # `codex_task_attempt` accepts.
-                    handle=(spawn.thread_id, codex_task_attempt(task_name, agent, "") == 1),
+                    handle=(spawn.thread_id, codex_task_attempt(task_name, agent, "") == 1, spawn.started_at),
                 )
             )
         return found
@@ -649,10 +652,10 @@ class CodexRunSource:
         scope_paths: list[str],
         patch: tuple[str, int] | None,
     ) -> SessionFacts | Literal["missing", "duplicate"]:
-        thread_id, bare = dispatch.handle
+        thread_id, bare, started_at = dispatch.handle
         if thread_id in self._read_threads:
             return "duplicate"
-        child = codex_rollout.find_thread(self._sessions_root, thread_id)
+        child = codex_rollout.find_child_thread(self._sessions_root, thread_id, started_at)
         if child is None:
             return "missing"
         try:

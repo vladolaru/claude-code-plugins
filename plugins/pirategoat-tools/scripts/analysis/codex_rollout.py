@@ -15,8 +15,9 @@ it:
 
 - the session tools (codex_session_analyzer.py, codex_session_metrics.py):
   discovery, `scan_thread()` and `build_tree()`;
-- a run measurement, which reads one thread's own entries
-  (`iter_own_entries()`) and passes them to the readers below it:
+- a run measurement, which locates the orchestrator with `find_thread()`
+  and each child with `find_child_thread()`, reads one thread's own
+  entries (`iter_own_entries()`) and passes them to the readers below it:
   `is_usage_record()`, `response_usage()`, `is_tool_call()` and
   `is_model_output()` per entry, `own_turns()`, `multi_agent_version()`,
   `child_spawns()`, `spawn_requests()`, `commands()` and
@@ -1140,15 +1141,51 @@ def find_thread(sessions_dir: Path, thread_id: str) -> ThreadMeta | None:
     sessions_dir = Path(sessions_dir)
     if not sessions_dir.is_dir():
         return None
-    for path in sorted(sessions_dir.glob(f"*/*/*/rollout-*{thread_id}*.jsonl")):
-        meta = read_thread_meta(path)
-        if meta is not None and meta.thread_id == thread_id:
-            return meta
+    found = _thread_in(sessions_dir.glob(f"*/*/*/rollout-*{thread_id}*.jsonl"), thread_id)
+    if found is not None:
+        return found
 
     # The filename convention is a fast path, not a contract. Fall back to
     # reading line 1 of every rollout so a naming change upstream degrades
     # performance rather than breaking lookup outright.
-    for path in sorted(sessions_dir.glob("*/*/*/*.jsonl")):
+    return _thread_in(sessions_dir.glob("*/*/*/*.jsonl"), thread_id)
+
+
+def find_child_thread(sessions_dir: Path, thread_id: str, started_at: datetime | None) -> ThreadMeta | None:
+    """Locate a child's rollout from the instant its parent saw it start.
+
+    A child's rollout is written in the day directory of the moment it was
+    created, which is within a moment of the `started` item its parent
+    records (`child_spawns()`), so only that day's directory and the days
+    either side of it are looked in, by Codex's local date (see
+    `_day_dirs()`): either side covers a child created just before
+    midnight and started just after, in whichever direction. With no
+    start instant every day directory is looked in, by file name only.
+
+    Unlike `find_thread()` there is no fallback to reading line 1 of every
+    rollout: a run's children are looked up one by one, and that scan
+    costs seconds per missing child on a large archive. A child whose
+    rollout is not where its start says is not found.
+    """
+    sessions_dir = Path(sessions_dir)
+    if not sessions_dir.is_dir():
+        return None
+    name = f"rollout-*{thread_id}*.jsonl"
+    if started_at is None:
+        return _thread_in(sessions_dir.glob(f"*/*/*/{name}"), thread_id)
+    day = started_at.astimezone().date()
+    for offset in (0, -1, 1):
+        candidate = day + timedelta(days=offset)
+        directory = sessions_dir / f"{candidate.year:04d}" / f"{candidate.month:02d}" / f"{candidate.day:02d}"
+        found = _thread_in(directory.glob(name), thread_id)
+        if found is not None:
+            return found
+    return None
+
+
+def _thread_in(paths, thread_id: str) -> ThreadMeta | None:
+    """The first of these rollouts, in path order, whose line 1 is thread `thread_id`."""
+    for path in sorted(paths):
         meta = read_thread_meta(path)
         if meta is not None and meta.thread_id == thread_id:
             return meta

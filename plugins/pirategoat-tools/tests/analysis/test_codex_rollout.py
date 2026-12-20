@@ -8,7 +8,7 @@ than real rollouts so the schema expectations are explicit and readable.
 
 import json
 import os
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -825,3 +825,39 @@ def test_limit_zero_returns_nothing(tmp_path):
 
     assert codex_rollout.discover_threads(tmp_path, since_days=7, today=today, now=DISCOVERY_NOW, limit=0) == []
     assert len(codex_rollout.discover_threads(tmp_path, since_days=7, today=today, now=DISCOVERY_NOW, limit=None)) == 2
+
+
+# Noon, local time, on 20 December: day directories go by Codex's local date.
+_CHILD_STARTED = datetime(2026, 12, 20, 12, 0).astimezone()
+
+
+def _misnamed_rollout(sessions_dir, day, thread_id):
+    """A rollout of `thread_id` whose file name does not carry the id."""
+    day_dir = sessions_dir / f"{day.year:04d}" / f"{day.month:02d}" / f"{day.day:02d}"
+    day_dir.mkdir(parents=True, exist_ok=True)
+    (day_dir / "rollout-2026-12-20T12-00-00-elsewhere.jsonl").write_text(meta_line(id=thread_id) + "\n")
+
+
+@pytest.mark.parametrize(
+    "write,started_at,found",
+    [
+        pytest.param(lambda root: _write_rollout(root, date(2026, 12, 20), "c", id="child"), _CHILD_STARTED, True,
+                     id="in-its-start-day"),
+        # Created just before midnight, started just after.
+        pytest.param(lambda root: _write_rollout(root, date(2026, 12, 19), "c", id="child"), _CHILD_STARTED, True,
+                     id="in-the-day-before"),
+        pytest.param(lambda root: _write_rollout(root, date(2026, 12, 18), "c", id="child"), _CHILD_STARTED, False,
+                     id="two-days-away"),
+        pytest.param(lambda root: _write_rollout(root, date(2026, 12, 18), "c", id="child"), None, True,
+                     id="no-start-instant"),
+        # `find_thread` would find it by reading line 1 of every rollout.
+        pytest.param(lambda root: _misnamed_rollout(root, date(2026, 12, 20), "child"), _CHILD_STARTED, False,
+                     id="file-name-without-the-id"),
+    ],
+)
+def test_a_child_is_looked_for_only_where_its_start_says(tmp_path, write, started_at, found):
+    write(tmp_path)
+
+    meta = codex_rollout.find_child_thread(tmp_path, "child", started_at)
+
+    assert (meta is not None and meta.thread_id == "child") is found
