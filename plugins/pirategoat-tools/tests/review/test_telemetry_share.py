@@ -504,6 +504,9 @@ DECLARED_STRING_PATHS = frozenset({
     "manifest.usage.by_agent[].agent",
     "manifest.usage.by_agent[].model",
     "manifest.usage.captured_at",
+    "manifest.usage.reason",
+    "manifest.outcome.reconciliation_verification.reason",
+    "manifest.outcome.reconciliation_verification.status",
     "manifest.usage.window.ended_at",
     "manifest.usage.window.started_at",
 })

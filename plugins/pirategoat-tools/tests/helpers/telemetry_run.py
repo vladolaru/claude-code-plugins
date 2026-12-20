@@ -327,6 +327,12 @@ def write_complete_run(repo, output_dir, log_dir, *, run_id):
         "verdict": "REQUEST_CHANGES",
         "critic_verdict": "REVISE",
         "verdict_source": "findings ledger",
+        # Step 9 could not measure the reconciliator's reads; the reason
+        # string is part of the upload surface the ratchet pins.
+        "reconciliation_verification": {
+            "verified_concern_count": 1, "repository_reads": None,
+            "status": "unmeasured", "reason": "manifest_unavailable",
+        },
     })
     _write_artifact(output_dir, "pipeline_state", {
         "dependency_refresh_precheck": {
@@ -360,7 +366,9 @@ def write_complete_run(repo, output_dir, log_dir, *, run_id):
             "closed": True,
         },
         "availability": {"subagents": "complete", "orchestrator": "partial"},
-        "reason": None,
+        # A measured snapshot carries None; a reason string is set here so
+        # the upload ratchet sees `usage.reason` on the surface it pins.
+        "reason": "manifest_unavailable",
         "agents_measured": {"measured": 2, "expected": 2},
         "subagent_usage": [
             {
