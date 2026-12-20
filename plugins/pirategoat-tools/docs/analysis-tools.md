@@ -8,6 +8,7 @@ Paths below are relative to `plugins/pirategoat-tools/`; prefix them when your s
 |---|---|---|
 | `scripts/analysis/review_run_metrics.py` | Per-run and cohort review metrics from durable manifests, with optional transcript enrichment | `tests/analysis/test_review_run_metrics.py` |
 | `scripts/analysis/review_transcript.py` | Privacy-preserving transcript enrichment used by the metrics | `tests/analysis/test_review_transcript.py` |
+| `scripts/analysis/shell_reads.py` | Which files a shell command certainly read, and which lines; host-neutral | `tests/analysis/test_review_transcript.py` |
 | `scripts/analysis/usage_snapshot.py` | One run's token usage, captured into its run directory | `tests/analysis/test_usage_snapshot.py`, `tests/review/test_orchestration_hygiene.py`, `tests/review/test_telemetry.py` |
 | `scripts/analysis/session_analyzer.py` | Tool-call sequences and file-read patterns of subagent dispatches (retains prose; local use only) | `tests/analysis/test_session_analyzer.py` |
 | `scripts/analysis/session_metrics.py` | Runtime, model, cache tokens and verdict per session transcript | `tests/analysis/test_session_metrics.py` |
