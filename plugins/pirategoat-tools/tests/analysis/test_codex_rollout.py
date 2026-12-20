@@ -571,12 +571,11 @@ def _own(path):
     "overrides,expected",
     [
         pytest.param(
-            {"forked_from_id": "thread-root", "subagent_history_start_ordinal": 4,
-             "history_mode": "paginated", "multi_agent_version": "v2"},
-            ("thread-root", 4, "paginated", "v2"),
+            {"forked_from_id": "thread-root", "subagent_history_start_ordinal": 4, "history_mode": "paginated"},
+            ("thread-root", 4, "paginated"),
             id="forked-child",
         ),
-        pytest.param({}, (None, 0, "", ""), id="fields-absent"),
+        pytest.param({}, (None, 0, ""), id="fields-absent"),
     ],
 )
 def test_thread_meta_reads_fork_and_history_fields(tmp_path, overrides, expected):
@@ -584,7 +583,25 @@ def test_thread_meta_reads_fork_and_history_fields(tmp_path, overrides, expected
 
     meta = codex_rollout.read_thread_meta(path)
 
-    assert (meta.forked_from_id, meta.own_start_ordinal, meta.history_mode, meta.multi_agent_version) == expected
+    assert (meta.forked_from_id, meta.own_start_ordinal, meta.history_mode) == expected
+
+
+@pytest.mark.parametrize(
+    "turn_contexts,expected",
+    [
+        pytest.param([{"model": "m"}, {"model": "m", "multi_agent_version": "v2"}], "v2", id="first-that-carries-it"),
+        pytest.param([{"model": "m"}], None, id="none-carries-it"),
+        pytest.param([], None, id="no-turn-context"),
+    ],
+)
+def test_multi_agent_version_comes_from_turn_context(tmp_path, turn_contexts, expected):
+    """A root's line 1 never carries it, so line 1 is not where to look."""
+    lines = [_meta_line(multi_agent_version="v1")]
+    lines += [json.dumps({"timestamp": "2026-08-18T16:01:00.000Z", "type": "turn_context", "payload": payload})
+              for payload in turn_contexts]
+    path = _write_lines(tmp_path / "rollout-mav.jsonl", lines)
+
+    assert codex_rollout.multi_agent_version(_own(path)) == expected
 
 
 def test_a_forked_child_reads_only_its_own_entries(tmp_path):
@@ -616,23 +633,39 @@ def test_a_truncated_last_line_is_yielded_as_none(tmp_path):
     assert own[0]["payload"]["type"] == "task_started"
 
 
-def test_scan_totals_the_per_response_records_across_a_compaction(tmp_path):
-    """After a compaction the last token_count keeps the pre-compaction total."""
-    compacted = {"timestamp": "2026-08-18T16:01:12.000Z", "type": "compacted", "payload": {"message": ""}}
-    path = _write_lines(
-        tmp_path / "rollout-compacted.jsonl",
-        [
-            _meta_line(),
-            json.dumps(_record("resp-1", input_tokens=100, cached_input_tokens=80, total_tokens=107)),
-            json.dumps(_record("resp-2", input_tokens=50, cached_input_tokens=40, total_tokens=57)),
-            json.dumps(compacted),
-            _token_line(107),
-        ],
-    )
+_COMPACTED = json.dumps({"timestamp": "2026-08-18T16:01:12.000Z", "type": "compacted", "payload": {"message": ""}})
+
+
+@pytest.mark.parametrize(
+    "lines,expected",
+    [
+        pytest.param(
+            [
+                json.dumps(_record("resp-1", input_tokens=100, cached_input_tokens=80, total_tokens=107)),
+                json.dumps(_record("resp-2", input_tokens=50, cached_input_tokens=40, total_tokens=57)),
+                _COMPACTED,
+                # After a compaction the last token_count keeps the pre-compaction total.
+                _token_line(107),
+            ],
+            (164, 150, 120),
+            id="across-a-compaction",
+        ),
+        pytest.param(
+            [
+                json.dumps(_record("resp-1", input_tokens=100, cached_input_tokens=80, total_tokens=107)),
+                json.dumps(_record("resp-1", input_tokens=100, cached_input_tokens=80, total_tokens=107)),
+            ],
+            (107, 100, 80),
+            id="repeated-response-id-counted-once",
+        ),
+    ],
+)
+def test_scan_totals_the_per_response_records(tmp_path, lines, expected):
+    path = _write_lines(tmp_path / "rollout-records.jsonl", [_meta_line(), *lines])
 
     scan = codex_rollout.scan_thread(path)
 
-    assert (scan.total_tokens, scan.input_tokens, scan.cached_input_tokens) == (164, 150, 120)
+    assert (scan.total_tokens, scan.input_tokens, scan.cached_input_tokens) == expected
 
 
 @pytest.mark.parametrize(
@@ -715,16 +748,40 @@ def test_commands(tmp_path, command, script):
             _meta_line(),
             _item_line("CommandExecution", command=command, cwd="/work/project", exit_code=1,
                        aggregated_output="cat: a.txt: No such file or directory\n"),
-            _item_line("CommandExecution", command=command, cwd="/work/project", exit_code=0),
         ],
     )
 
-    first, second = codex_rollout.commands(_own(path))
+    [first] = codex_rollout.commands(_own(path))
 
     assert (first["script"], first["cwd"], first["exit_code"]) == (script, "/work/project", 1)
     assert first["output"] == "cat: a.txt: No such file or directory\n"
     assert first["timestamp"] is not None
-    assert second["output"] is None
+
+
+_ABSENT = object()
+
+
+@pytest.mark.parametrize(
+    "recorded,output",
+    [
+        pytest.param("", "", id="printed-nothing"),
+        pytest.param("x" * (codex_rollout.OUTPUT_CAP_BYTES - 1), "x" * (codex_rollout.OUTPUT_CAP_BYTES - 1),
+                     id="one-byte-under-the-cap"),
+        # 32,768 two-byte characters: at the cap in UTF-8 bytes, half of it in characters.
+        pytest.param("\u00e9" * (codex_rollout.OUTPUT_CAP_BYTES // 2), None, id="at-the-cap"),
+        pytest.param(_ABSENT, None, id="no-output-recorded"),
+    ],
+)
+def test_command_output_is_everything_printed_or_none(tmp_path, recorded, output):
+    fields = {} if recorded is _ABSENT else {"aggregated_output": recorded}
+    path = _write_lines(
+        tmp_path / "rollout-output.jsonl",
+        [_meta_line(), _item_line("CommandExecution", command=["/bin/zsh", "-lc", "cat a.txt"], exit_code=0, **fields)],
+    )
+
+    [command] = codex_rollout.commands(_own(path))
+
+    assert command["output"] == output
 
 
 def test_other_tool_items(tmp_path):

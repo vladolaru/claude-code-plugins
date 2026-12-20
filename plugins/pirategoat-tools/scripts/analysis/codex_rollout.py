@@ -17,8 +17,9 @@ it:
   discovery, `scan_thread()` and `build_tree()`;
 - a run measurement, which reads one thread's own entries
   (`iter_own_entries()`) and passes them to the readers below it:
-  `response_usage()` per entry, `own_turns()`, `child_spawns()`,
-  `spawn_requests()`, `commands()` and `other_tool_items()`. Each reader
+  `response_usage()` per entry, `own_turns()`, `multi_agent_version()`,
+  `child_spawns()`, `spawn_requests()`, `commands()` and
+  `other_tool_items()`. Each reader
   takes any iterable of entries, skips the `None` a parse gap yields, and
   documents the entry types and fields it reads.
 
@@ -77,7 +78,7 @@ class ThreadMeta:
     (0 roots with thread id != session id); `build_tree()` still collapses
     such roots should one appear.
 
-    The four fork and history fields come from line 1's payload:
+    The three fork and history fields come from line 1's payload:
 
     - `forked_from_id`: the thread this one was forked from, or None. Set
       only on forked subagents, where it equals the spawning parent.
@@ -85,12 +86,13 @@ class ThreadMeta:
       the thread's first own entry after the copied parent history; 0 when
       absent (an unforked thread) or not a non-negative integer.
     - `history_mode`: `paginated` on every rollout from CLI 0.174 on,
-      `legacy` on some older ones; "" when absent.
-    - `multi_agent_version`: `v2` or `disabled` on spawned subagents; ""
-      when absent. A root's line 1 does not carry it (10 of 10 roots on
-      2026-12-20): a root's value is on its `turn_context` entries
-      (`v2` on 20 of 20 of them that day), which this line-1 reader does
-      not read.
+      `legacy` on some older ones; "" when absent. Roots carry it as well
+      as subagents (`paginated` on line 1 of 10 of 10 roots and 134 of 134
+      subagents on 2026-12-20).
+
+    A thread's multi-agent version is not here: a root's line 1 does not
+    carry it, so read it with `multi_agent_version()` from the thread's
+    own entries.
     """
 
     thread_id: str
@@ -107,7 +109,6 @@ class ThreadMeta:
     forked_from_id: str | None = None
     own_start_ordinal: int = 0
     history_mode: str = ""
-    multi_agent_version: str = ""
     is_active: bool = False
 
 
@@ -179,7 +180,6 @@ def read_thread_meta(path: Path) -> ThreadMeta | None:
         forked_from_id=_text_or_none(payload.get("forked_from_id")),
         own_start_ordinal=_count_or_none(payload.get("subagent_history_start_ordinal")) or 0,
         history_mode=_text_or_none(payload.get("history_mode")) or "",
-        multi_agent_version=_text_or_none(payload.get("multi_agent_version")) or "",
     )
 
 
@@ -438,9 +438,13 @@ def scan_thread(path: Path, keep_items: bool = False) -> ThreadScan:
     counters (`response_usage()`), each response counted once by its
     `response_id` (a repeat replaces the earlier record; none occurs on
     disk). A record `response_usage()` rejects is skipped, so a rollout
-    with one reads low by that response. Only a rollout with no valid
-    record (CLIs before 0.153.2, or a thread that never got a response)
-    falls back to the last `event_msg/token_count` `total_token_usage`,
+    with one reads low by that response. A rollout with records for only
+    some of its responses totals those records alone: possible for a
+    thread started under a CLI before 0.153.2 and continued in place under
+    a newer one, though no such rollout is on disk today. Only a rollout
+    with no valid record (CLIs before 0.153.2, or a thread that never got
+    a response) falls back to the last `event_msg/token_count`
+    `total_token_usage`,
     which is cumulative. That fallback undercounts after a compaction: the
     `token_count` written after one keeps the pre-compaction total and
     leaves out the compaction request (lower than the records' sum in 70 of
@@ -595,9 +599,18 @@ UNRECOGNIZED = "unrecognized"
 class Turn:
     """One turn of a thread, from its `task_started` and its end entry.
 
-    `ending` is `task_complete`, `turn_aborted_<reason>` or `turn_open`
-    (no end entry yet). `error` is the failure token of a completed turn,
-    None when the turn recorded no error.
+    `ending` is `task_complete`, `turn_aborted_<reason>` or `turn_open`.
+    `turn_open` means the entries hold no end entry for the turn, which
+    covers two cases: a turn still running, and a turn whose end entry was
+    never written (2 files at CLI 0.174 and later stop mid-turn). A caller
+    tells them apart from outside the turn list: a `turn_open` turn
+    followed by a later turn was never ended, since the thread moved on;
+    one that is the last turn is still running only if the thread is still
+    being written (the rollout's modification time keeps moving; it tracks
+    the last entry within 10 ms in 863 of 866 files); once the file has
+    stopped changing, an open last turn was never ended. `error` is the
+    failure token of a completed turn, None when the turn recorded no
+    error.
     """
 
     turn_id: str
@@ -698,6 +711,34 @@ def own_turns(entries) -> list[Turn]:
                 reason = _text_or_none(payload.get("reason")) or UNRECOGNIZED
                 turn.ending = TURN_ABORTED_PREFIX + reason
     return list(turns.values())
+
+
+def multi_agent_version(entries) -> str | None:
+    """The thread's multi-agent version, from its own `turn_context` entries.
+
+    Returns the `multi_agent_version` of the first `turn_context` entry
+    that carries one as a non-empty string (`v2` or `disabled`), or None
+    when the entries hold no `turn_context` or none carries it. This is the
+    one place to ask: a root's line 1 does not carry the value (0 of 10
+    roots on 2026-12-20), while every `turn_context` does (212 of 212 that
+    day, `v2` on all 10 roots), and on all 134 subagents the line-1 value
+    equals the `turn_context` one.
+
+    The first value is returned because it is the version the thread
+    started under. Every thread checked holds one value across all its
+    `turn_context` entries (144 of 144); a later entry could differ only if
+    a thread were continued in place under a different configuration,
+    which no rollout on disk shows. Pass `iter_own_entries()`'s output, so
+    a fork's copied parent history is not read.
+    """
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("type") != "turn_context":
+            continue
+        payload = entry.get("payload")
+        value = _text_or_none(payload.get("multi_agent_version")) if isinstance(payload, dict) else None
+        if value is not None:
+            return value
+    return None
 
 
 ITEM_MCP = "McpToolCall"
@@ -802,6 +843,11 @@ def _script(command) -> str:
     return command if isinstance(command, str) else ""
 
 
+# The host's limit on a CommandExecution's recorded `aggregated_output`, in
+# UTF-8 bytes. An output this long has been cut; see `commands()`.
+OUTPUT_CAP_BYTES = 65_536
+
+
 def _int_or_none(value) -> int | None:
     """An integer as itself; a bool or anything else as None."""
     return value if isinstance(value, int) and not isinstance(value, bool) else None
@@ -819,29 +865,43 @@ def commands(entries) -> Iterator[dict]:
       not an integer. `status` `failed` equals a non-zero exit code on
       every item checked (4,269 of 4,269 at CLI 0.174 and later), so the
       status is not read.
-    - `output` (str | None): the item's `aggregated_output` when it is a
-      string, `""` included; None when the item has none. From CLI 0.174
-      it is the only output field (`stdout`, `stderr` and
-      `formatted_output` are absent on 108,413 of 108,413 items), and it
-      holds both streams: a plain `cat` that failed carries `cat: `'s
-      stderr diagnostic in 19 of 19 cases (2026-12-18 to 2026-12-20).
-      Every such item records `source` `unified_exec_startup`, Codex's
-      unified exec, which combines a process's stdout and stderr into one
-      output stream. The host caps it at 65,536 bytes (154 of 108,481
-      commands at the cap, 65,528 to 65,536 characters long); the rollout
-      does not say how a capped output was cut, and keeps no full copy.
+    - `output` (str | None): everything the command printed, or None.
+      It is the item's `aggregated_output` when that is a string whose
+      UTF-8 length is below `OUTPUT_CAP_BYTES`, `""` included (the item
+      recording that nothing was printed). None when the item has no
+      string output, and None for an output at or above the cap. From CLI
+      0.174 `aggregated_output` is the only output field (`stdout`,
+      `stderr` and `formatted_output` are absent on 108,413 of 108,413
+      items), and it holds both streams: a plain `cat` that failed carries
+      `cat: `'s stderr diagnostic in 19 of 19 cases (2026-12-18 to
+      2026-12-20). Every such item records `source` `unified_exec_startup`,
+      Codex's unified exec, which combines a process's stdout and stderr
+      into one output stream.
     - `timestamp` (datetime | None): the entry's timestamp, the moment the
       command completed.
+
+    Why an output at the cap is None: the host cuts a longer output to
+    `OUTPUT_CAP_BYTES` by keeping its first and last halves and dropping
+    the middle, with no marker. Measured on the rollouts: 2,024 outputs in
+    the two months to 2026-12-20 sit at exactly 65,536 bytes (80 on
+    2026-12-20 alone, none longer), and of 120 such outputs whose lines
+    carry line numbers, the numbers skip forward exactly once, at the
+    midpoint, in 102. A cut output is not everything printed, and the
+    rollout keeps no full copy. An output that happens to be exactly
+    65,536 bytes and complete is also returned as None, so a caller's
+    count of commands with output is a lower bound.
     """
     for entry, item in _completed_items(entries):
         if item.get("type") != ITEM_COMMAND:
             continue
         output = item.get("aggregated_output")
+        if not isinstance(output, str) or len(output.encode("utf-8")) >= OUTPUT_CAP_BYTES:
+            output = None
         yield {
             "script": _script(item.get("command")),
             "cwd": _text_or_none(item.get("cwd")),
             "exit_code": _int_or_none(item.get("exit_code")),
-            "output": output if isinstance(output, str) else None,
+            "output": output,
             "timestamp": _parse_timestamp(entry.get("timestamp")),
         }
 
