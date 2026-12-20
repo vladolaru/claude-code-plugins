@@ -557,16 +557,35 @@ def test_a_redispatched_synthesis_agent_is_two_rows_and_its_warnings_once(tmp_pa
     ]
 
 
-def test_one_child_spawned_twice_is_measured_once(tmp_path):
-    spawns = [
-        *_spawn(_task("decision-reviewer"), _child_id(1), "2026-12-20T10:15:01.000Z"),
-        *_spawn(_task("decision-reviewer", attempt=2), _child_id(1), "2026-12-20T10:15:02.000Z"),
-    ]
-    _write_child(tmp_path, _child_id(1), _task("decision-reviewer"), _child_turn("child-turn", 16))
+@pytest.mark.parametrize(
+    "task_names,missing",
+    [
+        pytest.param([_task("decision-reviewer")] * 2, {"decision-reviewer": 2}, id="one-path-twice"),
+        pytest.param([_task("decision-reviewer"), _task("decision-reviewer", attempt=2)], {"decision-reviewer": 2},
+                     id="two-attempts"),
+        pytest.param([_task("code-reviewer"), _task("decision-reviewer")], {"code-reviewer": 1, "decision-reviewer": 1},
+                     id="two-agents"),
+    ],
+)
+def test_one_thread_id_started_twice_is_neither_childs(tmp_path, task_names, missing):
+    """Which start the thread is cannot be told, so neither is correlated,
+    as on Claude Code. A follow-up to a child writes `interacted`, never a
+    second `started`, so a repeated start is not the same child."""
+    spawns = [line for number, task_name in enumerate(task_names, 1)
+              for line in _spawn(task_name, _child_id(1), f"2026-12-20T10:15:0{number}.000Z")]
+    _write_child(tmp_path, _child_id(1), task_names[0], _child_turn("child-turn", 16))
 
     payload = _measure_run(tmp_path, _orchestrator(spawns))
 
-    assert len(payload["agent_usage"]) == 1
+    assert payload["agent_usage"] == []
+    assert payload["correlation"]["missing_by_agent"] == missing
+
+
+def test_a_child_that_is_the_orchestrators_own_thread_is_a_duplicate(tmp_path):
+    payload = _measure_run(tmp_path, _orchestrator(_spawn(_task("decision-reviewer"), THREAD,
+                                                          "2026-12-20T10:15:01.000Z")))
+
+    assert payload["agent_usage"] == []
     assert {"code": "duplicate_transcript_ignored", "agent": "decision-reviewer"} in payload["warnings"]
 
 

@@ -44,7 +44,14 @@ Codex places the child at the agent path `/root/<task name>`.
   be are the recognized ones and the repo-reviewer instances the
   manifest started. A name of no agent of this run (another run's tag, a
   helper the orchestrator spawned), a deeper path, or a thread id that is
-  not a safe id is not a dispatch.
+  not a safe id is not a dispatch. A thread id that started more than
+  once is no dispatch at all, as a Claude Code agent id two dispatches
+  resolve to is not: which start it is cannot be told. It is not a
+  follow-up either, since a message to an existing child (`followup_task`,
+  `send_message`) writes an `interacted` item, never a second `started`
+  (on 2026-12-20: 4 of 4 and 297 of 297 calls; 0 of 98 started threads
+  started twice). Dispatches are in entry order, which is `dispatched_at`
+  order in a well-formed rollout.
 - `codex_task_attempt()` also accepts the bare agent name, which runs
   before task names carried the tag (1.128.1) spawned under. A bare name
   says nothing about which run spawned it, so the window alone keeps it
@@ -618,8 +625,11 @@ class CodexRunSource:
 
     def dispatches(self, output_dir: str, recognized: set[str]) -> list[Dispatch]:
         """The children that started in the window, under `/root/<task
-        name>` with a task name of an agent of this run, in the order they
-        started. A child whose thread id is not a safe id is left out."""
+        name>` with a task name of an agent of this run, in entry order
+        (the order their `started` items were written, which is the order
+        of `dispatched_at` in a well-formed rollout). A child whose thread
+        id is not a safe id is left out, and so is every start of a thread
+        id that started more than once (this module's docstring)."""
         candidates = self._candidates(recognized)
         tag = run_tag(output_dir)
         found: list[Dispatch] = []
@@ -641,7 +651,9 @@ class CodexRunSource:
                     handle=(spawn.thread_id, spawn.started_at),
                 )
             )
-        return found
+        # Which of two starts one thread is cannot be told apart.
+        starts = Counter(dispatch.agent_id for dispatch in found)
+        return [dispatch for dispatch in found if starts[dispatch.agent_id] == 1]
 
     def dispatch_facts(
         self,
