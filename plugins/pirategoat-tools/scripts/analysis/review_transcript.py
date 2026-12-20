@@ -1973,8 +1973,11 @@ def _pipeline_reader(simple: list[str]) -> tuple[list[str], list[str], bool]:
 _SED_LINE_RANGE = re.compile(r"([1-9]\d*)(?:,([1-9]\d*|\$))?p")
 _LINE_COUNT = re.compile(r"[1-9]\d*")
 # The shape of every diagnostic `cat` or `nl` prints, whatever the message
-# or locale: the program name, a colon, the rest of the line.
-_READER_DIAGNOSTIC_LINE = re.compile(r"^(cat|nl): .+$", re.MULTILINE)
+# or locale: the program name, a colon, a space, more text. Matched
+# anywhere, not at a line or word start, because a diagnostic can follow
+# another command's unterminated output on the same line (`printf x;
+# nl -ba missing | ...` prints `xnl: missing: ...`).
+_READER_DIAGNOSTIC = re.compile(r"(cat|nl): \S")
 _SHORT_PIPE_READERS = frozenset({"cat", "nl"})
 
 
@@ -2012,14 +2015,18 @@ def _short_pipe_read(
     A pipeline reports its last stage's exit status, so a reader that could
     not open its file is hidden by it: `nl -ba missing | sed -n 1,25p`
     exits 0. What the failed reader cannot hide is its diagnostic, so a
-    short pipe is a read only when its output is available and no line of
-    it has a diagnostic's shape (`_READER_DIAGNOSTIC_LINE`), whatever the
-    message or locale. The reader must name exactly one file: its output
-    is then either the file's content or one short diagnostic line, never
-    both, and never so long that it is persisted elsewhere with only a
-    preview kept. With several files a diagnostic can hide behind content.
-    A file whose own content holds a line of that shape goes uncounted,
-    the safe direction for a measure that is a lower bound.
+    short pipe is a read only when its output is available and holds
+    nothing of a diagnostic's shape anywhere (`_READER_DIAGNOSTIC`, the
+    pattern `(cat|nl): \\S`), whatever the message or locale. It is matched
+    anywhere because a diagnostic can follow another command's
+    unterminated output on the same line. The reader must name exactly one
+    file: its output is then either the file's content or one short
+    diagnostic, never both, and never so long that it is persisted
+    elsewhere with only a preview kept. With several files a diagnostic
+    can hide behind content. The accepted cost: a file whose shown content
+    holds `cat: x`, `nl: x` or `concat: x` (a YAML or object key, say)
+    goes uncounted, the safe direction for a measure that is a lower
+    bound.
 
     The shape is exactly two stages joined by one `|`: `cat` or `nl`, with
     the options the detector accepts for them and one literal file
@@ -2027,7 +2034,7 @@ def _short_pipe_read(
     stage could hide or swallow the diagnostic, so it leaves the pipe
     uncertified. The output is only checked, never kept.
     """
-    if output is None or _READER_DIAGNOSTIC_LINE.search(output):
+    if output is None or _READER_DIAGNOSTIC.search(output):
         return None
     operators = [token for token in simple if token and set(token) <= _OPERATOR_CHARS]
     if operators != ["|"]:
@@ -2145,7 +2152,7 @@ def _bash_read_paths(
     The one piped read that counts is the short pipe `_short_pipe_read`
     recognises: `cat` or `nl` on one file into one line-range stage. Its
     reader's exit status is masked but its diagnostic is not, so an
-    available output with no diagnostic line certifies it like a single
+    available output with no diagnostic in it certifies it like a single
     command.
 
     The caller counts reads only from calls that succeeded, and a success

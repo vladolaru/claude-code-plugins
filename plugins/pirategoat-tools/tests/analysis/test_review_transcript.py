@@ -5216,18 +5216,21 @@ class TestBudgetAndEvidenceCounts:
         [entry] = result["agent_usage"]
         assert entry["patch_lines_read"] == expected
 
-    @pytest.mark.parametrize("output, counted", [
-        ("     1\tline 0\n", True),
+    @pytest.mark.parametrize("before, output, counted", [
+        ("", "     1\tline 0\n", True),
         # What a first stage that failed prints, and all it prints: the
         # pipe's exit status hides the failure, its diagnostic does not.
         # The diagnostic is known by its shape, whatever the message.
-        ("nl: {patch}: No such file or directory\n", False),
-        ("nl: {patch}: Not a directory\n", False),
+        ("", "nl: {patch}: No such file or directory\n", False),
+        ("", "nl: {patch}: Not a directory\n", False),
+        # An earlier command's unterminated output glues the diagnostic to
+        # it, so it starts no line and no word.
+        ("printf x; ", "xnl: {patch}: No such file or directory\n", False),
         # No output to check: the reader's success stays unknown.
-        (None, False),
+        ("", None, False),
     ])
     def test_a_piped_read_counts_only_when_its_output_shows_the_reader_ran(
-        self, tmp_path, output, counted
+        self, tmp_path, before, output, counted
     ):
         patch = self._patch(tmp_path)
         content = None if output is None else output.format(patch=patch)
@@ -5235,7 +5238,7 @@ class TestBudgetAndEvidenceCounts:
             tmp_path,
             [
                 _assistant(
-                    _call("sh", "Bash", command=f"nl -ba {patch} | sed -n '1,25p'"),
+                    _call("sh", "Bash", command=f"{before}nl -ba {patch} | sed -n '1,25p'"),
                     usage=_usage(1, 2),
                 ),
                 _result("sh", content=content),
