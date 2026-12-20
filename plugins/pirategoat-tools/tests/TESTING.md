@@ -131,6 +131,7 @@ tests/
 │   ├── review_run_fixture.py          # Captures sanitized complete audited runs for generated replay fixtures
 │   ├── review_fixtures.py            # Canonical finalized-review/ledger fixtures for consumer-boundary tests
 │   ├── critic_seeds.py               # Ledger/proposal seed helpers shared by test_critic_adjustments.py and test_step_11.py
+│   ├── codex_rollout_lines.py        # Hand-built Codex rollout lines shared by test_codex_rollout.py and test_review_rollout.py
 │   └── ts_schema.py                  # Shared reader for schemas/review-output.ts, for TS-contract-lockstep tests
 └── fixtures/
     ├── no-code-changes.diff          # Docs-only diff for NO_DOMAIN_FILES tests
@@ -760,6 +761,7 @@ The full plugin suite runs in about a minute (`pytest plugins/pirategoat-tools/t
 | `tests/helpers/graders.py` | `pytest plugins/pirategoat-tools/tests/grading/test_graders.py -v` |
 | `tests/helpers/triage_run_fixture.py` or `tests/fixtures/triage-runs/*.json` | `pytest plugins/pirategoat-tools/tests/review/test_triage_run_regressions.py -v` (never edit a fixture by hand — re-capture it with the helper's CLI from a clone that holds the range; the integrity tests pin file counts, patch coverage and the absence of session URLs) |
 | `tests/helpers/review_run_fixture.py` or `tests/fixtures/review-runs/**` | `pytest plugins/pirategoat-tools/tests/review/test_review_run_fixtures.py -v` (never edit a fixture by hand — re-capture it through the helper from the source run; capture output is generated-only, privacy-redacted, and digest-bound) |
+| `tests/helpers/codex_rollout_lines.py` | `pytest plugins/pirategoat-tools/tests/analysis/test_codex_rollout.py plugins/pirategoat-tools/tests/analysis/test_review_rollout.py -v` (both files build their hand-made Codex rollout lines through these builders — import from here, never copy a builder's body into a test file) |
 | `tests/helpers/critic_seeds.py` | `pytest plugins/pirategoat-tools/tests/review/test_critic_adjustments.py plugins/pirategoat-tools/tests/review/test_step_11.py -v` (both files build ledgers, proposals, and adjudications through these shared seed helpers rather than a per-file copy — import from here, never duplicate a helper's body into either test file) |
 | `agents/history-insights-reviewer.md` | `pytest plugins/pirategoat-tools/tests/review/agent/test_history_insights_reviewer.py -v` |
 | `tests/grading/eval_agent_compliance.py` | `pytest plugins/pirategoat-tools/tests/grading/test_eval_agent_compliance.py -v` |

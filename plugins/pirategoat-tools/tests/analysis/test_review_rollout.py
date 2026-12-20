@@ -286,23 +286,55 @@ def test_each_tool_item_is_a_call_and_a_failed_one_a_failure_row(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "change,code",
+    "change,code,responses",
     [
         pytest.param(lambda lines: lines + [_record("resp-bad", "2026-12-20T10:28:00.000Z", input_tokens=10)],
-                     "orchestrator_transcript_parse_gap", id="cached-exceeds-input"),
+                     "orchestrator_transcript_parse_gap", 2, id="cached-exceeds-input"),
         pytest.param(lambda lines: lines[:8] + ['{"timestamp": "2026-12-20T10:0'] + lines[8:],
-                     "orchestrator_transcript_parse_gap", id="damaged-line-inside-the-window"),
+                     "orchestrator_transcript_parse_gap", 2, id="damaged-line-inside-the-window"),
         pytest.param(lambda lines: lines + [json.dumps({"type": "event_msg", "payload": {"type": "token_count"}})],
-                     "orchestrator_transcript_time_gap", id="untimestamped-entry-inside-the-window"),
-        pytest.param(lambda lines: lines[:6], "orchestrator_transcript_usage_missing",
+                     "orchestrator_transcript_time_gap", 2, id="untimestamped-entry-inside-the-window"),
+        pytest.param(lambda lines: lines[:6], "orchestrator_transcript_usage_missing", 0,
                      id="thread-ends-before-the-run-starts"),
     ],
 )
-def test_evidence_the_window_cannot_vouch_for_is_reported(tmp_path, change, code):
+def test_evidence_the_window_cannot_vouch_for_is_reported(tmp_path, change, code, responses):
+    """The totals keep what was readable and leave the rest out."""
     payload = _measure(tmp_path, change(_lines()))
 
     assert code in _codes(payload)
     assert payload["completeness"]["orchestrator_data"] is False
+    assert payload["usage"] == _times(ONE_RESPONSE, responses)
+
+
+def _unreadable(path, monkeypatch):
+    path.chmod(0)
+
+
+def _unreadable_after_line_one(path, monkeypatch):
+    def refuse(_path):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(review_rollout.codex_rollout, "iter_own_entries", refuse)
+
+
+@pytest.mark.parametrize(
+    "make_unreadable",
+    [
+        pytest.param(_unreadable, id="unreadable-file"),
+        pytest.param(_unreadable_after_line_one, id="unreadable-once-found"),
+    ],
+)
+def test_an_unreadable_rollout_is_not_found(tmp_path, monkeypatch, make_unreadable):
+    (tmp_path / "repo").mkdir()
+    path = _write(tmp_path, _lines())
+    make_unreadable(path, monkeypatch)
+    try:
+        payload = review_rollout.enrich_run_rollout(_manifest(tmp_path), tmp_path, {"code-reviewer"})
+    finally:
+        path.chmod(0o600)
+
+    assert (payload["available"], payload["reason"]) == (False, "rollout_not_found")
 
 
 @pytest.mark.parametrize(
