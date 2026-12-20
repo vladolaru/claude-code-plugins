@@ -24,13 +24,10 @@ import sys
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any, Iterable, Iterator, Literal
 
 _ANALYSIS_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _ANALYSIS_DIR)
-# scripts/, for the repository-boundary authority.
-sys.path.insert(0, os.path.dirname(_ANALYSIS_DIR))
-from containment import contains  # noqa: E402
 # The host-neutral base modules, which import nothing from this module.
 # Imported by name, each is one module object per name per process, so a
 # copy loaded earlier from another directory (another checkout or
@@ -49,8 +46,11 @@ from run_payload import (  # noqa: E402
     _empty_usage,
     _is_poll_outcome,
     _operation,
+    _repo_relative_cwd,
     _run_window,
+    _safe_model,
     _safe_token,
+    _usage_from_counts,
     analyze_calls,
     assemble_run_payload,
     unavailable,
@@ -89,12 +89,6 @@ _USAGE_FIELDS = (
     "cache_read_input_tokens",
     "output_tokens",
 )
-# Claude Code reports context-window variants with a bracketed suffix
-# (e.g. "claude-opus-5[1m]"), verified against real transcripts. Admit ONE
-# optional tag of safe characters and keep it: the tag names a distinct
-# variant the API actually resolved, so stripping it would misreport
-# attribution. Rejecting it nulled the model for every Opus-tier dispatch.
-_SAFE_MODEL = re.compile(r"^claude-[a-z0-9][a-z0-9._-]{0,119}(\[[a-z0-9._-]{1,16}\])?$")
 # The harness appends its trailer as a LINE-ANCHORED
 # "agentId: <id> (use SendMessage ...)" near the end of the result text
 # (verified against real transcripts). Anchor to line starts and take the
@@ -1148,10 +1142,6 @@ def _agent_file_id(agent_id: str) -> str:
     return agent_id[len("agent-") :] if agent_id.startswith("agent-") else agent_id
 
 
-def _safe_model(value: object) -> str | None:
-    return value if isinstance(value, str) and _SAFE_MODEL.fullmatch(value) else None
-
-
 def _correlate_run_agent_entries(
     entries: Iterable[dict[str, Any]],
     main_session: str | Path,
@@ -1273,13 +1263,7 @@ def _entry_usage(entry: dict[str, Any]) -> dict[str, int] | None:
     counts = {field: _safe_token_count(raw.get(field)) for field in _USAGE_FIELDS}
     if any(count is None for count in counts.values()):
         return _INVALID_USAGE
-    usage = {field: count for field, count in counts.items() if count is not None}
-    usage["effective_input_tokens"] = (
-        usage["input_tokens"]
-        + usage["cache_creation_input_tokens"]
-        + usage["cache_read_input_tokens"]
-    )
-    return usage
+    return _usage_from_counts(**counts)
 
 
 def _termination(entries: Iterable[dict[str, Any]]) -> dict[str, Any]:
@@ -1376,28 +1360,11 @@ def usage_summary_for_transcript(path: str | Path) -> dict[str, Any]:
 
 
 def _entry_cwd(entry: dict[str, Any], repo_root: Path) -> str | None:
-    """The shell's directory when this entry's call was issued, repo-relative.
-
-    Every transcript entry carries the live shell `cwd`. "" is the
-    repository root, a relative path is a directory under it, None is
-    absent, relative (a relative spelling resolves against this analyzer
-    process's own working directory, not the shell's — accepting one could
-    reintroduce the very phantom read this seed removes, if the analyzer
-    happens to run from the repository root), or outside the repository (a
-    read there is not a repository read, and a guess would count files
-    that do not exist under the root). Containment is `containment.contains`,
-    the repository's single repo-boundary authority; only once it has
-    passed is the repo-relative spelling derived from both sides' realpaths.
-    """
+    """The shell's directory when this entry's call was issued, as the call
+    record's repo-relative `cwd` (`run_payload._repo_relative_cwd`). Every
+    transcript entry carries the live shell `cwd`."""
     raw = entry.get("cwd") if isinstance(entry, dict) else None
-    if not isinstance(raw, str) or not raw or not os.path.isabs(raw):
-        return None
-    root = str(repo_root)
-    if not contains(root, raw):
-        return None
-    relative = os.path.relpath(os.path.realpath(raw), os.path.realpath(root))
-    text = Path(relative).as_posix()
-    return "" if text == "." else text
+    return _repo_relative_cwd(raw, repo_root)
 
 
 def _read_range(tool_input: dict[str, Any]) -> tuple[int, int]:
@@ -1628,7 +1595,7 @@ class ClaudeRunSource:
         repo_path: str,
         scope_paths: list[str],
         patch: tuple[str, int] | None,
-    ) -> SessionFacts | str:
+    ) -> SessionFacts | Literal["missing", "duplicate"]:
         transcript = Path(dispatch.handle)
         if not transcript.is_file():
             return "missing"

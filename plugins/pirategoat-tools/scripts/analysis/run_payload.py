@@ -28,9 +28,12 @@ What this module owns:
 - the poll-outcome recogniser (`_is_poll_outcome`) and
   `EXPECTED_EXIT_CATEGORIES`;
 - the run window (`_run_window`, `_aware_timestamp`), the run-allocation
-  pattern (`_RUN_ALLOCATION`), the usage helpers (`_empty_usage`,
-  `_add_usage`), the step timeline (`_manifest_step_timeline`,
+  pattern (`_RUN_ALLOCATION`), the shell's repository-relative directory
+  (`_repo_relative_cwd`), the step timeline (`_manifest_step_timeline`,
   `usage_by_step()`);
+- usage: one response's usage map (`_usage_from_counts`, which defines
+  each key), the empty map and its sum (`_empty_usage`, `_add_usage`),
+  and the model-name grammar its per-model keys pass (`_safe_model`);
 - the retained-token grammar (`_SAFE_ID`, `_SAFE_TOKEN`, `_safe_token`,
   `_MAX_API_ERRORS`), the agent families
   (`_NON_SCOPE_COMPARABLE_AGENTS`, `_SCOPE_EXEMPT_REVIEWERS`,
@@ -41,23 +44,28 @@ What this module owns:
 
 ## The call record
 
-A source turns each tool call a session issued into one dict, in the
-order the session issued them, and `analyze_calls()` measures the list.
-A call's later success on the same target marks an earlier failure
-recovered, so the order matters. Every record carries every key:
+A source turns each tool call a session issued into one dict, and
+`analyze_calls()` measures the list. The list is in the order the
+session issued the calls, except `"unmeasured"` records, which carry no
+position and may sit anywhere: a call's later success on the same
+target marks an earlier failure recovered, and nothing else reads the
+order. Every record carries every key:
 
 - `name` (str): the tool's name in the payload's own vocabulary, which
   is Claude Code's. A shell command is `"Bash"` on every host; the file
   tools are `"Read"`, `"Write"` and `"Edit"`; `"Grep"`, `"Glob"`,
-  `"Agent"` and `"Task"` are known names; any other name is measured as
-  `"other"`. `_operation` turns it into an operation class: `read`,
-  `write` and `edit` target the file in `input["file_path"]`; a `Bash`
-  call is `builder_output_attempt` when its command carries the builder
-  envelope and `bash` otherwise, and targets a hash of the command; any
-  other call is its lowercased name, or `other`, with no target. A
-  failure row labels its tool by this name, or `"Other"`.
-- `input` (dict): the call's arguments. Only `input["command"]` (Bash)
-  and `input["file_path"]` (Read, Write, Edit) are read.
+  `"Agent"` and `"Task"` are known names. Any other tool (a patch tool,
+  an MCP call, a web search) takes any short name of the source's
+  choosing: it counts in `tool_calls`, is measured as operation class
+  `other` with no target, and its failure row's tool reads `"Other"`.
+  `_operation` turns the name into the operation class: `read`, `write`
+  and `edit` target the file in `input["file_path"]`; a `Bash` call is
+  `builder_output_attempt` when its command carries the builder envelope
+  and `bash` otherwise, and targets a hash of the command; a known name
+  is its own lowercased name, with no target.
+- `input` (dict): the call's arguments. Only `input["command"]` (Bash),
+  the whole script as one string as the shell received it (never an
+  argv list), and `input["file_path"]` (Read, Write, Edit) are read.
 - `state` (str), one of:
   - `"success"`: the call certainly ended well. Its reads count, and it
     recovers an earlier failure on the same target.
@@ -75,35 +83,54 @@ recovered, so the order matters. Every record carries every key:
 - `dispatch` (bool): the call dispatches a subagent. Dispatch anomalies
   are the correlation's to account for (expected and correlated counts,
   dispatch warnings), so a dispatch is never counted unresolved.
-- `category` (str | None): for a failure, a short safe token naming the
-  kind (`structured_failure`, `tool_use_error`, ...); a category in
-  `EXPECTED_EXIT_CATEGORIES` lists the failure without counting it a
-  fault and with no recovery. `"poll_outcome"`, decided with
-  `_is_poll_outcome`, is one. None for any other state.
-- `detector` (str | None): for a failure, which signal decided it
-  (`structured`, `signature`). None for any other state.
+- `category` (str | None): for a failure, a short lowercase identifier
+  naming its kind; None for any other state. The Claude source writes
+  `structured_failure` (the host flagged the call failed),
+  `write_requires_read`, `sibling_tool_failure`, `tool_use_error`,
+  `api_error` and `poll_outcome`. A category reaches the report as
+  written, and this module reads only whether it is in
+  `EXPECTED_EXIT_CATEGORIES`: such a failure is listed but not counted a
+  fault, and has no recovery. Only `"poll_outcome"` is, and a source
+  sets it for a failed `Bash` call when `_is_poll_outcome(command,
+  exit_code, text)` says so; the exit code and the result text are
+  that recogniser's arguments, not record keys.
+- `detector` (str | None): for a failure, which kind of evidence decided
+  it: `structured` when the host's own record flags the call failed,
+  `signature` when the source matched an error text. None for any other
+  state. A source that knows only "this call failed" writes
+  `category="structured_failure"` and `detector="structured"`.
 - `cwd` (str | None): for a `Bash` call, the shell's directory when the
-  call was issued, relative to the repository: `""` is the root, a
-  relative path a directory under it, None unknown or outside it. The
-  read detector resolves relative operands against it. None for any
-  other tool.
-- `output` (str | None): for a `Bash` call, the call's captured output
-  text, or None when the source has none. It is read only to certify a
-  short piped read (`shell_reads._short_pipe_read`) and is never
-  returned, logged or written. None for any other tool.
+  call was issued, relative to the repository, as `_repo_relative_cwd`
+  derives it from an absolute directory: `""` is the root, a relative
+  path a directory under it, None unknown or outside it. The read
+  detector resolves relative operands against it. None for any other
+  tool.
+- `output` (str | None): for a `Bash` call, everything the call printed,
+  its stdout and stderr together, or None when the source does not have
+  both. `""` is available output (the call printed nothing) and
+  certifies a short piped read, which None never does; a source that
+  holds stdout alone passes None, because a reader's diagnostic goes to
+  stderr and its absence from stdout proves nothing. It is read only to
+  certify a short piped read (`shell_reads._short_pipe_read`) and is
+  never returned, logged or written. None for any other tool.
 - `read_range` (tuple[int, int] | None): for a `Read` call, the 1-based
   first line and the line count the call asked for, with the tool's
   default resolved by the source. It is the call's coverage of the
   scoped diff. None for any other tool.
 
-`analyze_calls()` returns `usage`, `usage_by_model`, `usage_valid`,
-`usage_observed` (the `usage` tuple passed in: the session's total, its
-per-model totals keyed by a safe model name, whether every usage record
-was valid, and whether any was seen), `tool_calls`, `unresolved_calls`,
-`tool_failures` (one row per failure), `artifact_writes` (the builder
-attempts), `observed_reads` (`all`, `in_scope`, `out_of_scope`,
-`exhaustive`) and `patch_lines_read`. A usage dict has the keys of
-`_empty_usage()`.
+`analyze_calls(calls, usage, repo_root, scope_paths, patch)` passes the
+`usage` tuple through as `usage`, `usage_by_model`, `usage_valid`,
+`usage_observed`: the session's total, its per-model totals keyed by a
+name `_safe_model` accepts (a response whose model it rejects is in the
+total and in no bucket), whether every usage record was valid, and
+whether any was seen. Each response is counted once: a response the
+host records as several records sharing one response id is counted by
+its last record, which replaces the earlier ones rather than adding to
+them. A usage dict has the keys of `_empty_usage()`, each defined by
+`_usage_from_counts`. The rest of the result is `tool_calls`,
+`unresolved_calls`, `tool_failures` (one row per failure),
+`artifact_writes` (the builder attempts), `observed_reads` (`all`,
+`in_scope`, `out_of_scope`, `exhaustive`) and `patch_lines_read`.
 
 ## The source interface
 
@@ -113,7 +140,8 @@ attempts), `observed_reads` (`all`, `in_scope`, `out_of_scope`,
 1. `main(repo_path)`: the main session, bounded to the run window, as
    `SessionFacts` with `analysis` (`analyze_calls()` with no scope and
    no patch), `parse_gap`, `time_gap`, `usage_by_step` and
-   `stage_timeline_complete` (what `usage_by_step()` returns).
+   `stage_timeline_complete` (what `usage_by_step()` returns), and
+   `termination` None.
 2. `expected_calls(output_dir, recognized)`: the dispatch calls the main
    session issued for this run's output directory, counted per
    recognized agent, and the set of agents with such a call the source
@@ -123,10 +151,12 @@ attempts), `observed_reads` (`all`, `in_scope`, `out_of_scope`,
    agent counted in `expected_calls` and missing here is reported
    uncorrelated.
 4. `dispatch_facts(dispatch, repo_path, scope_paths, patch)`, once per
-   dispatch, in order: `"missing"` when the session it points to does
-   not exist, `"duplicate"` when it points to a session already measured
-   (the main session's included), or `SessionFacts` with `analysis`
-   (`analyze_calls()` with these `scope_paths` and `patch`),
+   dispatch, in order, with the agent's assigned files and its scoped
+   diff (`_reviewer_patch`: the path and its line count, or None) as the
+   assembly computed them: `"missing"` when the session it points to
+   does not exist, `"duplicate"` when it points to a session already
+   measured (the main session's included), or `SessionFacts` with
+   `analysis` (`analyze_calls()` with these `scope_paths` and `patch`),
    `parse_gap`, `time_gap` and `termination`, bounded to the run window.
 5. `extra_warnings()`: the source's own warning codes, as `{"code": str}`
    or `{"code": str, "agent": str}` dicts, appended after every code
@@ -138,10 +168,11 @@ attempts), `observed_reads` (`all`, `in_scope`, `out_of_scope`,
 [{"status": int | None, "kind": token | None}], "last_stop_reason":
 token | None}`: how the session ended in its host's own words, each
 token kept only when `_safe_token` accepts it, and at most
-`_MAX_API_ERRORS` errors. A source supplies it for every subagent
-session it measured; the assembly itself drops it from a row whose
-session had a parse or time gap, since a cut-off record would read as a
-clean ending.
+`_MAX_API_ERRORS` errors. It is None for a dispatch whose source cannot
+tell how it ended; the row then carries None and raises no
+`agent_api_error`. The assembly also drops it from a row whose session
+had a parse or time gap, since a cut-off record would read as a clean
+ending.
 
 A parse gap is a damaged record; a time gap is a record with no usable
 timestamp, which cannot be placed in the window. Either one makes the
@@ -170,6 +201,7 @@ sys.path.insert(0, os.path.dirname(_ANALYSIS_DIR))
 from review.agents_status import STATUS_ENVELOPE_PREFIX  # noqa: E402
 from review.reviewer_lifecycle import scoped_diff_path  # noqa: E402
 from review.reviewer_names import derive_reviewer_name  # noqa: E402
+from containment import contains  # noqa: E402
 # Imported by name: one module object per name per process, so a copy
 # loaded earlier from another directory would answer here, and
 # `_require_sibling` fails this load instead.
@@ -212,7 +244,8 @@ class Dispatch:
     for the subagent, `model` the model it was dispatched with (a safe
     model name, or None), and `dispatched_at` the ISO-8601 instant the
     main session issued the dispatch, or None. `handle` is the source's
-    own pointer to the session; only the source reads it.
+    own pointer to the session; only the source reads it. How a source
+    recognises which agent a dispatch belongs to is its own business.
     """
 
     agent: str
@@ -245,6 +278,12 @@ class RunSource(Protocol):
 
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
+# Claude Code reports context-window variants with a bracketed suffix
+# (e.g. "claude-opus-5[1m]"), verified against real transcripts. Admit ONE
+# optional tag of safe characters and keep it: the tag names a distinct
+# variant the API actually resolved, so stripping it would misreport
+# attribution. Rejecting it nulled the model for every Opus-tier dispatch.
+_SAFE_MODEL = re.compile(r"^claude-[a-z0-9][a-z0-9._-]{0,119}(\[[a-z0-9._-]{1,16}\])?$")
 
 
 # Raw harness tokens retained verbatim: a stop reason or an API error kind
@@ -398,6 +437,8 @@ _RUN_ALLOCATION = re.compile(r"run_paths\.py[\"']?\s+allocate(?:-pr-test)?(?![\w
 
 
 def _empty_usage() -> dict[str, int]:
+    """A zero usage map, in the key order the payload carries; each key is
+    defined by `_usage_from_counts`."""
     return {
         "input_tokens": 0,
         "cache_creation_input_tokens": 0,
@@ -407,8 +448,42 @@ def _empty_usage() -> dict[str, int]:
     }
 
 
+def _usage_from_counts(
+    input_tokens: int,
+    cache_creation_input_tokens: int,
+    cache_read_input_tokens: int,
+    output_tokens: int,
+) -> dict[str, int]:
+    """One response's usage map from its four token counts.
+
+    - `input_tokens`: input neither served from nor written to the cache.
+    - `cache_creation_input_tokens`: input written to the cache.
+    - `cache_read_input_tokens`: input served from the cache.
+    - `output_tokens`: all output, reasoning included.
+    - `effective_input_tokens`, derived: input + cache creation + cache
+      read, every input token the response processed.
+
+    Each count is an exact non-negative integer. A source that finds a
+    count it cannot read as one reports the response's usage invalid
+    (`usage_valid` false) instead of calling this.
+    """
+    return {
+        "input_tokens": input_tokens,
+        "cache_creation_input_tokens": cache_creation_input_tokens,
+        "cache_read_input_tokens": cache_read_input_tokens,
+        "output_tokens": output_tokens,
+        "effective_input_tokens": (
+            input_tokens + cache_creation_input_tokens + cache_read_input_tokens
+        ),
+    }
+
+
 def _safe_token(value: object) -> str | None:
     return value if isinstance(value, str) and _SAFE_TOKEN.fullmatch(value) else None
+
+
+def _safe_model(value: object) -> str | None:
+    return value if isinstance(value, str) and _SAFE_MODEL.fullmatch(value) else None
 
 
 def _add_usage(target: dict[str, int], addition: dict[str, int]) -> None:
@@ -561,6 +636,31 @@ def _is_poll_outcome(command: object, exit_code: int | None, text: str) -> bool:
     if tokens is None or not _names_poll_program(tokens):
         return False
     return STATUS_ENVELOPE_PREFIX in text
+
+
+def _repo_relative_cwd(raw: object, repo_root: Path) -> str | None:
+    """An absolute working directory as the call record's `cwd`: relative
+    to `repo_root`, the resolved repository root.
+
+    "" is the repository root, a relative path is a directory under it,
+    None is absent, relative (a relative spelling resolves against this
+    analyzer process's own working directory, not the shell's — accepting
+    one could reintroduce the very phantom read this seed removes, if the
+    analyzer happens to run from the repository root), or outside the
+    repository (a read there is not a repository read, and a guess would
+    count files that do not exist under the root). Containment is
+    `containment.contains`, the repository's single repo-boundary
+    authority; only once it has passed is the repo-relative spelling
+    derived from both sides' realpaths.
+    """
+    if not isinstance(raw, str) or not raw or not os.path.isabs(raw):
+        return None
+    root = str(repo_root)
+    if not contains(root, raw):
+        return None
+    relative = os.path.relpath(os.path.realpath(raw), os.path.realpath(root))
+    text = Path(relative).as_posix()
+    return "" if text == "." else text
 
 
 def _reviewer_patch(output_dir: str, agent: str) -> tuple[str, int] | None:
@@ -880,9 +980,11 @@ def usage_by_step(
     response_id, usage)` each: the record's time (None when it has none),
     the id of the response it belongs to (None when it names none, which
     makes it a response of its own), and its usage (None when it carries
-    no valid usage). Every timestamped record moves the active step,
-    usage-bearing or not, so a step the session passed through without
-    spending tokens still has its bucket.
+    no valid usage). A later record with the same response id replaces
+    the earlier one's usage rather than adding to it, and the response
+    stays with the step its first record fell in. Every timestamped
+    record moves the active step, usage-bearing or not, so a step the
+    session passed through without spending tokens still has its bucket.
     """
     transitions, timeline_complete = _manifest_step_timeline(manifest)
     stages: dict[str, dict[str, int]] = {"unattributed": _empty_usage()}
@@ -1252,7 +1354,13 @@ def assemble_run_payload(
                 "termination": termination,
             }
         )
-        if termination["api_errors"] and dispatch.agent not in api_error_agents:
+        # A source that cannot tell how a session ended gives None: the row
+        # says so, and there is no API error to report.
+        if (
+            termination is not None
+            and termination["api_errors"]
+            and dispatch.agent not in api_error_agents
+        ):
             api_error_agents.add(dispatch.agent)
             warnings.append({"code": "agent_api_error", "agent": dispatch.agent})
         failures.extend(
@@ -1298,13 +1406,12 @@ def assemble_run_payload(
     # parse gap or a timestamp gap truncated (agent_transcript_parse_gaps
     # covers both — on Claude Code, _bounded_jsonl_entries drops an
     # undecodable line and an untimestamped assistant/user turn alike). An
-    # empty api_errors list
-    # from a cut-off stream reads as a clean ending, so the record itself
-    # is dropped rather than kept half-true. missing_counts and
-    # unresolved_evidence do not drop entries from what was already read,
-    # so they leave termination alone. A real API error observed before the
-    # gap already raised agent_api_error above; only the row's own record
-    # stops claiming completeness.
+    # empty api_errors list from a cut-off stream reads as a clean ending,
+    # so the record itself is dropped rather than kept half-true.
+    # missing_counts and unresolved_evidence do not drop entries from what
+    # was already read, so they leave termination alone. A real API error
+    # observed before the gap already raised agent_api_error above; only
+    # the row's own record stops claiming completeness.
     for row in agent_usage:
         if row["agent"] in agent_transcript_parse_gaps:
             row["termination"] = None

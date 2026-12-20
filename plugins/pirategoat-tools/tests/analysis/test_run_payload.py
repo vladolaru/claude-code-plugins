@@ -23,6 +23,8 @@ import pytest
 with pytest.MonkeyPatch.context() as mp:
     mp.setattr(sys, "path", sys.path.copy())
     from analysis import run_payload
+from review.reviewer_lifecycle import scoped_diff_path  # noqa: E402
+from review.reviewer_names import derive_reviewer_name  # noqa: E402
 
 # The keys `enrich_run_transcript` returned before the assembly moved out.
 PAYLOAD_KEYS = {
@@ -52,6 +54,7 @@ def _analysis(repo: Path, tokens: int) -> dict:
 class FakeSource:
     def __init__(self, repo: Path):
         self.repo = repo
+        self.received: dict[str, tuple] = {}
 
     def main(self, repo_path):
         return run_payload.SessionFacts(
@@ -72,15 +75,17 @@ class FakeSource:
         ]
 
     def dispatch_facts(self, dispatch, repo_path, scope_paths, patch):
+        self.received[dispatch.agent] = (scope_paths, patch)
         if dispatch.handle == MISSING:
             return "missing"
         if dispatch.handle == DUPLICATE:
             return "duplicate"
+        # A source that cannot tell how the session ended.
         return run_payload.SessionFacts(
             analysis=_analysis(self.repo, 40),
             parse_gap=False,
             time_gap=False,
-            termination={"stop_reasons": {}, "api_errors": [], "last_stop_reason": None},
+            termination=None,
         )
 
     def extra_warnings(self):
@@ -88,32 +93,56 @@ class FakeSource:
 
 
 @pytest.fixture
-def payload(tmp_path):
+def run(tmp_path):
+    output_dir = tmp_path / "run"
+    patch = Path(scoped_diff_path(str(output_dir), derive_reviewer_name(MEASURED)))
+    patch.parent.mkdir(parents=True)
+    patch.write_text("diff --git a/src/a.py b/src/a.py\n+one\n+two\n")
     manifest = {
         "status": "complete",
         "run": {
             "id": "run-1",
             "started_at": "2026-12-01T10:00:00Z",
             "ended_at": "2026-12-01T11:00:00Z",
-            "output_dir": str(tmp_path / "run"),
+            "output_dir": str(output_dir),
             "repo_path": str(tmp_path),
         },
         "steps": [],
         "agents": {"started": [{"agent": MEASURED}, {"agent": MISSING}, {"agent": DUPLICATE}]},
-        "assignment": {"assigned_files_by_agent": {MEASURED: [], MISSING: [], DUPLICATE: []}},
+        "assignment": {
+            "assigned_files_by_agent": {MEASURED: ["src/a.py"], MISSING: [], DUPLICATE: []}
+        },
     }
-    return run_payload.assemble_run_payload(
-        manifest, {MEASURED, MISSING, DUPLICATE}, FakeSource(tmp_path)
+    source = FakeSource(tmp_path)
+    payload = run_payload.assemble_run_payload(
+        manifest, {MEASURED, MISSING, DUPLICATE}, source
     )
+    return payload, source, str(patch.resolve())
 
 
-def test_a_source_alone_builds_the_payload_with_its_established_keys(payload):
+def test_a_source_alone_builds_the_payload_with_its_established_keys(run):
+    payload, _, _ = run
     assert set(payload) == PAYLOAD_KEYS
     assert payload["available"] is True
     assert payload["usage"]["input_tokens"] == 140
 
 
-def test_a_missing_session_keeps_an_unmeasured_row_and_says_so(payload):
+def test_a_source_is_handed_the_agents_scope_and_scoped_diff(run):
+    _, source, patch_path = run
+    assert source.received[MEASURED] == (["src/a.py"], (patch_path, 3))
+
+
+def test_a_session_that_cannot_say_how_it_ended_has_no_termination(run):
+    payload, _, _ = run
+    row = next(row for row in payload["agent_usage"] if row["agent"] == MEASURED)
+
+    assert row["available"] is True
+    assert row["termination"] is None
+    assert not any(w["code"] == "agent_api_error" for w in payload["warnings"])
+
+
+def test_a_missing_session_keeps_an_unmeasured_row_and_says_so(run):
+    payload, _, _ = run
     row = next(row for row in payload["agent_usage"] if row["agent"] == MISSING)
 
     assert row["available"] is False
@@ -125,12 +154,14 @@ def test_a_missing_session_keeps_an_unmeasured_row_and_says_so(payload):
     assert {"code": "agent_transcript_missing", "agent": MISSING} in payload["warnings"]
 
 
-def test_a_duplicate_session_is_ignored_without_a_row(payload):
+def test_a_duplicate_session_is_ignored_without_a_row(run):
+    payload, _, _ = run
     assert DUPLICATE not in {row["agent"] for row in payload["agent_usage"]}
     assert {"code": "duplicate_transcript_ignored", "agent": DUPLICATE} in payload["warnings"]
 
 
-def test_a_sources_own_warning_codes_follow_the_assemblys(payload):
+def test_a_sources_own_warning_codes_follow_the_assemblys(run):
+    payload, _, _ = run
     assert payload["warnings"][-1] == {"code": "source_specific_code"}
 
 
