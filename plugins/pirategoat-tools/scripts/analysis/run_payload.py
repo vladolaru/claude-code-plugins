@@ -757,10 +757,16 @@ def _is_search_miss(command: object, exit_code: int | None, output: str | None) 
       behaviour, and why each construct is refused or allowed:
       - A newline or carriage return anywhere is refused before
         tokenizing: a second line is a second command.
-      - ANSI-C quoting (`$'...'`) anywhere is refused before tokenizing:
-        `shlex` does not know it, so an escaped quote inside it shifts
-        every quote after it (`grep $'\\'' a.txt | false #'` reads as one
-        command while the shell runs a pipeline).
+      - A command holding both `$'` and `\\'` is refused before
+        tokenizing: it may hold an ANSI-C string with an escaped quote,
+        whose end the tokenizer misreads. `shlex` reads `$'...'` as `$`
+        and a plain single-quoted string, which ends at the first `'`;
+        the shell ends it at the first `'` not escaped by a backslash.
+        The two agree unless a backslash stands right before a quote, so
+        `grep $'\\'' a.txt | false #'` reads as one command while the
+        shell runs a pipeline, but `rg $'a\\tb' src` and a single-quoted
+        pattern ending in `$` (`rg 'cost$' src`) are read alike by both
+        and allowed.
       - An unbalanced quote or a trailing backslash raises `ValueError`:
         refused, the command is not readable.
       - Unquoted `|`, `;`, `&`, `&&`, `||`, `;;`, `|&`, `(`, `)`, `<`,
@@ -782,23 +788,25 @@ def _is_search_miss(command: object, exit_code: int | None, output: str | None) 
       - `$`, `{`, `}` and `,` pass as ordinary characters, so brace,
         tilde and parameter expansion (`${PATTERN}`, `~/src/{a,b}`) are
         allowed: none can start a command without `$(` or a backtick.
-
-    `shell_reads._sole_simple_command`, which `_is_poll_outcome` uses, is
-    not used here because it drops redirections, and a redirection can
-    hide the message that tells an error from a miss, so this rule
-    refuses it.
     - The first token is `grep`, `egrep`, `fgrep` or `rg`, or `git`
       followed, after any `-C <dir>` pairs, by `grep`
       (`_names_search_program`). Exact names: a path, an environment
       assignment (`LC_ALL=C grep`) or a wrapper (`time`, `command`, `!`)
       is not recognised.
 
+    `shell_reads._sole_simple_command`, which `_is_poll_outcome` uses, is
+    not used here because it drops redirections, and a redirection can
+    hide the message that tells an error from a miss, so this rule
+    refuses it.
+
     Certainty over coverage, so the count of search misses is a lower
     bound: a miss that prints something (`grep -c` prints `0`), a search
     inside a compound script, behind an assignment or a wrapper, a
     quoted pattern that is exactly an operator (`rg "|" src` unquotes to
-    a `|` token), and a pattern holding a literal `$'`, `$(` or backtick
-    all stay failures.
+    a `|` token), a pattern holding a literal `$(` or backtick, and a
+    command holding both `$'` and `\\'` (a rare single-quoted pattern
+    ending in `$` beside an escaped quote elsewhere, such as
+    `rg 'a$' 'it'\\''s' src`) all stay failures.
 
     `output` is the command's own output as the source knows it, which
     for a failed call need not be the call record's `output`; a source
@@ -806,7 +814,9 @@ def _is_search_miss(command: object, exit_code: int | None, output: str | None) 
     """
     if exit_code != _SEARCH_MISS_EXIT_CODE or not isinstance(output, str) or output.strip():
         return False
-    if not isinstance(command, str) or any(text in command for text in ("\n", "\r", "$'")):
+    if not isinstance(command, str) or "\n" in command or "\r" in command:
+        return False
+    if "$'" in command and "\\'" in command:
         return False
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
     lexer.commenters = ""

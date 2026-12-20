@@ -196,6 +196,12 @@ _LONE_SEARCHES = ['rg -n foo src', 'grep -rn "a b" .', "git grep -n foo", "git -
         pytest.param("rg 'foo src", 1, "", False, id="unbalanced-quote"),
         # shlex reads `$'\''` as `$` and an open quote, so the pipe hides in one word.
         pytest.param("grep $'\\'' a.txt | false #'", 1, "", False, id="ansi-c-quoting-hides-a-pipe"),
+        pytest.param("rg $'a\\tb' src", 1, "", True, id="ansi-c-quoting-without-an-escaped-quote"),
+        pytest.param("rg 'cost$' src", 1, "", True, id="end-of-line-anchor"),
+        pytest.param("rg 'a$' 'b' src", 1, "", True, id="end-of-line-anchor-before-another-word"),
+        pytest.param("rg '\\$' src", 1, "", True, id="escaped-dollar"),
+        pytest.param("rg 'a$' 'it'\\''s' src", 1, "", False,
+                     id="anchor-beside-an-escaped-quote-is-refused-lower-bound"),
         pytest.param("rg ${PATTERN} ~/src/{a,b}", 1, "", True, id="parameter-tilde-and-brace-expansion"),
         pytest.param("cat a.py", 1, "", False, id="not-a-search"),
         pytest.param("rg foo src\nrg bar src", 1, "", False, id="two-line-script"),
