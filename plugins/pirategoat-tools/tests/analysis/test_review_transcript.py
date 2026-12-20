@@ -3461,6 +3461,162 @@ class TestEnrichRunTranscript:
 
         assert result["usage"]["output_tokens"] == 2 + 3 + 400
 
+    @staticmethod
+    def _turn_that_goes_on_to_another_run(output_dir, allocation: list[dict]) -> list[dict]:
+        """A finished review whose turn carries on with no human prompt: the
+        final step, the review's presentation, then `allocation` and the
+        work that follows it."""
+        return [
+            _at(
+                _assistant(
+                    _call("step12", "Bash", command="python3 pipeline.py --step 12"),
+                    usage=_usage(1, 2),
+                ),
+                50,
+            ),
+            # ended_at (+60) lands here, inside the final step's subprocess.
+            _at(_result("step12", structured={"exitCode": 0}), 61),
+            _at(_assistant(usage=_usage(2, 3)), 62),
+            *allocation,
+            _at(_result("alloc", structured={"exitCode": 0}), 66),
+            _at(_assistant(usage=_usage(100, 100)), 67),
+        ]
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            pytest.param(
+                'python3 "/plugin/scripts/review/run_paths.py" allocate-pr-test'
+                ' --repo-root "/repo" --target "42"',
+                id="runtime-test-run",
+            ),
+            pytest.param(
+                "OUTPUT_DIR=$(python3 /plugin/scripts/review/run_paths.py allocate"
+                ' --kind pr --repo-root "$REPO_ROOT" --target "43")',
+                id="another-review-run",
+            ),
+        ],
+    )
+    def test_completed_run_window_closes_where_the_turn_allocates_another_run(
+        self, tmp_path, command
+    ):
+        """`/pr-review-and-test` runs the review and then `/pr-test` in one
+        turn, so no human prompt separates them. The review keeps its
+        presentation and its window closes at the response that allocates
+        the next run; before, the whole runtime test was counted as the
+        review's orchestrator usage (38 of 38 such runs in December 2026,
+        375 M tokens against the reviews' own 310 M)."""
+        sessions = tmp_path / "sessions"
+        output_dir = tmp_path / "run"
+        entries = self._turn_that_goes_on_to_another_run(
+            output_dir,
+            [
+                _at(
+                    _assistant(
+                        _call("alloc", "Bash", command=command),
+                        usage=_usage(100, 100),
+                    ),
+                    65,
+                )
+            ],
+        )
+        _write_jsonl(sessions / "chained.jsonl", entries)
+        manifest = _manifest("chained", tmp_path, output_dir, started=[])
+        manifest["run"]["ended_at"] = (
+            _TEST_TRANSCRIPT_START + timedelta(seconds=60)
+        ).isoformat()
+
+        result = enrich_run_transcript(manifest, sessions, set())
+
+        assert result["usage"]["output_tokens"] == 2 + 3
+
+    def test_the_response_that_allocates_another_run_is_left_out_whole(
+        self, tmp_path
+    ):
+        """One response is several records sharing a message id, and each
+        carries the response's usage so far. A text record written before
+        the allocating call belongs to the next run with the rest of it."""
+        sessions = tmp_path / "sessions"
+        output_dir = tmp_path / "run"
+        entries = self._turn_that_goes_on_to_another_run(
+            output_dir,
+            [
+                _at(
+                    _assistant(
+                        {"type": "text", "text": "Now the runtime test."},
+                        usage=_usage(100, 7),
+                        message_id="msg_next_run",
+                    ),
+                    64,
+                ),
+                _at(
+                    _assistant(
+                        _call(
+                            "alloc",
+                            "Bash",
+                            command="python3 /plugin/scripts/review/run_paths.py"
+                            " allocate-pr-test --repo-root /repo --target 42",
+                        ),
+                        usage=_usage(100, 100),
+                        message_id="msg_next_run",
+                    ),
+                    65,
+                ),
+            ],
+        )
+        _write_jsonl(sessions / "chained-split.jsonl", entries)
+        manifest = _manifest("chained-split", tmp_path, output_dir, started=[])
+        manifest["run"]["ended_at"] = (
+            _TEST_TRANSCRIPT_START + timedelta(seconds=60)
+        ).isoformat()
+
+        result = enrich_run_transcript(manifest, sessions, set())
+
+        assert result["usage"]["output_tokens"] == 2 + 3
+
+    def test_a_run_keeps_its_own_allocation_in_the_opening_turn(self, tmp_path):
+        """A run's own directory is allocated in its opening turn, before
+        started_at. Only an allocation after ended_at starts another run."""
+        sessions = tmp_path / "sessions"
+        output_dir = tmp_path / "run"
+        entries = [
+            _at(
+                {"type": "user", "message": {"role": "user", "content": "review this PR"}},
+                -5,
+            ),
+            _at(
+                _assistant(
+                    _call(
+                        "own",
+                        "Bash",
+                        command="python3 /plugin/scripts/review/run_paths.py allocate"
+                        " --kind pr --repo-root /repo --target 42",
+                    ),
+                    usage=_usage(1, 11),
+                ),
+                -3,
+            ),
+            _at(_result("own", structured={"exitCode": 0}), -2),
+            _at(
+                _assistant(
+                    _call("step1", "Bash", command="python3 pipeline.py --step 1"),
+                    usage=_usage(2, 7),
+                ),
+                -1,
+            ),
+            _at(_result("step1", structured={"exitCode": 0}), 1),
+            _at(_assistant(usage=_usage(3, 5)), 10),
+        ]
+        _write_jsonl(sessions / "own-allocation.jsonl", entries)
+        manifest = _manifest("own-allocation", tmp_path, output_dir, started=[])
+        manifest["run"]["ended_at"] = (
+            _TEST_TRANSCRIPT_START + timedelta(seconds=60)
+        ).isoformat()
+
+        result = enrich_run_transcript(manifest, sessions, set())
+
+        assert result["usage"]["output_tokens"] == 11 + 7 + 5
+
     def test_same_session_is_bounded_before_dispatch_usage_and_failure_analysis(
         self, tmp_path
     ):

@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A run's usage snapshot and manifest now record the orchestrator's token usage by model (`orchestrator_usage_by_model`), keyed by the model each of its responses reports; the subagents' `usage_by_model` is unchanged.
 
+### Fixed
+
+- `review_run_metrics.py` and a re-run of `usage_snapshot.py` no longer count a `/pr-test` run as orchestrator usage of the review that preceded it in the same `/pr-review-and-test` turn.
+
 ## [1.127.2] - 2026-12-11
 
 ### Fixed
