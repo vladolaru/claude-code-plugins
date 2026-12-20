@@ -1978,6 +1978,29 @@ _LINE_COUNT = re.compile(r"[1-9]\d*")
 # it.
 _READER_DIAGNOSTIC = re.compile(r"(cat|nl): ")
 _SHORT_PIPE_READERS = frozenset({"cat", "nl"})
+# Characters that keep a raw command string from being a lone short pipe,
+# checked before any parsing because the tokenizer drops or hides some of
+# what they do. A file whose name holds one goes uncounted through a pipe.
+_LONE_PIPE_EXCLUDED_CHARS = frozenset(
+    ";&"      # a second command, or a backgrounded one
+    "`(){}"   # a substitution, subshell or group, which can print or run more
+    "<>"      # a redirect, which can hide the diagnostic or read another file
+    "#\\"     # a comment or line continuation the tokenizer hides
+)
+
+
+def _lone_pipe_text(command: str) -> bool:
+    """Whether the raw command string can be one lone short pipe and
+    nothing else: a single line with exactly one `|`, none of
+    `_LONE_PIPE_EXCLUDED_CHARS`, and no `$` before the `|`, where a
+    parameter expansion or `$(...)` in the reader could print. A `$` after
+    it is left to the range parser (`sed -n '10,$p'`)."""
+    text = command.strip()
+    if "\n" in text or "\r" in text or text.count("|") != 1:
+        return False
+    if any(char in _LONE_PIPE_EXCLUDED_CHARS for char in text):
+        return False
+    return "$" not in text.split("|", 1)[0]
 
 
 def _line_range(tokens: list[str]) -> tuple[int, int | None] | None:
@@ -2006,30 +2029,42 @@ def _line_range(tokens: list[str]) -> tuple[int, int | None] | None:
 
 
 def _short_pipe_read(
-    lists: list[tuple[list[list[str]], list[str], bool]], output: str | None
+    command: str,
+    lists: list[tuple[list[list[str]], list[str], bool]],
+    output: str | None,
 ) -> tuple[str, tuple[int, int | None]] | None:
     """The one file a call's short piped read reads and the line range its
     second stage keeps, or None when the call is not one.
 
-    `lists` is the call's `_and_or_lists` parse. A pipeline reports its
-    last stage's exit status, so a reader that could not open its file is
-    hidden by it: `nl -ba missing | sed -n 1,25p` exits 0. What the failed
-    reader cannot hide is its diagnostic, and the call's output shows it
-    only when nothing else shares that output. So the pipe must be the
-    call's only command: one foreground list holding one pipeline, nothing
-    before or after it. Another command could print before the diagnostic
-    (`printf x; nl ...` prints `xnl: ...`) or print so much that the
-    harness keeps only a preview and the diagnostic, written last, falls
-    outside it (`seq 200000; cat missing | head -5`). With one reader of
-    one file, the output is then either the file's shown lines or the
-    reader's one-line diagnostic, never both, and too short to be cut. The
-    pipe is a read when the output is available and, after leading
-    whitespace, does not begin with `cat: ` or `nl: `
-    (`_READER_DIAGNOSTIC`), whatever the message or locale. The accepted
-    cost: a file whose first shown line itself begins that way goes
-    uncounted, the safe direction for a measure that is a lower bound. A
-    short pipe that shares its call stays uncertified, since neither host
-    records each command's own output.
+    `command` is the call's raw command string and `lists` its
+    `_and_or_lists` parse. A pipeline reports its last stage's exit status,
+    so a reader that could not open its file is hidden by it:
+    `nl -ba missing | sed -n 1,25p` exits 0. What the failed reader cannot
+    hide is its diagnostic, and the call's output shows it only when
+    nothing else shares that output. So the pipe must be the call's only
+    command, nothing before or after it. Another command could print
+    before the diagnostic (`printf x; nl ...` prints `xnl: ...`) or print
+    so much that the harness keeps only a preview and the diagnostic,
+    written last, falls outside it (`seq 200000; cat missing | head -5`).
+
+    What makes "only command" certain is the raw-string gate
+    (`_lone_pipe_text`), checked before the parse and independent of the
+    tokenizer, which drops a line it cannot parse, ends a word at a `#`,
+    and skips a reader option's value unchecked (`nl -s "$(seq 3)" ...`
+    prints ahead of the diagnostic). Only a string that passes it reaches
+    the parse checks: one foreground list holding one pipeline.
+
+    With one reader of one file, a reader that failed prints only its
+    one-line diagnostic, and that line then begins the output; a reader
+    that succeeded prints the file's shown lines, which an open-ended range
+    (`tail -n +1`, `sed -n '1,$p'`) can make long. The pipe is a read when
+    the output is available and, after leading whitespace, does not begin
+    with `cat: ` or `nl: ` (`_READER_DIAGNOSTIC`), whatever the message or
+    locale. The accepted costs, the safe direction for a measure that is a
+    lower bound: a file whose first shown line itself begins that way, or
+    whose name holds a character the gate excludes, goes uncounted through
+    a pipe, and a short pipe that shares its call stays uncertified, since
+    neither host records each command's own output.
 
     The shape is exactly two stages joined by one `|`: `cat` or `nl`, with
     the options the detector accepts for them and one literal file
@@ -2039,7 +2074,7 @@ def _short_pipe_read(
     """
     if output is None or _READER_DIAGNOSTIC.match(output.lstrip()):
         return None
-    if len(lists) != 1:
+    if not _lone_pipe_text(command) or len(lists) != 1:
         return None
     commands, _, backgrounded = lists[0]
     if backgrounded or len(commands) != 1:
@@ -2265,7 +2300,7 @@ def _certified_bash_reads(
             # pipe is the call's only command and its output shows it
             # (`_short_pipe_read`).
             if piped:
-                short_pipe = _short_pipe_read(lists, output)
+                short_pipe = _short_pipe_read(command, lists, output)
                 if short_pipe is not None:
                     operand, line_range = short_pipe
                     reads.extend((joined, line_range) for joined in _cwd_operands([operand], cwd))

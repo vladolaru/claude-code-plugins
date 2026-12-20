@@ -2325,6 +2325,22 @@ class TestAnalyzeSubagent:
         ("nl -ba src/a.py | sed -n '/x/p'", []),
         ("cat src/a.py | head -5 && cat src/b.py | head -5", []),
         ("cat src/a.py | head -5; cat src/b.py", ["src/b.py"]),
+        # "Only command" is decided on the raw string, before the tokenizer
+        # can drop or hide anything: a substitution in a reader option
+        # prints ahead of the diagnostic; a line the tokenizer cannot
+        # parse, a continuation, a mid-word `#`, a trailing comment and a
+        # trailing `;` all fail that gate, so none of these is counted.
+        ('nl -s "$(seq 3 >&2)" src/missing.py | head -5', []),
+        ('nl -s "`seq 3 >&2`" src/missing.py | head -5', []),
+        ("seq 3; : a\\ b\ncat src/missing.py | head -5", []),
+        ("seq 200000 \\\n; cat src/missing.py | head -5", []),
+        ("cat src/missing.py | head -5#; seq 200000", []),
+        ("cat src/a.py | head -5 # comment", []),
+        ("cat src/a.py | head -5;", []),
+        # A `$` after the pipe is a range's end, checked by the range parser;
+        # whitespace around a lone pipe is not another command.
+        ("nl -ba src/a.py | sed -n '10,$p'", ["src/a.py"]),
+        ("  cat src/a.py | head -5  ", ["src/a.py"]),
         ("cat src/a.py |& grep x", []),
         ("head -5 src/a.py", ["src/a.py"]),
         # `cd -` is unknown, like a variable.
