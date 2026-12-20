@@ -2156,9 +2156,54 @@ def _bash_read_paths(
     construction: a read through any other tool is invisible, which is why
     the measurement is reported as "no read observed", never "read nothing".
     """
+    return [operand for operand, _ in _certified_bash_reads(command, repo_root, start_cwd, output)]
+
+
+def _bash_read_line_ranges(
+    command: object,
+    repo: Path,
+    cwd: str | None,
+    output: str | None = None,
+) -> dict[str, list[tuple[int, int | None]] | None]:
+    """The lines of each file a Bash command reads, for patch coverage.
+
+    The keys are the operands `_bash_read_paths` returns for the same
+    arguments, and only those: certification is its rule, unchanged. A
+    value is a list of 1-based inclusive `(start, end)` ranges (an `end`
+    of None runs to the end of the file), or None when the whole file was
+    read. A read covers a range only when its command names one of the
+    `_line_range` forms (`sed -n 'Ap'`, `sed -n 'A,Bp'`, `sed -n 'A,$p'`,
+    `head -n N`, `head -N`, `tail -n +A`) on exactly one file operand, or
+    on the one file a `cat` or `nl` feeds through a short pipe (`nl -ba`
+    numbers lines, it drops none). Anything else is the whole file:
+    a certified read with no range, several operands, several `-e`
+    expressions, an input redirect, or a script not fully recognised. The
+    same file read several times gathers every range, and one whole read
+    of it makes the value None.
+    """
+    ranges: dict[str, list[tuple[int, int | None]] | None] = {}
+    for operand, line_range in _certified_bash_reads(command, repo, cwd, output):
+        if line_range is None:
+            ranges[operand] = None
+        elif operand not in ranges:
+            ranges[operand] = [line_range]
+        elif ranges[operand] is not None:
+            ranges[operand].append(line_range)
+    return ranges
+
+
+def _certified_bash_reads(
+    command: object,
+    repo_root: Path,
+    start_cwd: str | None,
+    output: str | None,
+) -> list[tuple[str, tuple[int, int | None] | None]]:
+    """The walk `_bash_read_paths` documents: each certified read's operand
+    with the line range it covers, None for the whole file (the forms are
+    `_bash_read_line_ranges`'s)."""
     if not isinstance(command, str) or not command.strip() or "\x00" in command:
         return []
-    reads: list[str] = []
+    reads: list[tuple[str, tuple[int, int | None] | None]] = []
     # Where the shell was when the call was issued: "" is the repository
     # root, a relative path is a directory under it, None is unknown. The
     # caller seeds it from the entry's own `cwd` field, because subagents
@@ -2194,7 +2239,9 @@ def _bash_read_paths(
             if piped:
                 short_pipe = _short_pipe_read(simple, output) if every_command_ran else None
                 if short_pipe is not None:
-                    reads.extend(_cwd_operands(short_pipe[0], cwd))
+                    operands, stage_range = short_pipe
+                    line_range = stage_range if len(operands) == 1 else None
+                    reads.extend((operand, line_range) for operand in _cwd_operands(operands, cwd))
                 continue
             simple = reader
             if not simple:
@@ -2222,7 +2269,16 @@ def _bash_read_paths(
             # Ran is not succeeded: only the certified list counts reads.
             if not every_command_ran:
                 continue
-            reads.extend(_cwd_operands(_simple_command_read_paths(simple) + redirected_input, cwd))
+            operands = _simple_command_read_paths(simple)
+            line_range = (
+                _line_range(simple[:-1])
+                if len(operands) == 1 and not redirected_input and simple[-1] == operands[0]
+                else None
+            )
+            reads.extend(
+                (operand, line_range)
+                for operand in _cwd_operands(operands + redirected_input, cwd)
+            )
     return reads
 
 
@@ -2292,8 +2348,10 @@ def _patch_lines_read(
 
     A Read call covers its `offset`/`limit` range (1-based; no limit is the
     tool's default). A certified shell read of the file (the read detector's
-    `_bash_read_paths`) covers all of it, the detector's own convention for
-    repository files. A Read that came back partial is counted in full: the
+    `_bash_read_paths`, including a short pipe its output certifies) covers
+    the line range it names (`_bash_read_line_ranges`), clipped to the
+    file, and all of it when it names none or the command is not fully
+    recognised. A Read that came back partial is counted in full: the
     ranges bootstrap names are sized to come back whole.
     """
     if patch is None:
@@ -2315,13 +2373,13 @@ def _patch_lines_read(
             count = limit if type(limit) is int and limit > 0 else _READ_TOOL_DEFAULT_LIMIT
             covered.update(range(start, min(start + count, line_count + 1)))
         elif call["name"] == "Bash":
-            operands = _bash_read_paths(
+            ranges = _bash_read_line_ranges(
                 call["input"].get("command"),
                 repo,
                 _entry_cwd(entries[call["index"]], repo),
                 item["output"],
             )
-            # `_bash_read_paths` returns absolute and `~/` operands unchanged
+            # The detector returns absolute and `~/` operands unchanged
             # and a relative one against the shell's repo-relative cwd, so
             # each resolves the way `_normalize_repo_path` resolves a Read's
             # own candidates. Run directories live under $HOME
@@ -2329,14 +2387,16 @@ def _patch_lines_read(
             # briefing names, or its `~/` spelling, is the route that
             # matters; a relative operand matches only a patch inside the
             # repo, and a `cd` into the run directory is not followed.
-            for operand in operands:
+            for operand, line_ranges in ranges.items():
                 operand = os.path.expanduser(operand)
                 resolved = os.path.realpath(
                     operand if os.path.isabs(operand) else repo / operand
                 )
-                if resolved == target:
-                    covered.update(range(1, line_count + 1))
-                    break
+                if resolved != target:
+                    continue
+                for start, end in line_ranges or [(1, None)]:
+                    last = line_count if end is None else min(end, line_count)
+                    covered.update(range(start, last + 1))
     return len(covered)
 
 

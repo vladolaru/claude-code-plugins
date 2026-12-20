@@ -5161,21 +5161,6 @@ class TestBudgetAndEvidenceCounts:
         [entry] = result["agent_usage"]
         assert entry["patch_lines_read"] == 10
 
-    def test_a_shell_read_of_the_scoped_diff_counts_the_whole_file(self, tmp_path):
-        """The read detector's own convention for repository files: a
-        certified shell read of a path is a read of that file."""
-        patch = self._patch(tmp_path)
-        result = self._run_with_subagent(
-            tmp_path,
-            [
-                _assistant(_call("sh", "Bash", command=f"cat {patch}"), usage=_usage(1, 2)),
-                _result("sh"),
-            ],
-        )
-
-        [entry] = result["agent_usage"]
-        assert entry["patch_lines_read"] == 10
-
     def test_a_shell_read_through_the_home_directory_counts(self, tmp_path, monkeypatch):
         """Run directories live under $HOME (~/.pirategoat-tools), so `~/…`
         is a natural way to name a reviewer's patch; the detector returns
@@ -5195,6 +5180,32 @@ class TestBudgetAndEvidenceCounts:
 
         [entry] = result["agent_usage"]
         assert entry["patch_lines_read"] == 10
+
+    @pytest.mark.parametrize("command,expected", [
+        ("sed -n '10,20p' {patch}", 11),
+        ("sed -n '5p' {patch}", 1),
+        ("head -n 40 {patch}", 40),
+        ("head -40 {patch}", 40),
+        ("tail -n +91 {patch}", 10),                 # a 100-line patch
+        ("nl -ba {patch} | sed -n '1,25p'", 25),
+        ("cat {patch} | head -n 30", 30),
+        ("sed -n '10,20p' {patch} && sed -n '15,30p' {patch}", 21),
+        ("cat {patch}", 100),
+        ("sed -n '/^@@/p' {patch}", 100),            # not a line range: whole file, as before
+        ("sed -n '90,400p' {patch}", 11),            # clipped to the file
+    ])
+    def test_a_shell_read_of_the_patch_covers_the_lines_it_names(self, tmp_path, command, expected):
+        patch = self._patch(tmp_path, lines=100)
+        result = self._run_with_subagent(
+            tmp_path,
+            [
+                _assistant(_call("sh", "Bash", command=command.format(patch=patch)), usage=_usage(1, 2)),
+                _result("sh"),
+            ],
+        )
+
+        [entry] = result["agent_usage"]
+        assert entry["patch_lines_read"] == expected
 
     @pytest.mark.parametrize("output, counted", [
         ("     1\tline 0\n", True),

@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Patch lines read now counts the line range a shell read names (`sed -n`, `head`, `tail`) instead of the whole patch.
 - A file read through a short pipe (`nl file | sed -n ...`, `cat file | head`) now counts as a read when the command's output shows the reader did not fail.
 
 ### Fixed
