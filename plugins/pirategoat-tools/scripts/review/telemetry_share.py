@@ -14,6 +14,11 @@ A share-safety guard refuses any payload where a local path survived,
 recognized structurally rather than by substring. Consent, the step-12
 prompt, the recorded choice and the payload all read the run's own recorded
 identity, so consent can never authorize another repository.
+
+A run is addressed by its directory or by its telemetry log. The log and
+its sibling manifest are what is read and uploaded; the directory only
+names the log through its marker. Retention prunes run directories but
+never logs, so ``--log`` reaches a pruned run under the same gates.
 ``tests/review/test_telemetry_share.py`` pins every string-bearing key path
 of one redacted run.
 """
@@ -612,14 +617,13 @@ def _log_path(output_dir: str) -> str:
         return ""
 
 
-def _read_payloads(output_dir: str, repo: str) -> tuple[dict, list[str]] | str:
-    """Read precisely the marker, sibling manifest, and sibling JSONL file.
+def _read_payloads(log_path: str, repo: str) -> tuple[dict, list[str]] | str:
+    """Read precisely the JSONL log and its sibling manifest.
 
     ``repo`` is the identity consent was checked against. The manifest must
     describe that same repository, or nothing is read for upload: consent
     for one repository never releases a payload naming another.
     """
-    log_path = _log_path(output_dir)
     if not log_path:
         return "skipped: telemetry log unavailable"
     try:
@@ -650,10 +654,10 @@ def _read_payloads(output_dir: str, repo: str) -> tuple[dict, list[str]] | str:
         return "skipped: telemetry log unavailable"
 
 
-def _upload_run(output_dir: str, repo: str) -> str:
+def _upload_log(log_path: str, repo: str) -> str:
     """Upload only a complete run's redacted telemetry, never raising to callers."""
     try:
-        payloads = _read_payloads(output_dir, repo)
+        payloads = _read_payloads(log_path, repo)
         if isinstance(payloads, str):
             return payloads
         manifest, jsonl_lines = payloads
@@ -690,13 +694,17 @@ def _upload_run(output_dir: str, repo: str) -> str:
 
 
 def recorded_repo(output_dir: str) -> str:
-    """Return the run's recorded repository identity, empty when unavailable.
+    """Return the run's recorded repository identity, empty when unavailable."""
+    return log_recorded_repo(_log_path(output_dir))
+
+
+def log_recorded_repo(log_path: str) -> str:
+    """Return the repository identity a telemetry log recorded, empty when unavailable.
 
     Reads the pipeline-start event the manifest's ``run.repo`` is projected
     from, so the consent gate, the consent prompt, and the uploaded payload
     can never disagree about which repository a run belongs to.
     """
-    log_path = _log_path(output_dir)
     if not log_path:
         return ""
     try:
@@ -712,14 +720,26 @@ def recorded_repo(output_dir: str) -> str:
 
 
 def maybe_upload(output_dir: str) -> str:
-    """Apply the global and repository consent gates to the run's own identity."""
+    """Upload a run from its directory, through the log its marker names."""
+    if not os.path.isdir(output_dir):
+        # Retention prunes run directories; the log survives, so point at it.
+        return "skipped: run directory not found (upload a pruned run with --log)"
+    return maybe_upload_log(_log_path(output_dir))
+
+
+def maybe_upload_log(log_path: str) -> str:
+    """Apply the global and repository consent gates to the log's own identity.
+
+    The log and its sibling manifest outlive the run directory, which
+    retention prunes, so a pruned run is still uploadable from its log.
+    """
     telemetry = telemetry_settings(load_user_settings())
     sharing = telemetry["sharing"]
     if sharing == "disabled":
         return SHARING_DISABLED_OUTCOME
     if sharing != "enabled":
         return CONSENT_UNSET_OUTCOME
-    repo = recorded_repo(output_dir)
+    repo = log_recorded_repo(log_path)
     if not repo:
         return "skipped: repository identity unavailable"
     consent = telemetry["repos"].get(repo, "unset")
@@ -727,7 +747,7 @@ def maybe_upload(output_dir: str) -> str:
         return "skipped: repo excluded"
     if consent != "include":
         return "skipped: repo consent unset"
-    return _upload_run(output_dir, repo)
+    return _upload_log(log_path, repo)
 
 
 def _remote_identity(remote_url: str) -> str | None:
@@ -855,26 +875,40 @@ def _parser() -> argparse.ArgumentParser:
     status = commands.add_parser("status")
     status_source = status.add_mutually_exclusive_group()
     status_source.add_argument("--repo-path")
-    status_source.add_argument("--output-dir")
+    _add_run_source(status_source)
     set_sharing = commands.add_parser("set-sharing")
     set_sharing.add_argument("value", choices=SHARING_CHOICES)
     set_repo = commands.add_parser("set-repo")
     set_repo_source = set_repo.add_mutually_exclusive_group(required=True)
     set_repo_source.add_argument("--repo-path")
-    set_repo_source.add_argument(
-        "--output-dir",
-        help="Bind the choice to the run's recorded repository identity.",
-    )
+    _add_run_source(set_repo_source)
     set_repo.add_argument("value", choices=REPO_CHOICES)
     upload_run_parser = commands.add_parser("upload-run")
-    upload_run_parser.add_argument("--output-dir", required=True)
+    _add_run_source(upload_run_parser.add_mutually_exclusive_group(required=True))
     return parser
+
+
+def _add_run_source(group) -> None:
+    """The two ways to name a run: its directory, or its telemetry log."""
+    group.add_argument(
+        "--output-dir",
+        help="A review run directory; acts on the run's recorded repository identity.",
+    )
+    group.add_argument(
+        "--log",
+        help=(
+            "A run's telemetry JSONL log (by default ~/.pirategoat-tools/logs/reviews/"
+            "*.jsonl), for a run whose directory retention has pruned."
+        ),
+    )
 
 
 def _cli_repo(arguments) -> str:
     """Resolve the identity a command acts on — recorded run first, path second."""
     if arguments.output_dir:
         return recorded_repo(arguments.output_dir)
+    if arguments.log:
+        return log_recorded_repo(arguments.log)
     if arguments.repo_path:
         return repo_identity(arguments.repo_path)
     return ""
@@ -885,7 +919,7 @@ def main(argv=None) -> int:
     arguments = _parser().parse_args(argv)
     if arguments.command == "status":
         print(f"sharing={sharing_state()}")
-        if arguments.repo_path or arguments.output_dir:
+        if arguments.repo_path or arguments.output_dir or arguments.log:
             repo = _cli_repo(arguments)
             if repo:
                 print(f"repo={repo} consent={repo_consent(repo)}")
@@ -900,7 +934,10 @@ def main(argv=None) -> int:
             print(f"ERROR: {error}", file=sys.stderr)
             return 2
     elif arguments.command == "upload-run":
-        outcome = maybe_upload(arguments.output_dir)
+        if arguments.output_dir:
+            outcome = maybe_upload(arguments.output_dir)
+        else:
+            outcome = maybe_upload_log(arguments.log)
         stream = sys.stderr if outcome.startswith("skipped: upload failed") else sys.stdout
         print(outcome, file=stream)
     return 0
