@@ -197,15 +197,20 @@ def test_snapshot_usage_maps_codex_counters_to_the_payloads_keys():
         # The run's own turn ran without multi-agent; an earlier turn's v2 is not the run's.
         pytest.param(_lines()[:7] + [_turn_context("2026-12-20T10:00:00.500Z", "disabled")] + _lines()[8:], {},
                      "unsupported_multi_agent_version", id="the-runs-turn-ran-without-multi-agent"),
+        # The run's turn records no context: the earlier one was in force.
+        pytest.param(_lines()[:7] + _lines()[8:], {}, None, id="the-runs-turn-under-the-context-in-force"),
+        pytest.param(_lines(multi_agent_version="disabled")[:7] + _lines()[8:], {},
+                     "unsupported_multi_agent_version", id="the-runs-turn-under-a-disabled-context-in-force"),
         pytest.param(_lines(records=False), {}, "usage_records_absent", id="responses-without-records"),
         pytest.param(_lines(records=False)[:-1] + [_record("resp-bad", "2026-12-20T10:20:00.000Z", input_tokens=-1)]
                      + _lines()[-1:], {}, "usage_records_absent", id="responses-with-only-unreadable-records"),
     ],
 )
 def test_a_run_the_source_cannot_read_is_unavailable_with_its_reason(tmp_path, lines, manifest_overrides, reason):
+    """A run the source can read (`reason` None) is available."""
     payload = _measure(tmp_path, lines, **manifest_overrides)
 
-    assert (payload["available"], payload["reason"]) == (False, reason)
+    assert (payload["available"], payload["reason"]) == (reason is None, reason)
 
 
 def test_the_window_opens_at_the_runs_human_turn_and_counts_each_response_once(tmp_path):

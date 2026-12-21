@@ -20,7 +20,7 @@ it:
   entries (`iter_own_entries()`) and passes them to the readers below it:
   `is_usage_record()`, `response_usage()`, `is_tool_call()` and
   `is_model_output()` per entry, `uncovered_output()`, `own_turns()`,
-  `multi_agent_version()`,
+  `contexts_in_force()` and `multi_agent_version()`,
   `child_spawns()`, `spawn_requests()`, `commands()` and
   `other_tool_items()`. Each reader
   takes any iterable of entries, skips the `None` a parse gap yields, and
@@ -900,6 +900,10 @@ def own_turns(entries) -> list[Turn]:
     return list(turns.values())
 
 
+def _is_turn_context(entry) -> bool:
+    return isinstance(entry, dict) and entry.get("type") == "turn_context"
+
+
 def multi_agent_version(entries) -> str | None:
     """The multi-agent version these entries ran under, from their
     `turn_context` entries.
@@ -911,22 +915,49 @@ def multi_agent_version(entries) -> str | None:
     not carry the value (0 of 10 roots on 2026-12-20), while every
     `turn_context` does (212 of 212 that day, `v2` on all 10 roots), and
     on all 134 subagents the line-1 value equals the `turn_context` one.
-    A turn writes its `turn_context` after its `task_started` (4,221 of
-    the 2026-12-21 rollouts' turn contexts follow it directly, 5,423 follow
-    the `world_state` the turn writes first), so a run measurement passes
-    the entries of the run's window and reads the version its turns ran
-    under, not an earlier turn's. Every thread on disk holds at most one
-    value (3,408 one, 336 none, on 2026-12-21).
+    Every thread on disk holds at most one value (3,408 one, 336 none,
+    on 2026-12-21). A run measurement passes `contexts_in_force()`, so it
+    reads the version the run's turns ran under, not an earlier turn's.
     """
     values = set()
     for entry in entries:
-        if not isinstance(entry, dict) or entry.get("type") != "turn_context":
+        if not _is_turn_context(entry):
             continue
         payload = entry.get("payload")
         value = _text_or_none(payload.get("multi_agent_version")) if isinstance(payload, dict) else None
         if value is not None:
             values.add(value)
     return values.pop() if len(values) == 1 else None
+
+
+def contexts_in_force(entries: list, start: int, end: int) -> list[dict]:
+    """The `turn_context` entries in force during `entries[start:end]`: the
+    ones inside it and, when its first turn records none of its own, the
+    last one before `start`, which was in force when the slice opened.
+
+    A turn writes its `turn_context` after its `task_started` (4,221 of
+    the 2026-12-21 rollouts' turn contexts follow it directly, 5,423
+    follow the `world_state` the turn writes first). Some turns write
+    none: 437 of 7,936 turns in the own entries of the 2026-12-21
+    rollouts, all in root threads, from CLI 0.145.0 to 0.177.4; in 54
+    root threads such a turn follows one that wrote a context (81
+    turns). A turn that records its own context never falls back to an
+    earlier one. The slice's first turn runs from `start` to the next
+    `task_started` after it.
+    """
+    inside = [entry for entry in entries[start:end] if _is_turn_context(entry)]
+    first_turn_end = next(
+        (
+            index
+            for index in range(start + 1, end)
+            if (_event(entries[index]) or {}).get("type") == "task_started"
+        ),
+        end,
+    )
+    if any(_is_turn_context(entry) for entry in entries[start:first_turn_end]):
+        return inside
+    before = next((entry for entry in reversed(entries[:start]) if _is_turn_context(entry)), None)
+    return ([before] if before is not None else []) + inside
 
 
 def turn_efforts(entries) -> list[str | None]:

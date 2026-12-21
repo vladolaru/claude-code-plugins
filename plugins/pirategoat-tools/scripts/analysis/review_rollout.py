@@ -244,13 +244,17 @@ cannot measure the run:
   `paginated`, the only mode these readers were checked against (every
   rollout from CLI 0.174 on), or the thread is a fork that records no
   usable start of its own entries.
-- `unsupported_multi_agent_version`: the multi-agent version the run's
-  turns ran under, read from the `turn_context` entries inside the run's
-  window (`codex_rollout.multi_agent_version`), is not `v2`; the spawn
-  and child records these readers rely on are v2's. A window whose turn
-  contexts carry no version, or more than one, has no known version and
-  is refused the same way, as an unrecorded version always was. A turn
-  before the run's window ran under a version that is not the run's.
+- `unsupported_multi_agent_version`: the multi-agent version in force
+  during the run's window is not `v2`; the spawn and child records these
+  readers rely on are v2's. That version is read from the `turn_context`
+  entries inside the window and, when the window's first turn records
+  none of its own, from the last one before it, in force when the
+  window opened (`codex_rollout.contexts_in_force`,
+  `codex_rollout.multi_agent_version`). A turn that records its own
+  context does not fall back, so an earlier turn's version is not the
+  run's. More than one value, or none inside the window and none
+  before, is no known version and is refused the same way, as an
+  unrecorded version always was.
 - `usage_records_absent`: the window holds model output or a usage
   record, but no usable `token_usage_record` (`_usable_record`; a CLI
   before 0.153.2 writes none), so its usage cannot be read; reporting it would be a measured
@@ -711,8 +715,10 @@ class CodexRunSource:
             entries, start, end, still_written=not self._settled
         )
         self._usage_short = _usage_short(entries, start, end, in_flight_exempt=not self._settled)
-        # The version the run's own turns ran under, not an earlier turn's.
-        self.multi_agent_version = codex_rollout.multi_agent_version(self._entries)
+        # The version in force during the run's window, not an earlier turn's.
+        self.multi_agent_version = codex_rollout.multi_agent_version(
+            codex_rollout.contexts_in_force(entries, start, end)
+        )
 
     def _candidates(self, recognized: set[str]) -> list[str]:
         """The agents a child may be: the recognized ones, and the
