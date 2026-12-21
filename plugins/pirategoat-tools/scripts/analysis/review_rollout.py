@@ -179,7 +179,10 @@ every run whose window holds its start.
   (`codex_rollout.uncovered_output`; on disk, always a turn that ended in
   an error after a response wrote its reasoning). It makes the usage
   invalid, a parse gap, for the orchestrator's window and a child alike:
-  the total keeps what was recorded and is marked incomplete. Coverage is
+  the total keeps what was recorded and is marked incomplete. Output
+  with no readable record at all is unavailable instead: the
+  orchestrator's `usage_records_absent`, a child's unmeasured row
+  (children, above). Coverage is
   judged over the whole thread, so output inside the window whose record
   lies past its cut (the allocating response's reasoning) is covered. A
   child whose entries stop mid-response was cut off and is flagged. The
