@@ -359,7 +359,11 @@ def _documented_allocations() -> list[str]:
 def test_every_documented_allocation_allocates_a_run():
     documented = _documented_allocations()
 
+    # The review commands' `allocate` and the /pr-test skill's `allocate-pr-test`.
     assert len(documented) >= 9
+    assert {"allocate", "allocate-pr-test"} <= {
+        word for line in documented for word in line.replace('"', " ").split()
+    }
     assert [line for line in documented if not run_payload._allocates_run(line)] == []
 
 
@@ -374,7 +378,11 @@ def test_every_documented_allocation_allocates_a_run():
         # The reviewer's reproduction: a search for the allocator after the run.
         pytest.param("rg 'run_paths.py allocate' README.md", False, id="quoted-mention"),
         pytest.param('grep -n "run_paths.py allocate-pr-test" docs/x.md', False, id="double-quoted-mention"),
-        pytest.param("python3 /p/run_paths.py list --allocate", False, id="another-subcommand"),
+        pytest.param("python3 /p/run_paths.py latest --kind pr", False, id="the-subcommand-that-allocates-nothing"),
+        # A script handed to a shell is read as words, as a substitution is.
+        pytest.param("bash -lc 'python3 /plugin/run_paths.py allocate-pr-test --target 123'", True,
+                     id="script-of-a-shell"),
+        pytest.param("""bash -c 'rg "run_paths.py allocate" README.md'""", False, id="quoted-mention-in-a-shell-script"),
         pytest.param("python3 /p/run_paths.py allocated", False, id="a-longer-word"),
         # Unbalanced quote: unreadable, so the text match stands.
         pytest.param("python3 /p/run_paths.py allocate --target 'oops", True, id="untokenizable"),
