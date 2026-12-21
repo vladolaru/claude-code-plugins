@@ -162,7 +162,9 @@ _SUBAGENT_EVIDENCE_WARNINGS = frozenset({
     "agent_transcript_parse_gap",
     "agent_transcript_time_gap",
     "agent_transcript_usage_missing",
-    # A Codex child spawned children of its own, whose usage no row holds.
+    # A subagent spawned children of its own, whose usage no row holds
+    # (`SessionFacts.unmeasured_subagents`, which also makes the payload's
+    # agent data incomplete).
     "agent_nested_subagent_unmeasured",
 })
 

@@ -88,7 +88,7 @@ Where the hosts differ:
 | Effort | `effort` on each assistant record | `effort` on each `turn_context` |
 | Command output | The tool result's text | `aggregated_output`; none at or above 65,536 bytes, where the host cut it |
 | Other tools | `Read`, `Write`, `Edit` and the rest under their own names | `apply_patch`, MCP and web-search items as calls with no input, reported as `Other` in a failure row; an MCP item is named `mcp__<server>__<tool>`, as on Claude Code, so a later success recovers a failure only on the same tool |
-| Warning codes of its own | None | `agent_forked_context` (the child started with the orchestrator's history; it is still measured from its own entries) and `agent_nested_subagent_unmeasured` (the child spawned children whose rollouts are not read, so the subagent half reads `partial`) |
+| Warning codes of its own | None | `agent_forked_context` (the child started with the orchestrator's history; it is still measured from its own entries) and `agent_nested_subagent_unmeasured` (the child spawned children whose rollouts are not read, so the run's usage is not complete data and the snapshot's subagent half reads `partial`; the assembly raises it from the source's `unmeasured_subagents`) |
 
 How each host's usage record becomes a usage map:
 

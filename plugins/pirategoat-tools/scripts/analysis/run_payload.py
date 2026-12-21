@@ -205,8 +205,8 @@ rest of the result is `tool_calls`, `unresolved_calls`, `tool_failures`
    does not exist, `"duplicate"` when it points to a session already
    measured (the main session's included), or `SessionFacts` with
    `analysis` (`analyze_calls()` with these `scope_paths` and `patch`),
-   `parse_gap`, `time_gap`, `termination` and `effort`, bounded to the
-   run window.
+   `parse_gap`, `time_gap`, `termination`, `effort` and
+   `unmeasured_subagents`, bounded to the run window.
 5. `extra_warnings()`: the source's own warning codes, as `{"code": str}`
    or `{"code": str, "agent": str}` dicts, appended after every code
    the assembly raised. A new code must also be added to the
@@ -237,6 +237,24 @@ the host overrides a request. The assembly carries it as the row's
 A parse gap is a damaged record; a time gap is a record with no usable
 timestamp, which cannot be placed in the window. Either one makes the
 session's reads and termination incomplete, and the assembly says so.
+
+What a dispatch's usage covers is the source's to say, and the assembly
+counts any shortfall as incomplete agent data (`agent_data_complete`,
+hence `usage_complete` and every family that depends on it), so a short
+total never enters a complete cohort:
+
+- A usage record the source could not read is `usage_valid` false,
+  which the assembly reports as a parse gap.
+- A session with no usage record at all is `usage_observed` false,
+  reported as `agent_transcript_usage_missing`.
+- A session that spawned sessions of its own the source does not read
+  (a Codex child's own children) is `unmeasured_subagents` true: its
+  usage, and its reads, miss theirs. The assembly raises
+  `agent_nested_subagent_unmeasured` for the agent and leaves the
+  agent's reads unmeasured; its usage and termination stand as read.
+
+`usage_snapshot.py` reads the same facts through those warning codes,
+so the snapshot's subagent half and the payload's completeness agree.
 """
 
 from __future__ import annotations
@@ -307,6 +325,7 @@ class SessionFacts:
     stage_timeline_complete: bool = False
     # Subagent sessions only.
     termination: dict[str, Any] | None = None
+    unmeasured_subagents: bool = False
     # Every session: `_session_effort()` of its responses.
     effort: str | None = None
 
@@ -1392,6 +1411,7 @@ def assemble_run_payload(
     api_error_agents: set[str] = set()
     agent_transcript_parse_gaps: set[str] = set()
     unresolved_evidence: set[str] = set()
+    nested_unmeasured: set[str] = set()
     missing_scope_evidence: set[str] = set()
 
     call_expected, dispatch_schema_gaps = source.expected_calls(
@@ -1525,6 +1545,16 @@ def assemble_run_payload(
                     "agent": dispatch.agent,
                 }
             )
+        if facts.unmeasured_subagents and dispatch.agent not in nested_unmeasured:
+            # Its own children's usage and reads are in no row, so neither
+            # its total nor the run's is complete.
+            nested_unmeasured.add(dispatch.agent)
+            warnings.append(
+                {
+                    "code": "agent_nested_subagent_unmeasured",
+                    "agent": dispatch.agent,
+                }
+            )
         session_usages.append(analysis["usage"])
         termination = facts.termination
         agent_usage.append(
@@ -1588,6 +1618,7 @@ def assemble_run_payload(
         | missing_transcripts
         | agent_transcript_parse_gaps
         | unresolved_evidence
+        | nested_unmeasured
     )
     # A partial actor transcript cannot establish an exact read count, even
     # zero. Preserve its usable token usage and other actors' complete counts.

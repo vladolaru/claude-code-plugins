@@ -306,10 +306,11 @@ def _codex_turn_context(seconds: int, effort: str) -> str:
     })
 
 
-def _write_codex_run(root: Path, out: Path, thread: str = CODEX_THREAD) -> None:
+def _write_codex_run(root: Path, out: Path, thread: str = CODEX_THREAD, nested: bool = False) -> None:
     """The orchestrator thread `thread`, which spawns both reviewers of
     `CODEX_SPAWN_MODELS` under this run's task names, and their rollouts;
-    each child ends its one turn with an error token."""
+    each child ends its one turn with an error token. With `nested`, the
+    first child starts a child of its own, whose rollout is not read."""
     day = root / f"{_START:%Y/%m/%d}"
     day.mkdir(parents=True, exist_ok=True)
     tag = run_paths.run_tag(out)
@@ -343,6 +344,9 @@ def _write_codex_run(root: Path, out: Path, thread: str = CODEX_THREAD) -> None:
                       command=["/bin/zsh", "-lc", "false"], cwd="/work/repo",
                       aggregated_output="boom", exit_code=1),
         ]
+        if nested and number == 1:
+            child_lines.append(child_started(_codex_child_id(9), f"/root/{task}/helper",
+                                             CODEX_SPAWN_MODELS[agent], _codex_time(14)))
         child_lines += [
             json.dumps(usage_record(f"{agent}-resp-{index}", timestamp=_codex_time(20 + index),
                                     model=CODEX_CHILD_RECORD_MODEL))
@@ -361,15 +365,16 @@ def _write_codex_run(root: Path, out: Path, thread: str = CODEX_THREAD) -> None:
 
 
 def _seed_codex_run(tmp_path: Path, *, manifest_host: str | None = "codex",
-                    config_host: str = "codex", rollouts: bool = True) -> tuple[Run, Path]:
+                    config_host: str = "codex", rollouts: bool = True, nested: bool = False,
+                    **manifest_kwargs) -> tuple[Run, Path]:
     """A Codex run directory and its sessions root (empty without `rollouts`)."""
     out = tmp_path / "run"
     out.mkdir(exist_ok=True)
     codex_root = tmp_path / "codex-sessions"
     codex_root.mkdir()
     if rollouts:
-        _write_codex_run(codex_root, out)
-    manifest = _manifest(CODEX_THREAD, out, tmp_path, started=list(CODEX_SPAWN_MODELS))
+        _write_codex_run(codex_root, out, nested=nested)
+    manifest = _manifest(CODEX_THREAD, out, tmp_path, started=list(CODEX_SPAWN_MODELS), **manifest_kwargs)
     if manifest_host is not None:
         manifest["run"]["host"] = manifest_host
     return _seed_run(tmp_path, manifest, config_host=config_host), codex_root
@@ -414,6 +419,32 @@ class TestCodexRun:
         assert snapshot["orchestrator_usage_by_model"] == {
             CODEX_ORCHESTRATOR_MODEL: _times(ONE_CODEX_RESPONSE, 2)
         }
+
+    @pytest.mark.parametrize(
+        "nested, subagents, usage",
+        [
+            pytest.param(False, "complete", "complete", id="every-child-measured"),
+            # The child's own children spent tokens no row holds.
+            pytest.param(True, "partial", "partial", id="a-child-spawned-its-own"),
+        ],
+    )
+    def test_a_child_that_spawned_its_own_is_partial_in_both_measurements(
+        self, tmp_path, capsys, nested, subagents, usage
+    ):
+        """The snapshot and the live metrics read one fact, so a total that
+        misses a nested child never enters the complete cohort."""
+        run, codex_root = _seed_codex_run(
+            tmp_path, nested=nested, status="complete", ended_at=_codex_time(60).replace(".000Z", "+00:00"),
+        )
+
+        snapshot = _stdout_snapshot(run, codex_root, capsys)
+        measured = _mod.measure_run(
+            json.loads(run.manifest_path.read_text()), run.sessions, _mod.DEFAULT_REGISTRY,
+            codex_sessions_root=codex_root,
+        )
+
+        assert snapshot["availability"]["subagents"] == subagents
+        assert measured["metric_availability"]["usage"] == usage
 
     def test_a_run_whose_rollout_is_not_found_is_missing_with_its_reason(self, tmp_path, capsys):
         run, codex_root = _seed_codex_run(tmp_path, rollouts=False)

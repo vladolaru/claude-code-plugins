@@ -90,15 +90,17 @@ Codex places the child at the agent path `/root/<task name>`.
   otherwise be counted as its own. A thread already read, the
   orchestrator's included, is `"duplicate"`.
 
-`extra_warnings()` adds two codes, once per agent:
+`extra_warnings()` adds one code, once per agent:
+`agent_forked_context`, when the child was forked from the orchestrator
+(`forked_from_id` set), so it started with the orchestrator's history
+instead of a clean context. It is still measured from its own entries;
+the copied history is the parent's and is not counted.
 
-- `agent_forked_context`: the child was forked from the orchestrator
-  (`forked_from_id` set), so it started with the orchestrator's history
-  instead of a clean context. It is still measured from its own entries;
-  the copied history is the parent's and is not counted.
-- `agent_nested_subagent_unmeasured`: the child spawned children of its
-  own. Their rollouts are not read, so the run's subagent usage misses
-  theirs; `usage_snapshot.py` reads the subagent half `partial`.
+A child that spawned children of its own is `unmeasured_subagents`
+(`run_payload`'s docstring): their rollouts are not read, so its usage
+and the run's miss theirs. The assembly raises
+`agent_nested_subagent_unmeasured` and counts the run's agent data
+incomplete, and `usage_snapshot.py` reads the subagent half `partial`.
 
 ## The run's window
 
@@ -738,8 +740,6 @@ class CodexRunSource:
         )
         if child.forked_from_id is not None:
             self._warn({"code": "agent_forked_context", "agent": dispatch.agent})
-        if codex_rollout.child_spawns(bounded):
-            self._warn({"code": "agent_nested_subagent_unmeasured", "agent": dispatch.agent})
         usage, _ = _usage(bounded)
         repo = Path(repo_path).expanduser().resolve(strict=False)
         return SessionFacts(
@@ -750,6 +750,8 @@ class CodexRunSource:
             time_gap=time_gap,
             termination=_termination(bounded),
             effort=_session_effort(codex_rollout.turn_efforts(bounded)),
+            # Its own children's rollouts are not read.
+            unmeasured_subagents=bool(codex_rollout.child_spawns(bounded)),
         )
 
     def _warn(self, warning: dict[str, str]) -> None:
