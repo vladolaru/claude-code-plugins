@@ -663,3 +663,11 @@ The Codex CLI writes a second rollout for a thread it reverts, named `rollout-<t
 **Evidence:** 0 rollout files with a `_<rollout id>` suffix under the sessions root on 2026-12-21; the file form is known from the Codex CLI's source only (0.179.0, read 2026-12-20).
 **Deferred because:** no such file exists to test against, and which of the two files holds the thread's current history is not known from real data.
 **Do when:** a rollout with that suffix appears under the sessions root, or a run measurement of a reverted thread is wanted.
+
+### 86. On Codex any later successful patch recovers any earlier failed one
+
+A failure is recovered by a later success with the same name, operation and target (`run_payload.analyze_calls`). The Codex source makes each `FileChange` item an `apply_patch` call with no input, so its target is `none` and any later successful patch, on any file, marks an earlier failed patch recovered. On Claude Code an `Edit` targets the file it names, so only a later edit of the same file recovers it. Giving a patch a target from the files its `changes` name is the shape of a fix; one patch can touch several files, so the call record needs a rule for that first.
+
+**Evidence:** patches failed 0 times in 5,005 `FileChange` items at CLI 0.174 and later (2026-12-21), so no recorded recovery is wrong today; found in the 2026-12-21 review of the Codex measurement, beside the MCP case, which was fixed.
+**Deferred because:** a file target for a multi-file patch needs a change to the call record, outside that review's findings.
+**Do when:** a Codex patch failure appears in a run's failure rows, or the call record next gains a target kind.
