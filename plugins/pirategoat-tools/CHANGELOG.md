@@ -5,6 +5,12 @@ All notable changes to the pirategoat-tools plugin will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.129.0] - 2026-12-21
+
+### Added
+
+- `telemetry_share.py upload-run`, `status` and `set-repo` accept `--log <telemetry log>` in place of `--output-dir`, so a review run whose directory retention has pruned can still be shared from its log, under the same consent gates.
+
 ## [1.128.1] - 2026-12-20
 
 ### Fixed

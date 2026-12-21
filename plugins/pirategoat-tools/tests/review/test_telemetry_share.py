@@ -4,6 +4,7 @@ import base64
 import copy
 import json
 import os
+import shutil
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -877,7 +878,7 @@ class TestRedaction:
 
         with pytest.raises(ValueError, match="run.repo"):
             telemetry_share.redact_payloads(manifest, [])
-        assert telemetry_share._upload_run(str(telemetry_run["output_dir"]), FIXTURE_REPO).startswith(
+        assert telemetry_share._upload_log(str(telemetry_run["log_path"]), FIXTURE_REPO).startswith(
             "skipped: manifest repository"
         )
 
@@ -925,8 +926,8 @@ class TestUploadRun:
         )
         monkeypatch.setattr(telemetry_share, "_run_gh", _unreachable_gh)
 
-        outcome = telemetry_share._upload_run(
-            completed_run.output_dir, FIXTURE_REPO
+        outcome = telemetry_share._upload_log(
+            completed_run.log_path, FIXTURE_REPO
         )
 
         assert outcome == "skipped: run id invalid"
@@ -934,7 +935,7 @@ class TestUploadRun:
     def test_uploads_both_files_to_v1_login_run_id(self, telemetry_run, tmp_path, monkeypatch):
         call_log = _install_gh_shim(tmp_path, monkeypatch)
 
-        assert telemetry_share._upload_run(str(telemetry_run["output_dir"]), FIXTURE_REPO) == (
+        assert telemetry_share._upload_log(str(telemetry_run["log_path"]), FIXTURE_REPO) == (
             f"shared {telemetry_run['run_id']}"
         )
 
@@ -952,7 +953,7 @@ class TestUploadRun:
     def test_existing_remote_file_is_updated_with_its_sha(self, telemetry_run, tmp_path, monkeypatch):
         call_log = _install_gh_shim(tmp_path, monkeypatch, content_state="existing")
 
-        assert telemetry_share._upload_run(str(telemetry_run["output_dir"]), FIXTURE_REPO) == (
+        assert telemetry_share._upload_log(str(telemetry_run["log_path"]), FIXTURE_REPO) == (
             f"shared {telemetry_run['run_id']}"
         )
 
@@ -980,7 +981,7 @@ class TestUploadRun:
             "".join(redacted_jsonl).encode("utf-8"),
         ]
 
-        assert telemetry_share._upload_run(str(telemetry_run["output_dir"]), FIXTURE_REPO) == (
+        assert telemetry_share._upload_log(str(telemetry_run["log_path"]), FIXTURE_REPO) == (
             f"shared {telemetry_run['run_id']}"
         )
 
@@ -1011,8 +1012,8 @@ class TestUploadRun:
         fake, calls = _fake_run_gh(login=login)
         monkeypatch.setattr(telemetry_share, "_run_gh", fake)
 
-        assert telemetry_share._upload_run(
-            str(telemetry_run["output_dir"]), FIXTURE_REPO
+        assert telemetry_share._upload_log(
+            str(telemetry_run["log_path"]), FIXTURE_REPO
         ) == f"shared {telemetry_run['run_id']}"
 
         put_paths = _fake_put_paths(calls)
@@ -1025,8 +1026,8 @@ class TestUploadRun:
         fake, calls = _fake_run_gh(login=login)
         monkeypatch.setattr(telemetry_share, "_run_gh", fake)
 
-        assert telemetry_share._upload_run(
-            completed_run.output_dir, FIXTURE_REPO
+        assert telemetry_share._upload_log(
+            completed_run.log_path, FIXTURE_REPO
         ) == "skipped: upload failed (invalid login response)"
         assert _fake_put_paths(calls) == []
 
@@ -1039,8 +1040,8 @@ class TestUploadRun:
         fake, calls = _fake_run_gh(fail_jsonl_put=True)
         monkeypatch.setattr(telemetry_share, "_run_gh", fake)
 
-        outcome = telemetry_share._upload_run(
-            str(telemetry_run["output_dir"]), FIXTURE_REPO
+        outcome = telemetry_share._upload_log(
+            str(telemetry_run["log_path"]), FIXTURE_REPO
         )
 
         assert outcome == (
@@ -1060,7 +1061,7 @@ class TestUploadRun:
         monkeypatch.setenv("GH_HOST", "ghe.example.test")
         call_log = _install_gh_shim(tmp_path, monkeypatch, content_state="existing")
 
-        assert telemetry_share._upload_run(str(telemetry_run["output_dir"]), FIXTURE_REPO) == (
+        assert telemetry_share._upload_log(str(telemetry_run["log_path"]), FIXTURE_REPO) == (
             f"shared {telemetry_run['run_id']}"
         )
 
@@ -1123,7 +1124,7 @@ class TestUploadRun:
 
         monkeypatch.setattr(telemetry_share.subprocess, "run", time_out)
 
-        outcome = telemetry_share._upload_run(completed_run.output_dir, FIXTURE_REPO)
+        outcome = telemetry_share._upload_log(completed_run.log_path, FIXTURE_REPO)
 
         assert outcome == "skipped: upload failed (gh timed out)"
         assert private_stderr not in outcome
@@ -1131,7 +1132,7 @@ class TestUploadRun:
     def test_running_manifest_is_skipped(self, started_run, monkeypatch):
         monkeypatch.setattr(telemetry_share, "_run_gh", _unreachable_gh)
 
-        assert telemetry_share._upload_run(started_run.output_dir, FIXTURE_REPO) == (
+        assert telemetry_share._upload_log(started_run.log_path, FIXTURE_REPO) == (
             "skipped: run incomplete"
         )
 
@@ -1258,3 +1259,61 @@ class TestCli:
         assert json.loads(config_path.read_text(encoding="utf-8")) == {
             "telemetry": {"repos": {"github.com/acme/widget": "include"}},
         }
+
+
+class TestPrunedRun:
+    """Retention deletes run directories but never logs; ``--log`` reaches them."""
+
+    @pytest.mark.parametrize(
+        ("consent", "expected"),
+        (
+            ("include", "shared run-id\n"),
+            ("unset", "skipped: repo consent unset\n"),
+        ),
+    )
+    def test_upload_run_log_shares_a_pruned_run_under_the_same_consent_gates(
+        self, completed_run, tmp_path, monkeypatch, capsys, consent, expected
+    ):
+        shutil.rmtree(completed_run.output_dir)
+        write_user_config(tmp_path / "xdg", {
+            "telemetry": {"sharing": "enabled", "repos": {FIXTURE_REPO: consent}},
+        })
+        fake, calls = _fake_run_gh()
+        monkeypatch.setattr(telemetry_share, "_run_gh", fake)
+
+        code, out, err = _run_cli(capsys, "upload-run", "--log", completed_run.log_path)
+
+        assert (code, out, err) == (0, expected, "")
+        root = f"repos/{telemetry_share.REMOTE_REPO}/contents/v1/vlad/run-id"
+        uploaded = [f"{root}.manifest.json", f"{root}.jsonl"] if consent == "include" else []
+        assert _fake_put_paths(calls) == uploaded
+
+    def test_upload_run_on_a_pruned_directory_points_at_log(
+        self, completed_run, tmp_path, monkeypatch, capsys
+    ):
+        shutil.rmtree(completed_run.output_dir)
+        _seed_consent(tmp_path)
+        monkeypatch.setattr(telemetry_share, "_run_gh", _unreachable_gh)
+
+        code, out, err = _run_cli(
+            capsys, "upload-run", "--output-dir", completed_run.output_dir,
+        )
+
+        assert (code, err) == (0, "")
+        assert out == "skipped: run directory not found (upload a pruned run with --log)\n"
+
+    def test_set_repo_and_status_log_bind_to_the_recorded_run_identity(
+        self, completed_run, tmp_path, capsys
+    ):
+        shutil.rmtree(completed_run.output_dir)
+
+        set_code, _set_out, set_err = _run_cli(
+            capsys, "set-repo", "--log", completed_run.log_path, "include",
+        )
+        status_code, status_out, _status_err = _run_cli(
+            capsys, "status", "--log", completed_run.log_path,
+        )
+
+        assert set_code == 0, set_err
+        assert status_code == 0
+        assert status_out == f"sharing=unset\nrepo={FIXTURE_REPO} consent=include\n"
