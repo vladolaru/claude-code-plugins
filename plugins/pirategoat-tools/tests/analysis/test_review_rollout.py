@@ -1133,18 +1133,27 @@ def test_a_spawn_by_the_response_that_allocates_the_next_run_is_not_the_runs(tmp
     assert (payload["agent_usage"], payload["correlation"]["expected_by_agent"]) == ([], {})
 
 
+# A turn aborted before any response: no output, no usage record.
+_NO_RESPONSE = object()
+
+
 def _turn_at(turn_id, minute, effort, reasoning):
     """One child turn started by `/root` at 10:<minute>, its context
     recording `effort` (None records none), and one response of 20 output
-    tokens whose record carries `reasoning` of them (None leaves it out)."""
+    tokens whose record carries `reasoning` of them (None leaves it out);
+    with `_NO_RESPONSE`, a turn aborted before any response."""
     def at(second):
         return f"2026-12-20T10:{minute:02d}:{second:02d}.000Z"
 
+    if reasoning is _NO_RESPONSE:
+        body, end = [], "turn_aborted"
+    else:
+        body, end = [_record(f"{turn_id}-resp", at(2), output_tokens=20, reasoning_output_tokens=reasoning)], "task_complete"
     return [
         turn_started(turn_id, initiating_agent_path="/root", parent_turn_id="turn-1", timestamp=at(0)),
         _turn_context(at(0), effort=effort),
-        _record(f"{turn_id}-resp", at(2), output_tokens=20, reasoning_output_tokens=reasoning),
-        event_line("task_complete", timestamp=at(5), turn_id=turn_id),
+        *body,
+        event_line(end, timestamp=at(5), turn_id=turn_id),
     ]
 
 
@@ -1157,6 +1166,9 @@ def _turn_at(turn_id, minute, effort, reasoning):
         pytest.param([("high", 1), ("medium", 1)], "mixed", 2, id="two-efforts"),
         pytest.param([(None, 1), (None, 1)], None, 2, id="no-effort-recorded"),
         pytest.param([("High; rm -rf", 1)], None, 1, id="an-effort-that-is-not-a-safe-token"),
+        # A turn that ran no response ran nothing at its effort.
+        pytest.param([("high", 1), ("low", _NO_RESPONSE)], "high", 1, id="a-turn-with-no-response"),
+        pytest.param([("low", _NO_RESPONSE)], None, 0, id="only-a-turn-with-no-response"),
     ],
 )
 def test_a_childs_effort_and_reasoning_count_are_read_from_its_turns(tmp_path, turns, effort, reasoning):
@@ -1179,7 +1191,7 @@ def test_a_childs_effort_and_reasoning_count_are_read_from_its_turns(tmp_path, t
     row = _row(payload, "code-reviewer")
     assert row["effort"] == effort
     assert payload["orchestrator_effort"] == "high"
-    assert row["usage"]["output_tokens"] == 20 * len(turns)
+    assert row["usage"]["output_tokens"] == 20 * sum(count is not _NO_RESPONSE for _, count in turns)
     assert row["usage"].get("reasoning_output_tokens") == reasoning
     orchestrator_reasoning = 2 * ONE_RESPONSE["reasoning_output_tokens"]
     assert payload["usage"].get("reasoning_output_tokens") == (

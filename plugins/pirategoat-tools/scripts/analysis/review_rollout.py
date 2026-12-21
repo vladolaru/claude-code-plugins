@@ -194,10 +194,12 @@ every run whose window holds its start.
   cohort tool, finds its record and counts it; once the run has settled
   no response of it is in flight, so a rollout that stops mid-response
   is flagged.
-- Effort: the `effort` of each `turn_context` in the entries the usage
-  is read from (`codex_rollout.turn_efforts()`), the orchestrator's
-  window or a child's entries up to its end, so the effort and the usage
-  describe the same responses (`run_payload._session_effort`). A
+- Effort: the `effort` of each `turn_context` of a turn that holds a
+  usage record in the entries the usage is read from
+  (`codex_rollout.turn_efforts()`), the orchestrator's window or a
+  child's entries up to its end, so the effort and the usage describe
+  the same responses (`run_payload._session_effort`); a turn with no
+  response adds no effort. A
   child's is what its turns ran at, not the effort its spawn asked for.
 - Calls: each `CommandExecution` in the window is a `Bash` call record
   (`run_payload`'s docstring) carrying its script, its exit code's state

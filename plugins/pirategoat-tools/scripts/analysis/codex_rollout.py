@@ -961,25 +961,38 @@ def contexts_in_force(entries: list, start: int, end: int) -> list[dict]:
 
 
 def turn_efforts(entries) -> list[str | None]:
-    """The reasoning effort each turn ran at, one value per `turn_context`
-    entry, in order: the payload's `effort` as a non-empty string, None
-    when it records none.
+    """The reasoning effort of each turn that holds a usage record within
+    these entries, one value per such turn's `turn_context`, in order: the
+    payload's `effort` as a non-empty string, None when it records none.
 
-    A turn writes its `turn_context` after its `task_started` (53 of 53
-    turns of three review runs on 2026-12-20, orchestrators and children,
-    one context per turn), so entries cut at a turn's start hold its
-    context. Each response of a turn runs at that turn's effort; a
-    child's spawn also names the effort it asked for, which is not read,
-    because the turns are what ran. Pass `iter_own_entries()`'s output (a
-    None for an unparseable line is skipped), so a fork's copied parent
-    history is not read.
+    Effort and usage describe the same responses, so a turn with no usage
+    record (one aborted before any response, or cut off at the slice's
+    end) adds no effort: it ran no response at it. A turn runs from its
+    `task_started` to the next one (entries before the first are one
+    turn) and writes its `turn_context` after its `task_started` (53 of
+    53 turns of three review runs on 2026-12-20, orchestrators and
+    children, one context per turn), so entries cut at a turn's start
+    hold its context. Each response of a turn runs at that turn's effort;
+    a child's spawn also names the effort it asked for, which is not
+    read, because the turns are what ran. Pass `iter_own_entries()`'s
+    output (a None for an unparseable line is skipped), so a fork's
+    copied parent history is not read.
     """
     efforts: list[str | None] = []
+    turn: list[str | None] = []
+    responded = False
     for entry in entries:
-        if not isinstance(entry, dict) or entry.get("type") != "turn_context":
-            continue
-        payload = entry.get("payload")
-        efforts.append(_text_or_none(payload.get("effort")) if isinstance(payload, dict) else None)
+        if (_event(entry) or {}).get("type") == "task_started":
+            if responded:
+                efforts.extend(turn)
+            turn, responded = [], False
+        elif is_usage_record(entry):
+            responded = True
+        elif isinstance(entry, dict) and entry.get("type") == "turn_context":
+            payload = entry.get("payload")
+            turn.append(_text_or_none(payload.get("effort")) if isinstance(payload, dict) else None)
+    if responded:
+        efforts.extend(turn)
     return efforts
 
 
