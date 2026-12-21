@@ -166,6 +166,22 @@ every run whose window holds its start.
   `reasoning_output_tokens` is passed, as recorded, to
   `usage_maps._usage_from_counts`, which decides what the response's map
   carries; an unusable one leaves the count out and the record counted.
+- Usage the host never recorded: a response writes its output and then
+  its record, so model output that no record follows before its turn
+  ends (at `task_complete`, `turn_aborted`, the next `task_started`, or
+  the end of the entries) is a response whose tokens are in no record
+  (`codex_rollout.uncovered_output`; on disk, always a turn that ended in
+  an error after a response wrote its reasoning). It makes the usage
+  invalid, a parse gap, for the orchestrator's window and a child alike:
+  the total keeps what was recorded and is marked incomplete. Coverage is
+  judged over the whole thread, so output inside the window whose record
+  lies past its cut (the allocating response's reasoning) is covered. A
+  child whose entries stop mid-response was cut off and is flagged. The
+  orchestrator's response in flight at capture time (its last turn still
+  open at the end of the rollout, the response running the step-9 or
+  step-11 capture) has no usage record yet and is not counted. A later
+  measurement of the same run, by the cohort tool, finds its record and
+  counts it.
 - Effort: the `effort` of each `turn_context` in the entries the usage
   is read from (`codex_rollout.turn_efforts()`), the orchestrator's
   window or a child's entries up to its end, so the effort and the usage
@@ -427,15 +443,17 @@ def _first_tool_call(entries: list[dict[str, Any] | None], after: int, before: i
     )
 
 
-def _bounded_entries(
-    entries: list[dict[str, Any] | None],
-    window: tuple[datetime, datetime | None],
-    settled: bool,
-) -> tuple[list[dict[str, Any]], bool, bool]:
-    """The run's entries, and whether the window held a damaged line (a
-    parse gap) or an entry with no usable timestamp (a time gap)."""
-    start, end = _window_bounds(entries, window)
-    return _slice(entries, start, end, settled)
+def _usage_short(
+    entries: list[dict[str, Any] | None], start: int, end: int, in_flight_exempt: bool
+) -> bool:
+    """Whether the entries `[start, end)` of a thread hold model output no
+    usage record covers (`codex_rollout.uncovered_output`, over the whole
+    thread, so output whose record lies past `end` is covered). With
+    `in_flight_exempt`, output still pending at the thread's end is not
+    counted (this module's docstring, "What is counted")."""
+    ended, trailing = codex_rollout.uncovered_output(entries)
+    positions = ended if in_flight_exempt else ended + trailing
+    return any(start <= position < end for position in positions)
 
 
 def _slice(
@@ -457,12 +475,14 @@ def _slice(
 
 def _usage(
     entries: list[dict[str, Any]],
+    short: bool,
 ) -> tuple[
     tuple[dict[str, int], dict[str, dict[str, int]], bool, bool],
     list[tuple[datetime | None, str | None, dict[str, int] | None]],
 ]:
     """The entries' usage as `analyze_calls()` takes it, and the per-entry
-    records `usage_by_step()` takes."""
+    records `usage_by_step()` takes. `short` (`_usage_short`) makes the
+    usage not valid: some response's tokens were never recorded."""
     keyed: dict[str, tuple[dict[str, int], str | None]] = {}
     usage_valid = True
     step_records: list[tuple[datetime | None, str | None, dict[str, int] | None]] = []
@@ -479,7 +499,7 @@ def _usage(
                 keyed[response_id] = (mapped, _safe_model(record.model))
         step_records.append((_timestamp(entry), response_id, mapped))
     total, by_model = _usage_totals(keyed.values())
-    return (total, by_model, usage_valid, bool(keyed)), step_records
+    return (total, by_model, usage_valid and not short, bool(keyed)), step_records
 
 
 def _failure(category: str) -> tuple[str, str, str]:
@@ -623,9 +643,10 @@ class CodexRunSource:
         self._warnings: list[dict[str, str]] = []
         entries = list(codex_rollout.iter_own_entries(thread.path))
         self.multi_agent_version = codex_rollout.multi_agent_version(entries)
-        self._entries, self._parse_gap, self._time_gap = _bounded_entries(
-            entries, window, self._settled
-        )
+        start, end = _window_bounds(entries, window)
+        self._entries, self._parse_gap, self._time_gap = _slice(entries, start, end, self._settled)
+        # The response running a capture at step 9 or 11 has no record yet.
+        self._usage_short = _usage_short(entries, start, end, in_flight_exempt=True)
 
     def _candidates(self, recognized: set[str]) -> list[str]:
         """The agents a child may be: the recognized ones, and the
@@ -655,7 +676,7 @@ class CodexRunSource:
 
     def main(self, repo_path: str) -> SessionFacts:
         repo = Path(repo_path).expanduser().resolve(strict=False)
-        usage, step_records = _usage(self._entries)
+        usage, step_records = _usage(self._entries, self._usage_short)
         stages, timeline_complete = usage_by_step(step_records, self._manifest)
         return SessionFacts(
             analysis=analyze_calls(
@@ -735,12 +756,12 @@ class CodexRunSource:
         except OSError:
             return "missing"
         self._read_threads.add(thread_id)
-        bounded, parse_gap, time_gap = _slice(
-            entries, 0, _child_end(entries, self._window[1]), self._settled
-        )
+        end = _child_end(entries, self._window[1])
+        bounded, parse_gap, time_gap = _slice(entries, 0, end, self._settled)
         if child.forked_from_id is not None:
             self._warn({"code": "agent_forked_context", "agent": dispatch.agent})
-        usage, _ = _usage(bounded)
+        # Never exempt: a child's entries stopping mid-response were cut off.
+        usage, _ = _usage(bounded, _usage_short(entries, 0, end, in_flight_exempt=False))
         repo = Path(repo_path).expanduser().resolve(strict=False)
         return SessionFacts(
             analysis=analyze_calls(

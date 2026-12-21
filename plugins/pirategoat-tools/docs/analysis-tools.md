@@ -100,7 +100,7 @@ How each host's usage record becomes a usage map:
 | `output_tokens` | `output_tokens` | `output_tokens` |
 | `reasoning_output_tokens` | `output_tokens_details.thinking_tokens` | `reasoning_output_tokens` |
 
-Codex's `total_tokens` is not read. A Codex record whose counters give a negative non-cached input makes the session's usage invalid.
+Codex's `total_tokens` is not read. A Codex record whose counters give a negative non-cached input makes the session's usage invalid, and so does model output that no usage record follows before its turn ends, a response whose tokens the host never recorded, except the orchestrator's response still in flight at capture time; `review_rollout.py`'s "What is counted" has the rule.
 
 How a session ended, in `termination`:
 

@@ -442,6 +442,56 @@ def test_an_unreadable_rollout_is_not_found(tmp_path, monkeypatch, make_unreadab
     assert (payload["available"], payload["reason"]) == (False, "rollout_not_found")
 
 
+def _end_turn_1_with_an_error_after(*lines):
+    """`_lines()` with `lines` before its run turn ends, and that turn
+    ended in an error, as a turn whose last response failed is."""
+    error = event_line("task_complete", timestamp="2026-12-20T10:29:00.000Z", turn_id="turn-1",
+                       error={"codex_error_info": "server_overloaded"})
+    return _lines()[:-1] + list(lines) + [error]
+
+
+@pytest.mark.parametrize(
+    "lines,manifest_overrides,flagged,responses",
+    [
+        # A response wrote its reasoning and the turn failed before any usage
+        # record: the host never recorded those tokens (14 closed turns on disk).
+        pytest.param(_end_turn_1_with_an_error_after(_reasoning("2026-12-20T10:20:00.000Z")), {}, True, 2,
+                     id="closed-with-an-error-after-uncovered-reasoning"),
+        pytest.param(_lines(), {}, False, 2, id="clean-closed"),
+        # The reviewer's reproduction: a measured response, then a second turn
+        # whose response wrote reasoning and no record.
+        pytest.param(_lines() + [turn_started("turn-2", initiating_agent_path="/root", parent_turn_id="turn-1",
+                                              timestamp="2026-12-20T10:29:30.000Z"),
+                                 _reasoning("2026-12-20T10:29:31.000Z"),
+                                 event_line("task_complete", timestamp="2026-12-20T10:29:40.000Z", turn_id="turn-2")],
+                     {}, True, 2, id="a-later-turn-with-reasoning-and-no-record"),
+        # A turn ended by the next one starting, with no end entry of its own.
+        pytest.param(_lines()[:-1] + [_reasoning("2026-12-20T10:20:00.000Z"),
+                                      turn_started("turn-2", initiating_agent_path="/root", parent_turn_id="turn-1",
+                                                   timestamp="2026-12-20T10:21:00.000Z")],
+                     {}, True, 2, id="ended-by-the-next-turn-starting"),
+        # The response running the capture itself at step 9 or 11: its record
+        # is written when it ends, after the capture read the file.
+        pytest.param(_lines()[:-1] + [_reasoning("2026-12-20T10:20:00.000Z"), _exec_call("2026-12-20T10:20:00.200Z")],
+                     {"status": "running", "ended_at": None}, False, 2, id="orchestrator-response-in-flight"),
+        # The allocating response's reasoning is inside this run's window; its
+        # record lies past the cut, with the next run.
+        pytest.param(_lines() + _LAST_RESPONSE + _ALLOCATING_CALL + [_ALLOCATING_RECORD] + _ALLOCATING_COMMANDS,
+                     {}, False, 3, id="covered-by-a-record-past-the-cut"),
+    ],
+)
+def test_model_output_no_usage_record_follows_makes_the_orchestrators_usage_short(
+    tmp_path, lines, manifest_overrides, flagged, responses
+):
+    """Output with no record after it before its turn ends is a response
+    the host never recorded: the total keeps what was recorded and is
+    marked incomplete."""
+    payload = _measure(tmp_path, lines, **manifest_overrides)
+
+    assert ("orchestrator_transcript_parse_gap" in _codes(payload)) is flagged
+    assert payload["usage"] == _times(ONE_RESPONSE, responses)
+
+
 @pytest.mark.parametrize(
     "status,ended_at,parse_gap",
     [
@@ -749,6 +799,37 @@ def test_evidence_a_childs_rollout_cannot_vouch_for_leaves_its_reads_and_ending_
     row = _row(payload, "review-reconciliator")
     assert {"code": code, "agent": "review-reconciliator"} in payload["warnings"]
     assert (row["repository_reads"], row["termination"]) == (None, None)
+
+
+@pytest.mark.parametrize(
+    "lines,flagged",
+    [
+        pytest.param(_child_turn("t", 16), False, id="clean-closed"),
+        # A child is never exempt: its entries stopping mid-response mean it
+        # was cut off, and its row says so.
+        pytest.param(_child_turn("t", 16, end=None) + [_reasoning("2026-12-20T10:16:04.000Z")], True,
+                     id="entries-stop-mid-response"),
+        # The reviewer's reproductions: output and no record at all, and a
+        # measured response followed by a turn with reasoning and no record.
+        pytest.param(_child_turn("t", 16, responses=0, body=[_reasoning("2026-12-20T10:16:03.000Z")]), True,
+                     id="output-and-no-record"),
+        pytest.param(_child_turn("t-1", 16) + _child_turn("t-2", 20, responses=0,
+                                                          body=[_reasoning("2026-12-20T10:20:03.000Z")]),
+                     True, id="a-later-turn-with-reasoning-and-no-record"),
+        # No output and no record spent nothing: its zeros are true.
+        pytest.param(_child_turn("t", 16, responses=0), False, id="no-output-and-no-record"),
+    ],
+)
+def test_model_output_no_usage_record_follows_makes_a_childs_usage_short(tmp_path, lines, flagged):
+    _write_child(tmp_path, _child_id(1), _task("code-reviewer"), lines)
+
+    payload = _measure_run(tmp_path, _orchestrator(_spawn(_task("code-reviewer"), _child_id(1),
+                                                          "2026-12-20T10:15:01.000Z")),
+                           started=["code-reviewer"])
+
+    assert ({"code": "agent_transcript_parse_gap", "agent": "code-reviewer"} in payload["warnings"]) is flagged
+    if flagged:
+        assert payload["completeness"]["agent_data"] is False
 
 
 def test_a_child_whose_start_has_no_timestamp_has_no_dispatch_instant(tmp_path):

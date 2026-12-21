@@ -19,7 +19,8 @@ it:
   and each child with `find_child_thread()`, reads one thread's own
   entries (`iter_own_entries()`) and passes them to the readers below it:
   `is_usage_record()`, `response_usage()`, `is_tool_call()` and
-  `is_model_output()` per entry, `own_turns()`, `multi_agent_version()`,
+  `is_model_output()` per entry, `uncovered_output()`, `own_turns()`,
+  `multi_agent_version()`,
   `child_spawns()`, `spawn_requests()`, `commands()` and
   `other_tool_items()`. Each reader
   takes any iterable of entries, skips the `None` a parse gap yields, and
@@ -489,6 +490,52 @@ def is_model_output(entry) -> bool:
     if kind == "message":
         return payload.get("role") == "assistant"
     return kind in _MODEL_OUTPUT_PAYLOAD_TYPES or is_tool_call(entry)
+
+
+# The `event_msg` types that end a turn's responses: its own end, or the
+# next turn starting before the current one wrote an end entry.
+_TURN_BOUNDARIES = frozenset({"task_started", "task_complete", "turn_aborted"})
+
+
+def uncovered_output(entries: list) -> tuple[list[int], list[int]]:
+    """The positions of model output (`is_model_output()`) that no usage
+    record (`is_usage_record()`, readable or not) follows before its turn
+    ends, as `(ended, trailing)`.
+
+    A response writes its output and then its `token_usage_record`, so
+    output with no record after it before the turn ends is a response
+    whose tokens the host never recorded. A turn ends at a
+    `task_complete` or `turn_aborted`, or at the next `task_started` when
+    it wrote no end entry. `ended` holds such output in a turn that ended;
+    `trailing` the output after the last record in a last turn that has no
+    end entry, at the end of the entries: a response still being written,
+    or one cut off. Output after a turn's end entry, with no turn started
+    since, is `ended`. Positions index `entries`, a `None` included, so a
+    caller can judge them against a slice of the same list.
+
+    Measured over every rollout on 2026-12-21: a clean closed turn never
+    holds such output (0 of 6,487 closed turns of healthy rollouts); the
+    14 closed turns that do all ended with an error after a response
+    wrote its reasoning (CLI 0.153.4 to 0.173.0).
+    """
+    ended: list[int] = []
+    pending: list[int] = []
+    last_boundary = None
+    for index, entry in enumerate(entries):
+        if is_usage_record(entry):
+            pending = []
+        elif is_model_output(entry):
+            pending.append(index)
+        else:
+            payload = _event(entry)
+            if payload is not None and payload.get("type") in _TURN_BOUNDARIES:
+                ended.extend(pending)
+                pending = []
+                last_boundary = payload["type"]
+    if last_boundary not in (None, "task_started"):
+        # Written after the turn's end entry: that turn has ended.
+        return ended + pending, []
+    return ended, pending
 
 
 def response_usage(entry: dict) -> ResponseUsage | None:
