@@ -540,6 +540,8 @@ def test_thread_meta_reads_fork_and_history_fields(tmp_path, overrides, expected
     [
         pytest.param([{"model": "m"}, {"model": "m", "multi_agent_version": "v2"}], "v2", id="first-that-carries-it"),
         pytest.param([{"model": "m"}], None, id="none-carries-it"),
+        pytest.param([{"multi_agent_version": "disabled"}, {"multi_agent_version": "v2"}], None,
+                     id="more-than-one-is-no-one-version"),
         pytest.param([], None, id="no-turn-context"),
     ],
 )

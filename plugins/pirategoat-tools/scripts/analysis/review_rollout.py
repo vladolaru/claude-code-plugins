@@ -244,9 +244,13 @@ cannot measure the run:
   `paginated`, the only mode these readers were checked against (every
   rollout from CLI 0.174 on), or the thread is a fork that records no
   usable start of its own entries.
-- `unsupported_multi_agent_version`: the thread's multi-agent version
-  (`codex_rollout.multi_agent_version`) is not `v2`, or is not
-  recorded; the spawn and child records these readers rely on are v2's.
+- `unsupported_multi_agent_version`: the multi-agent version the run's
+  turns ran under, read from the `turn_context` entries inside the run's
+  window (`codex_rollout.multi_agent_version`), is not `v2`; the spawn
+  and child records these readers rely on are v2's. A window whose turn
+  contexts carry no version, or more than one, has no known version and
+  is refused the same way, as an unrecorded version always was. A turn
+  before the run's window ran under a version that is not the run's.
 - `usage_records_absent`: the window holds model output or a usage
   record, but no usable `token_usage_record` (`_usable_record`; a CLI
   before 0.153.2 writes none), so its usage cannot be read; reporting it would be a measured
@@ -699,7 +703,6 @@ class CodexRunSource:
         self._read_threads = {thread.thread_id}
         self._warnings: list[dict[str, str]] = []
         entries = list(codex_rollout.iter_own_entries(thread.path))
-        self.multi_agent_version = codex_rollout.multi_agent_version(entries)
         start, end = _window_bounds(entries, window)
         # While the run is not settled the rollout is still being written,
         # and its last response may be the one running a step-9 or step-11
@@ -708,6 +711,8 @@ class CodexRunSource:
             entries, start, end, still_written=not self._settled
         )
         self._usage_short = _usage_short(entries, start, end, in_flight_exempt=not self._settled)
+        # The version the run's own turns ran under, not an earlier turn's.
+        self.multi_agent_version = codex_rollout.multi_agent_version(self._entries)
 
     def _candidates(self, recognized: set[str]) -> list[str]:
         """The agents a child may be: the recognized ones, and the

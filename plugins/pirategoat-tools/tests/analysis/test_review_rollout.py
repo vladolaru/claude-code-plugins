@@ -94,7 +94,8 @@ def _command(script, timestamp, exit_code=0, output="", cwd="/work/repo"):
 def _lines(history_mode="paginated", multi_agent_version="v2", records=True):
     """An orchestrator thread: a human turn before the run, then the run's
     own human turn, which opens five seconds before `STARTED_AT` and
-    allocates the run's directory before the run starts."""
+    allocates the run's directory before the run starts. Each turn writes
+    its `turn_context` (line 1, and line 7 for the run's turn)."""
     record = _record if records else (lambda response_id, timestamp: _reasoning(timestamp))
     return [
         meta_line("2026-12-20T09:00:00.000Z", id=THREAD, session_id=THREAD, history_mode=history_mode),
@@ -104,6 +105,7 @@ def _lines(history_mode="paginated", multi_agent_version="v2", records=True):
         _record("resp-earlier", "2026-12-20T09:00:03.500Z", input_tokens=5000, cached_input_tokens=0),
         event_line("task_complete", timestamp="2026-12-20T09:00:04.000Z", turn_id="turn-0"),
         turn_started("turn-1", timestamp="2026-12-20T10:00:00.000Z"),
+        _turn_context("2026-12-20T10:00:00.500Z", multi_agent_version),
         _reasoning("2026-12-20T10:00:01.000Z"),
         record("resp-1", "2026-12-20T10:00:01.500Z"),
         _command(ALLOCATE, "2026-12-20T10:00:02.000Z"),
@@ -192,6 +194,9 @@ def test_snapshot_usage_maps_codex_counters_to_the_payloads_keys():
                      id="multi-agent-disabled"),
         pytest.param(_lines(multi_agent_version=None), {}, "unsupported_multi_agent_version",
                      id="multi-agent-version-unrecorded"),
+        # The run's own turn ran without multi-agent; an earlier turn's v2 is not the run's.
+        pytest.param(_lines()[:7] + [_turn_context("2026-12-20T10:00:00.500Z", "disabled")] + _lines()[8:], {},
+                     "unsupported_multi_agent_version", id="the-runs-turn-ran-without-multi-agent"),
         pytest.param(_lines(records=False), {}, "usage_records_absent", id="responses-without-records"),
         pytest.param(_lines(records=False)[:-1] + [_record("resp-bad", "2026-12-20T10:20:00.000Z", input_tokens=-1)]
                      + _lines()[-1:], {}, "usage_records_absent", id="responses-with-only-unreadable-records"),
@@ -207,7 +212,7 @@ def test_the_window_opens_at_the_runs_human_turn_and_counts_each_response_once(t
     """The earlier human turn's response is not the run's; a response
     recorded twice is one response."""
     lines = _lines()
-    lines.insert(9, _record("resp-1", "2026-12-20T10:00:01.600Z"))
+    lines.insert(10, _record("resp-1", "2026-12-20T10:00:01.600Z"))
 
     payload = _measure(tmp_path, lines)
 
@@ -250,15 +255,23 @@ def test_the_next_human_turn_after_the_run_closes_the_window(tmp_path, turn_at, 
 
 
 @pytest.mark.parametrize(
-    "damage",
+    "position,line",
     [
-        pytest.param('{"timestamp": "2026-12-20T09:0', id="damaged-line"),
-        pytest.param(json.dumps({"type": "event_msg", "payload": {"type": "token_count"}}), id="untimestamped-entry"),
+        # Inserted inside the turn before the run.
+        pytest.param(4, '{"timestamp": "2026-12-20T09:0', id="damaged-line"),
+        pytest.param(4, json.dumps({"type": "event_msg", "payload": {"type": "token_count"}}),
+                     id="untimestamped-entry"),
+        # Replacing that turn's context: a continued thread whose first turn
+        # ran without multi-agent, a version the run did not run under.
+        pytest.param(1, _turn_context("2026-12-20T09:00:01.000Z", "disabled"), id="another-multi-agent-version"),
     ],
 )
-def test_damage_in_a_turn_before_the_run_is_not_the_runs(tmp_path, damage):
+def test_what_a_turn_before_the_run_holds_is_not_the_runs(tmp_path, position, line):
     lines = _lines()
-    lines.insert(4, damage)
+    if position == 1:
+        lines[1] = line
+    else:
+        lines.insert(position, line)
 
     payload = _measure(tmp_path, lines)
 
@@ -268,7 +281,7 @@ def test_damage_in_a_turn_before_the_run_is_not_the_runs(tmp_path, damage):
 
 def test_a_response_counts_in_the_step_it_began_in_with_its_last_records_usage(tmp_path):
     lines = _lines()
-    lines.insert(12, _record("resp-1", "2026-12-20T10:10:00.600Z", output_tokens=9))
+    lines.insert(13, _record("resp-1", "2026-12-20T10:10:00.600Z", output_tokens=9))
     (tmp_path / "repo").mkdir()
     _write(tmp_path, lines)
     manifest = _manifest(tmp_path)
@@ -285,7 +298,7 @@ def test_a_response_counts_in_the_step_it_began_in_with_its_last_records_usage(t
 
 def test_the_orchestrator_model_map_is_withheld_when_a_model_name_is_not_kept(tmp_path):
     lines = _lines()
-    lines.insert(12, json.dumps(usage_record("resp-alias", timestamp="2026-12-20T10:10:00.600Z", model="private-alias")))
+    lines.insert(13, json.dumps(usage_record("resp-alias", timestamp="2026-12-20T10:10:00.600Z", model="private-alias")))
 
     payload = _measure(tmp_path, lines)
 
@@ -403,7 +416,7 @@ def test_a_later_mcp_call_recovers_a_failure_only_on_the_same_tool(tmp_path, lat
                      "orchestrator_transcript_parse_gap", 2, id="cached-exceeds-input"),
         pytest.param(lambda lines: lines + [_record("resp-bad", "2026-12-20T10:28:00.000Z", input_tokens=-1)],
                      "orchestrator_transcript_parse_gap", 2, id="a-counter-that-is-not-a-count"),
-        pytest.param(lambda lines: lines[:8] + ['{"timestamp": "2026-12-20T10:0'] + lines[8:],
+        pytest.param(lambda lines: lines[:9] + ['{"timestamp": "2026-12-20T10:0'] + lines[9:],
                      "orchestrator_transcript_parse_gap", 2, id="damaged-line-inside-the-window"),
         pytest.param(lambda lines: lines + [json.dumps({"type": "event_msg", "payload": {"type": "token_count"}})],
                      "orchestrator_transcript_time_gap", 2, id="untimestamped-entry-inside-the-window"),
@@ -926,6 +939,7 @@ def _second_run_turn():
     with three orchestrator responses, one spawn, and nothing after it."""
     return [
         turn_started("turn-2", timestamp="2026-12-20T10:31:00.000Z"),
+        _turn_context("2026-12-20T10:31:00.500Z"),
         *(line for second in (1, 2, 3)
           for line in (_reasoning(f"2026-12-20T10:31:0{second}.000Z"),
                        _record(f"resp-b{second}", f"2026-12-20T10:31:0{second}.500Z"))),
@@ -1149,7 +1163,7 @@ def test_a_childs_effort_and_reasoning_count_are_read_from_its_turns(tmp_path, t
     _write_child(tmp_path, _child_id(1), _task("code-reviewer"), child_lines)
     lines = _lines()
     lines[1] = _turn_context("2026-12-20T09:00:01.000Z", effort="low")
-    lines.insert(7, _turn_context("2026-12-20T10:00:00.500Z", effort="high"))
+    lines[7] = _turn_context("2026-12-20T10:00:00.500Z", effort="high")
     spawns = _spawn(_task("code-reviewer"), _child_id(1), "2026-12-20T10:15:01.000Z")
 
     payload = _measure_run(tmp_path, _orchestrator(spawns, lines), started=["code-reviewer"])

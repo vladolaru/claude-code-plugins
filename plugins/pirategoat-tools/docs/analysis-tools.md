@@ -119,7 +119,7 @@ When a run's sessions cannot be measured at all, the transcript family is `missi
 | `session_not_found_or_ambiguous` | Claude Code source | No single main transcript holds the session |
 | `rollout_not_found` | Codex source | No readable rollout holds the thread |
 | `unsupported_history_mode` | Codex source | The rollout is not `paginated`, the only mode the readers were checked against, or is a fork that does not record where its own entries start |
-| `unsupported_multi_agent_version` | Codex source | The thread's multi-agent version is not `v2`, or is not recorded |
+| `unsupported_multi_agent_version` | Codex source | The multi-agent version the run's turns ran under, read from the turn contexts inside its window, is not `v2`, is not recorded, or is more than one value |
 | `usage_records_absent` | Codex source | The window holds model output or a usage record but no usable `token_usage_record`, one that produces a usage map (a CLI before 0.153.2 writes none); a child in that state is an unmeasured row (`agent_transcript_missing`) |
 | `transcript_analysis_failed` | `measure_run` | The source, or a base module it imports, could not be loaded, or the source raised while reading |
 | `registry_unavailable` | `measure_run` | The agent registry could not be read, so no agent can be recognized |

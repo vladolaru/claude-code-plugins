@@ -901,31 +901,32 @@ def own_turns(entries) -> list[Turn]:
 
 
 def multi_agent_version(entries) -> str | None:
-    """The thread's multi-agent version, from its own `turn_context` entries.
+    """The multi-agent version these entries ran under, from their
+    `turn_context` entries.
 
-    Returns the `multi_agent_version` of the first `turn_context` entry
-    that carries one as a non-empty string (`v2` or `disabled`), or None
-    when the entries hold no `turn_context` or none carries it. This is the
-    one place to ask: a root's line 1 does not carry the value (0 of 10
-    roots on 2026-12-20), while every `turn_context` does (212 of 212 that
-    day, `v2` on all 10 roots), and on all 134 subagents the line-1 value
-    equals the `turn_context` one.
-
-    The first value is returned because it is the version the thread
-    started under. Every thread checked holds one value across all its
-    `turn_context` entries (144 of 144); a later entry could differ only if
-    a thread were continued in place under a different configuration,
-    which no rollout on disk shows. Pass `iter_own_entries()`'s output, so
-    a fork's copied parent history is not read.
+    Returns the one `multi_agent_version` (`v2` or `disabled`) the
+    entries' `turn_context` entries carry as a non-empty string, or None
+    when none carries one or they carry more than one: a mix is no one
+    version. `turn_context` is the one place to ask: a root's line 1 does
+    not carry the value (0 of 10 roots on 2026-12-20), while every
+    `turn_context` does (212 of 212 that day, `v2` on all 10 roots), and
+    on all 134 subagents the line-1 value equals the `turn_context` one.
+    A turn writes its `turn_context` after its `task_started` (4,221 of
+    the 2026-12-21 rollouts' turn contexts follow it directly, 5,423 follow
+    the `world_state` the turn writes first), so a run measurement passes
+    the entries of the run's window and reads the version its turns ran
+    under, not an earlier turn's. Every thread on disk holds at most one
+    value (3,408 one, 336 none, on 2026-12-21).
     """
+    values = set()
     for entry in entries:
         if not isinstance(entry, dict) or entry.get("type") != "turn_context":
             continue
         payload = entry.get("payload")
         value = _text_or_none(payload.get("multi_agent_version")) if isinstance(payload, dict) else None
         if value is not None:
-            return value
-    return None
+            values.add(value)
+    return values.pop() if len(values) == 1 else None
 
 
 def turn_efforts(entries) -> list[str | None]:
