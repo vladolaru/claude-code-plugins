@@ -511,7 +511,6 @@ An earlier form of this entry proposed splitting a plan across several Stage Att
 **Deferred because:** no subagent has compacted in a live run, so there is nothing to measure and no failure to design against.
 **Do when:** a subagent's transcript shows a compaction, or a run leaves something changed that its own tester had made.
 
-
 ### 67. A PR review with no git range carries on through planning and dispatch
 
 When the PR head cannot be checked out at step 2 (for example a merged PR whose head branch was deleted, so `gh pr checkout` fails), step 3 still records a context with `git.git_range: null`, and the pipeline goes on: step 5 finds no range, writes no dispatch plan and leaves `dispatch_plan_summary` empty, and step 6 runs with nothing to dispatch. Nothing tells the orchestrator that the run cannot review anything; it has to notice on its own, abandon the run and start another after fetching the head some other way. A PR-mode run with no range should stop at step 3 with a clear error naming the cause and the way out (for a merged PR, fetch `refs/pull/<n>/head`), instead of producing a run that looks like a review of nothing. With the 1.126.0 early exit, this path matters more: a run with no plan is deliberately treated as an ordinary review and never abstains, so the empty run continues instead of stopping.
@@ -592,46 +591,6 @@ Codex states a limit of 10 subagents running at once, and the step-6 briefing on
 **Deferred because:** choosing models is a cost and quality decision with its own field runs, and a Codex model table would be a second registry vocabulary.
 **Do when:** someone wants to tier them; the share of the cost is now measured.
 
-### 77. No cohort groups by reasoning tokens or effort
-
-Since 1.130.0 every usage map may carry `reasoning_output_tokens`, and each agent row and the orchestrator carry the `effort` their responses ran at, on both hosts. `review_metrics/cohort.py` reads neither: no statistic splits output into reasoning and the rest, none groups agents or runs by effort, and the cohort's sums drop the reasoning count. A subagent's effort cannot be inferred from its orchestrator's, so it would have to come from these rows.
-
-**Evidence:** `review_metrics/usage.py` (the cohort sums carry no reasoning count, "no cohort statistic reads one"); under orchestrators that stayed at `high`, 67 of 1,881 Claude Code subagents and 105 of 479 Codex children ran at another level (2026-12-20).
-**Deferred because:** the release recorded the facts; what a cohort should show from them is a question no one has asked yet.
-**Do when:** a question about reasoning share or effort across runs comes up, or the cohort table's columns are next revised.
-
-### 78. Two runs started inside one human turn share the opening of their window
-
-On both hosts a run's window opens at the human turn that triggered it, because both manifest bounds are written inside pipeline subprocesses after the turn began. Two runs started inside one turn therefore open at the same turn, and the second run's window holds the first run's orchestrator usage and calls. On Codex a tagged child is still told apart by the run's tag in its task name, but a child spawned under a bare agent name (runs before 1.128.1) counts in every run whose window holds its start.
-
-**Evidence:** not seen in real runs (checked 2026-12-20); the limit is documented in `review_rollout.py`'s module docstring.
-**Deferred because:** no command starts two reviews in one turn, and no real case exists to design against.
-**Do when:** a command or chain starts two reviews in one turn, or a run is seen whose orchestrator usage includes another run's.
-
-### 79. A streamed Claude Code response whose last record resets `output_tokens` to 0 is counted with output 0
-
-The Claude Code source counts a streamed response once, by its last record, because only the last carries the real usage. A response whose last record reset `output_tokens` to 0 is counted with no output, and its thinking count, now larger than its output, is not a usable count, so it is dropped; the session's reasoning total is then absent rather than short. Taking the largest recorded output of a response's records, or keeping the last record whose output is not 0, is the shape of a fix.
-
-**Evidence:** 1 of 82,503 Claude Code main-session responses on 2026-12-21 had a last record that reset `output_tokens` to 0 under a thinking count (`usage_maps.py`'s module docstring). One more recorded an output of 0 throughout with a thinking count above it; no change to the de-duplication reaches that one.
-**Deferred because:** one response in 82,503, and the last-record rule is what stopped a 45 to 84 % overcount, so changing it needs its own check over real transcripts.
-**Do when:** an absent reasoning total is seen on a run that matters, or the response de-duplication is next changed.
-
-### 80. A Codex run made before `run.host` was recorded reads as a Claude Code run in the cohort tool
-
-`review_run_metrics.py` reads only the manifest, and a manifest without `run.host` is a Claude Code run, so a Codex run from before 1.130.0 is looked for among the Claude Code transcripts, found nowhere, and counted in the Claude Code cohort. `usage_snapshot.py` falls back to the run's `run-config.json` and measures such a run correctly. The manifest's `run.output_dir` names the run directory whose `run-config.json` records the host, so the cohort tool could tell, at the price of reading each run's directory. That would not help shared telemetry, whose uploads null `output_dir`.
-
-**Evidence:** three runs on this machine, the Codex runs of 2026-12-20 on 1.128.0.
-**Deferred because:** three local runs, and reading run directories ties the cohort tool to directories that retention deletes.
-**Do when:** those runs are wanted in a Codex cohort, or more Codex runs from before 1.130.0 turn up.
-
-### 82. A conflict row's `run.host` holds the derived host while an ordinary row keeps what its manifest recorded
-
-For a duplicate-run-id conflict, `load._duplicate_conflict()` records `run.host` as the host derived from the conflicting manifests (`contracts._run_host`) when they agree, so for manifests that recorded none it writes `claude`. An ordinary row's `run.host` keeps what its manifest recorded, None included, and carries the derived host in the row's own `host`. So `run.host` means "recorded" on one row and "derived" on another. Recording the derived host only in the row's `host`, as for every other row, would give the key one meaning.
-
-**Evidence:** `load._duplicate_conflict()` and `measure_run()`'s comment on `host` (2026-12-21).
-**Deferred because:** no reader reads a conflict row's `run.host` today; the cohort groups by the row's `host`.
-**Do when:** a reader starts reading `run.host` from the JSON report, or the conflict row is next changed.
-
 ### 83. The model-name gate admits only `claude-` and `gpt-` names
 
 `run_payload._SAFE_MODEL` admits a model name only when it starts with `claude-` or `gpt-`, because model names reach the opt-in shared upload unchanged and this grammar is what keeps a private deployment or gateway alias out of it. The cost: a run on another provider's model, a Claude Code gateway alias included, has no by-model usage and no model on its dispatches, and a hidden `codex-*` model in the Codex model cache would be dropped. This was decided while building the Codex measurement and is recorded here for the maintainer's review.
@@ -648,14 +607,6 @@ For a duplicate-run-id conflict, `load._duplicate_conflict()` records `run.host`
 **Deferred because:** it changes the consent flow on every machine, and it was found late in the Codex measurement work, whose scope was measuring.
 **Do when:** the next change to the disclosure, or before the upload gains a field a user might object to.
 
-### 85. A thread with two rollout files is read from one of them
-
-The Codex CLI writes a second rollout for a thread it reverts, named `rollout-<time>-<thread id>_<rollout id>.jsonl`. `codex_rollout.find_thread()` globs `rollout-*<thread id>*.jsonl` across the day directories, which matches both files, and `_thread_in()` returns the first, in sorted path order, whose line 1 names the thread: the earlier day, then the earlier time, and for one time the unsuffixed name (`.` sorts before `_`), so the file from before the revert unless the second file names an earlier time. `find_child_thread()` looks in the child's start day first and then the days either side, and returns the first match the same way. Either way a run measurement reads one file of the thread and misses what the other holds, with no warning. Reading every file of the thread, or the one the CLI treats as current, is the shape of a fix, once it is known which file that is.
-
-**Evidence:** 0 rollout files with a `_<rollout id>` suffix under the sessions root on 2026-12-21; the file form is known from the Codex CLI's source only (0.179.0, read 2026-12-20).
-**Deferred because:** no such file exists to test against, and which of the two files holds the thread's current history is not known from real data.
-**Do when:** a rollout with that suffix appears under the sessions root, or a run measurement of a reverted thread is wanted.
-
 ### 86. On Codex any later successful patch recovers any earlier failed one
 
 A failure is recovered by a later success with the same name, operation and target (`run_payload.analyze_calls`). The Codex source makes each `FileChange` item an `apply_patch` call with no input, so its target is `none` and any later successful patch, on any file, marks an earlier failed patch recovered. On Claude Code an `Edit` targets the file it names, so only a later edit of the same file recovers it. Giving a patch a target from the files its `changes` name is the shape of a fix; one patch can touch several files, so the call record needs a rule for that first.
@@ -663,14 +614,6 @@ A failure is recovered by a later success with the same name, operation and targ
 **Evidence:** patches failed 0 times in 5,005 `FileChange` items at CLI 0.174 and later (2026-12-21), so no recorded recovery is wrong today; found in the 2026-12-21 review of the Codex measurement, beside the MCP case, which was fixed.
 **Deferred because:** a file target for a multi-file patch needs a change to the call record, outside that review's findings.
 **Do when:** a Codex patch failure appears in a run's failure rows, or the call record next gains a target kind.
-
-### 87. A null model tier is accepted on any host's lifecycle events
-
-Since 1.130.0 a Codex run records no Claude model tier, so `review_metrics/sanitize.py` accepts `model_tier: null` on an `agent_start` event. It accepts it whatever host ran the review, so a Claude Code event with a null tier would pass validation, though only Codex should write one. Passing the run's host into lifecycle validation and the running-manifest overlay, and accepting null only for Codex, is the shape of a fix.
-
-**Evidence:** the Claude Code producer records a string tier on every `agent_start` (`bootstrap.py` passes the registry tier, falling back to `""`, through `manifest_sections.recorded_model_tier`, which returns None only on Codex), so no Claude Code manifest carries a null tier (2026-12-21).
-**Deferred because:** the input cannot occur, and the fix is plumbing the host through validation and the overlay for it; raised in the 2026-12-21 review of the Codex measurement.
-**Do when:** a second producer of `agent_start` events appears, or lifecycle validation next gains a host-dependent rule.
 
 ### 88. A command that only quotes the run allocator ends a run's window
 
@@ -711,22 +654,6 @@ Three mechanisms that state one rule each are implemented in several places. The
 **Evidence:** the `/simplify` pass on PR #49, 2026-12-21 (reference count over the syntax tree, confirmed by grep). The functions predate 1.130.0.
 **Deferred because:** removing them means moving their tests onto `ClaudeRunSource`, a rewrite of a large part of `tests/analysis/test_review_transcript.py`.
 **Do when:** that test file is next reworked, or one of the four needs changing.
-
-### 93. `aggregate_by_host` returns one of two shapes
-
-`cohort.aggregate_by_host()` returns `(aggregate, None)` for a selection of one host and `(None, {host: cohort})` for several, and `render.format_table()` rebuilds the dict from the first shape to print its heading. Always returning `{host: cohort}`, with `format_json` deriving `aggregate`, would be one shape.
-
-**Evidence:** the `/simplify` pass on PR #49, 2026-12-21.
-**Deferred because:** `format_table` and `format_json` take the cohort as an argument in about twenty tests, and the function is exported by the package; the gain is small beside that churn.
-**Do when:** the renderer's signature is next changed.
-
-### 94. A shell command is tokenized a third time to look for a builder envelope
-
-`run_payload._operation` runs `parse_builder_envelope`, which tokenizes each line of every shell command with `shlex`, after the read detector has already tokenized the script. On a Codex run every read is a shell command, so this is about 40 ms of a 0.46 s measurement (7%). A cheap text test for the envelope's required names before tokenizing would skip nearly all of it.
-
-**Evidence:** profile of one Codex run of 1,578 shell commands, 2026-12-21. The code predates 1.130.0, which removed the larger duplicate walk beside it.
-**Deferred because:** outside the change under review, and small.
-**Do when:** measuring a selection of many Codex runs becomes slow enough to notice.
 
 ### 95. Orchestrator usage is stored and shared as `partial` on every run, for one missed response
 
