@@ -562,7 +562,7 @@ def test_a_forked_child_reads_only_its_own_entries(tmp_path):
     own = _own(path)
 
     assert [entry["ordinal"] for entry in own] == [4, 5]
-    assert [(turn.turn_id, turn.ending) for turn in codex_rollout.own_turns(own)] == [("child-turn", "task_complete")]
+    assert [turn.ending for turn in codex_rollout.own_turns(own)] == ["task_complete"]
 
 
 def test_a_line_nested_past_the_decoder_is_yielded_as_none(tmp_path):
@@ -675,9 +675,8 @@ def test_response_usage(entry, expected_counters):
     if expected_counters is None:
         assert usage is None
     else:
-        assert (usage.response_id, usage.model, usage.turn_id) == ("resp-1", "gpt-6.3-astra", "turn-1")
+        assert (usage.response_id, usage.model) == ("resp-1", "gpt-6.3-astra")
         assert usage.counters == expected_counters
-        assert usage.timestamp is not None
 
 
 def test_a_damaged_usage_record_is_still_a_usage_record():
@@ -790,7 +789,6 @@ def test_commands(tmp_path, command, script):
 
     assert (first["script"], first["cwd"], first["exit_code"]) == (script, "/work/project", 1)
     assert first["output"] == "cat: a.txt: No such file or directory\n"
-    assert first["timestamp"] is not None
 
 
 _ABSENT = object()

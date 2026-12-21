@@ -451,8 +451,6 @@ class ResponseUsage:
 
     response_id: str
     model: str | None
-    turn_id: str | None
-    timestamp: datetime | None
     counters: dict[str, int]
 
 
@@ -571,8 +569,8 @@ def uncovered_output(entries: list) -> tuple[list[int], list[int]]:
 def response_usage(entry: dict) -> ResponseUsage | None:
     """The usage of one response, or None.
 
-    Reads a top-level `token_usage_record` entry: its `timestamp`, and from
-    its payload `response_id`, `model`, `turn_id` and the `usage` block
+    Reads a top-level `token_usage_record` entry: from its payload
+    `response_id`, `model` and the `usage` block
     (not `turn_token_usage` or `thread_token_usage`, which are running
     sums). Returns None for any other entry, and for a record whose
     `response_id` is not a non-empty string or whose `usage` lacks one of
@@ -581,8 +579,8 @@ def response_usage(entry: dict) -> ResponseUsage | None:
     counter it could not read. The optional reasoning count is passed on
     as recorded, unusable values included, for the usage map to judge; it
     never rejects the record. `model` is set on every
-    record from CLI 0.174.0 and on none before it; `turn_id` and `model`
-    are None when absent.
+    record from CLI 0.174.0 and on none before it, and is None when
+    absent.
     """
     if not is_usage_record(entry):
         return None
@@ -607,8 +605,6 @@ def response_usage(entry: dict) -> ResponseUsage | None:
     return ResponseUsage(
         response_id=response_id,
         model=_text_or_none(payload.get("model")),
-        turn_id=_text_or_none(payload.get("turn_id")),
-        timestamp=_parse_timestamp(entry.get("timestamp")),
         counters=counters,
     )
 
@@ -800,8 +796,6 @@ class Turn:
     error.
     """
 
-    turn_id: str
-    started_at: datetime | None
     human: bool
     ending: str
     error: str | None
@@ -847,8 +841,6 @@ def own_turns(entries) -> list[Turn]:
     history holds its parent's turns, often ending in a `turn_aborted`
     with the parent's turn id.
 
-    - `started_at` is the `task_started` entry's timestamp (millisecond
-      precision; the payload's own `started_at` is whole epoch seconds).
     - `human` is True when the payload's `turn_attribution` is a dict whose
       `initiating_agent_path` and `parent_turn_id` are both null. An
       agent-started turn has `initiating_agent_path` `/root` and a
@@ -881,8 +873,6 @@ def own_turns(entries) -> list[Turn]:
                 and attribution.get("parent_turn_id") is None
             )
             turns[turn_id] = Turn(
-                turn_id=turn_id,
-                started_at=_parse_timestamp(entry.get("timestamp")),
                 human=human,
                 ending=TURN_OPEN,
                 error=None,
@@ -1145,7 +1135,7 @@ def _command_cwd(value) -> str | None:
 def commands(entries) -> Iterator[dict]:
     """One dict per `CommandExecution` item these entries hold, in order.
 
-    Each is `{"script", "cwd", "exit_code", "output", "timestamp"}`:
+    Each is `{"script", "cwd", "exit_code", "output"}`:
 
     - `script` (str): see `_script()`.
     - `cwd` (str | None): the directory the command ran in, as an
@@ -1168,8 +1158,6 @@ def commands(entries) -> Iterator[dict]:
       2026-12-20). Every such item records `source` `unified_exec_startup`,
       Codex's unified exec, which combines a process's stdout and stderr
       into one output stream.
-    - `timestamp` (datetime | None): the entry's timestamp, the moment the
-      command completed.
 
     Why an output at the cap is None: the host cuts a longer output to
     `OUTPUT_CAP_BYTES` by keeping its first and last halves and dropping
@@ -1186,7 +1174,7 @@ def commands(entries) -> Iterator[dict]:
     lone surrogate (a `\\ud800` escape in a damaged file) is measured
     instead of raising and ending the caller's iteration.
     """
-    for entry, item in _completed_items(entries):
+    for _, item in _completed_items(entries):
         if item.get("type") != ITEM_COMMAND:
             continue
         output = item.get("aggregated_output")
@@ -1197,15 +1185,13 @@ def commands(entries) -> Iterator[dict]:
             "cwd": _command_cwd(item.get("cwd")),
             "exit_code": _int_or_none(item.get("exit_code")),
             "output": output,
-            "timestamp": _parse_timestamp(entry.get("timestamp")),
         }
 
 
 def other_tool_items(entries) -> Iterator[dict]:
     """One dict per non-shell tool item these entries hold, in order.
 
-    Each is `{"name", "failed", "timestamp"}`, `timestamp` being the
-    entry's. Reads `item_completed` items:
+    Each is `{"name", "failed"}`. Reads `item_completed` items:
 
     - `FileChange` is `apply_patch`, failed when its `status` is `failed`
       (`completed` on 5,005 of 5,005 at CLI 0.174 and later).
@@ -1221,7 +1207,7 @@ def other_tool_items(entries) -> Iterator[dict]:
       so a failed search cannot be seen. Other `Extension` kinds
       (`clock.sleep`) are not tool calls and are skipped.
     """
-    for entry, item in _completed_items(entries):
+    for _, item in _completed_items(entries):
         item_type = item.get("type")
         failed = item.get("status") == "failed"
         if item_type == ITEM_FILE_CHANGE:
@@ -1235,7 +1221,7 @@ def other_tool_items(entries) -> Iterator[dict]:
             name = "web_search"
         else:
             continue
-        yield {"name": name, "failed": failed, "timestamp": _parse_timestamp(entry.get("timestamp"))}
+        yield {"name": name, "failed": failed}
 
 
 def parent_agent_path(agent_path: str) -> str | None:
