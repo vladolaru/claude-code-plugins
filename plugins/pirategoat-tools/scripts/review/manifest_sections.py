@@ -251,7 +251,7 @@ def describe_reconciliation_verification(state: dict) -> str:
 
     An unmeasured count names the usage snapshot's `reason` when step 9
     recorded one, and names nothing otherwise: the cause is not always a
-    missing transcript, and a state written before 1.129.0 has no reason.
+    missing transcript, and a state written before 1.130.0 has no reason.
     """
     verification = state.get("reconciliation_verification")
     if not isinstance(verification, dict):
@@ -299,7 +299,7 @@ def recorded_model_tier(host: Any, tier: Any) -> Any:
     a reviewer ran on a model it never touched: a real Codex run recorded
     14 sonnet and 4 opus reviewers while every one ran on a Codex model.
     `host` is the run's recorded host; an unrecorded one (every run before
-    1.129.0) reads as Claude Code and keeps its tier.
+    1.130.0) reads as Claude Code and keeps its tier.
     """
     return None if host == HOST_CODEX else tier
 

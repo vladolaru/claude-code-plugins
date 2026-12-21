@@ -197,7 +197,7 @@ def _manifest_path(output_dir: Path) -> Path | None:
 # The run facts the run's own config also records, for a manifest that
 # lacks them: the session id, which the manifest records only when the
 # pipeline knew it at start() (on some entry paths it is nothing), and the
-# host, which manifests before 1.129.0 never record (a Codex run made
+# host, which manifests before 1.130.0 never record (a Codex run made
 # before then is known as one only by its config).
 _CONFIG_FALLBACK_FIELDS = ("session_id", "host")
 

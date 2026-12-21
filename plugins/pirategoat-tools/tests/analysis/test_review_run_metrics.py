@@ -5040,7 +5040,7 @@ class TestSourceByHost:
         [
             pytest.param("codex", "codex", id="codex"),
             pytest.param("claude", "claude", id="claude"),
-            # Every manifest before 1.129.0.
+            # Every manifest before 1.130.0.
             pytest.param(None, "claude", id="unrecorded"),
             # The pipeline reads any other host as Claude Code
             # (`pipeline_contract._host`), and so does the measurement.
@@ -5217,7 +5217,7 @@ class TestCohortPerHost:
     def test_a_selection_of_one_host_reports_one_top_level_cohort(
         self, monkeypatch, tmp_path
     ):
-        """Runs that recorded no host (every manifest before 1.129.0) are
+        """Runs that recorded no host (every manifest before 1.130.0) are
         Claude Code runs, so they join the recorded ones in one cohort."""
         hosts = ["claude", None, "claude", None, "claude"]
 
@@ -9588,10 +9588,10 @@ class TestUsageSnapshotSanitize:
 
 
 class TestHostAndReasonTokens:
-    """`run.host`, `usage.reason` and step 9's `reason` (since 1.129.0) are
+    """`run.host`, `usage.reason` and step 9's `reason` (since 1.130.0) are
     short lowercase tokens the pipeline writes. Anything else reads as None,
     including the `capture_failed:<Type>` reason a crashed capture records
-    (dropped before 1.129.0 too, when no reason was kept at all), and so does
+    (dropped before 1.130.0 too, when no reason was kept at all), and so does
     a manifest written before the keys existed."""
 
     @staticmethod

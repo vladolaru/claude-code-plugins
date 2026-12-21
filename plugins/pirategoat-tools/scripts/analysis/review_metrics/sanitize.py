@@ -342,7 +342,7 @@ def _sanitize_run(value: object) -> dict[str, Any]:
             "ended_at",
         ),
     )
-    # Since 1.129.0; None (absent on every earlier manifest) reads as
+    # Since 1.130.0; None (absent on every earlier manifest) reads as
     # Claude Code.
     result["host"] = _safe_token(value.get("host"))
     git_raw = value.get("git") if isinstance(value.get("git"), dict) else {}
@@ -573,7 +573,7 @@ def _strict_lifecycle_event(
     model_tier = value.get("model_tier")
     if (
         not _bounded_event_string(value.get("domain"))
-        # The key is required; None since 1.129.0: a Codex run records no
+        # The key is required; None since 1.130.0: a Codex run records no
         # Claude tier.
         or "model_tier" not in value
         or (model_tier is not None and not _bounded_event_string(model_tier))
