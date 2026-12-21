@@ -87,8 +87,14 @@ Codex places the child at the agent path `/root/<task name>`.
   cannot tell (`_history_readable`): a `history_mode` other than
   `paginated`, or a fork whose line 1 records no usable
   `subagent_history_start_ordinal`, whose copied parent history would
-  otherwise be counted as its own. A thread already read, the
-  orchestrator's included, is `"duplicate"`.
+  otherwise be counted as its own. So is a child whose entries, up to
+  its end, hold model output and no usage record that can be read
+  (`_usage_unmeasurable`, the child's counterpart of the orchestrator's
+  `usage_records_absent`): it spent tokens nothing counts, and a row of
+  zeros would be a measured zero. Each is an unmeasured row with
+  `agent_transcript_missing`, expected and not measured. A child with no
+  model output and no record spent nothing and keeps its zeros. A thread
+  already read, the orchestrator's included, is `"duplicate"`.
 
 `extra_warnings()` adds one code, once per agent:
 `agent_forked_context`, when the child was forked from the orchestrator
@@ -234,9 +240,9 @@ cannot measure the run:
   (`codex_rollout.multi_agent_version`) is not `v2`, or is not
   recorded; the spawn and child records these readers rely on are v2's.
 - `usage_records_absent`: the window holds model output but no
-  `token_usage_record` (a CLI before 0.153.2), so its usage cannot be
-  read; reporting it would be a measured zero for tokens that were
-  spent.
+  `token_usage_record` that can be read (a CLI before 0.153.2 writes
+  none), so its usage cannot be read; reporting it would be a measured
+  zero for tokens that were spent.
 """
 
 from __future__ import annotations
@@ -444,6 +450,19 @@ def _first_tool_call(entries: list[dict[str, Any] | None], after: int, before: i
             if codex_rollout.is_tool_call(entries[index])
         ),
         None,
+    )
+
+
+def _usage_unmeasurable(entries: list[dict[str, Any]]) -> bool:
+    """Whether the entries hold model output and no usage record that can
+    be read: the session spent tokens and nothing says how many, so a
+    total would be a measured zero. A run's orchestrator is then
+    `usage_records_absent` and a child an unmeasured row; output beside
+    some readable records is short usage instead (`_usage_short`)."""
+    return any(codex_rollout.is_model_output(entry) for entry in entries) and not any(
+        codex_rollout.response_usage(entry) is not None
+        for entry in entries
+        if codex_rollout.is_usage_record(entry)
     )
 
 
@@ -690,10 +709,9 @@ class CodexRunSource:
 
     @property
     def usage_records_absent(self) -> bool:
-        """Whether the window holds model output but no usage record."""
-        return not any(
-            codex_rollout.is_usage_record(entry) for entry in self._entries
-        ) and any(codex_rollout.is_model_output(entry) for entry in self._entries)
+        """Whether the window holds model output but no usage record that
+        can be read (`_usage_unmeasurable`)."""
+        return _usage_unmeasurable(self._entries)
 
     def main(self, repo_path: str) -> SessionFacts:
         repo = Path(repo_path).expanduser().resolve(strict=False)
@@ -779,6 +797,9 @@ class CodexRunSource:
         self._read_threads.add(thread_id)
         end = _child_end(entries, self._window[1])
         bounded, parse_gap, time_gap = _slice(entries, 0, end, still_written=_child_still_running(entries))
+        if _usage_unmeasurable(bounded):
+            # The child-level `usage_records_absent`: no row, not a zero one.
+            return "missing"
         if child.forked_from_id is not None:
             self._warn({"code": "agent_forked_context", "agent": dispatch.agent})
         # Never exempt: a child's entries stopping mid-response were cut off.

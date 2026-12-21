@@ -187,6 +187,8 @@ def test_snapshot_usage_maps_codex_counters_to_the_payloads_keys():
         pytest.param(_lines(multi_agent_version=None), {}, "unsupported_multi_agent_version",
                      id="multi-agent-version-unrecorded"),
         pytest.param(_lines(records=False), {}, "usage_records_absent", id="responses-without-records"),
+        pytest.param(_lines(records=False)[:-1] + [_record("resp-bad", "2026-12-20T10:20:00.000Z", input_tokens=-1)]
+                     + _lines()[-1:], {}, "usage_records_absent", id="responses-with-only-unreadable-records"),
     ],
 )
 def test_a_run_the_source_cannot_read_is_unavailable_with_its_reason(tmp_path, lines, manifest_overrides, reason):
@@ -816,10 +818,9 @@ def test_evidence_a_childs_rollout_cannot_vouch_for_leaves_its_reads_and_ending_
         # was cut off, and its row says so.
         pytest.param(_child_turn("t", 16, end=None) + [_reasoning("2026-12-20T10:16:04.000Z")], True,
                      id="entries-stop-mid-response"),
-        # The reviewer's reproductions: output and no record at all, and a
-        # measured response followed by a turn with reasoning and no record.
-        pytest.param(_child_turn("t", 16, responses=0, body=[_reasoning("2026-12-20T10:16:03.000Z")]), True,
-                     id="output-and-no-record"),
+        # The reviewer's reproduction: a measured response followed by a turn
+        # with reasoning and no record keeps its partial counts. (Output with
+        # no usable record at all is an unmeasured row, below.)
         pytest.param(_child_turn("t-1", 16) + _child_turn("t-2", 20, responses=0,
                                                           body=[_reasoning("2026-12-20T10:20:03.000Z")]),
                      True, id="a-later-turn-with-reasoning-and-no-record"),
@@ -1031,18 +1032,25 @@ def test_a_child_whose_rollout_is_gone_is_an_unmeasured_row(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize(
-    "child",
+    "child,lines",
     [
         # Where a fork's own entries start is unknown, so the copied history,
         # the parent's usage included, cannot be told from its own.
-        pytest.param({"forked": True, "start_ordinal": _OMITTED}, id="fork-without-a-start"),
-        pytest.param({"forked": True, "start_ordinal": "4"}, id="fork-with-a-start-that-is-not-a-count"),
-        pytest.param({"forked": True, "start_ordinal": -1}, id="fork-with-a-negative-start"),
-        pytest.param({"history_mode": "legacy"}, id="history-mode-the-readers-were-not-checked-against"),
+        pytest.param({"forked": True, "start_ordinal": _OMITTED}, None, id="fork-without-a-start"),
+        pytest.param({"forked": True, "start_ordinal": "4"}, None, id="fork-with-a-start-that-is-not-a-count"),
+        pytest.param({"forked": True, "start_ordinal": -1}, None, id="fork-with-a-negative-start"),
+        pytest.param({"history_mode": "legacy"}, None, id="history-mode-the-readers-were-not-checked-against"),
+        # The child spent tokens and no record says how many: zeros would be
+        # a measured zero (the reviewer's reproduction read 2/2 measured).
+        pytest.param({}, _child_turn("t", 16, responses=0, body=[_reasoning("2026-12-20T10:16:03.000Z")]),
+                     id="output-and-no-record"),
+        pytest.param({}, _child_turn("t", 16, responses=0, body=[
+            _reasoning("2026-12-20T10:16:03.000Z"), _record("t-resp", "2026-12-20T10:16:04.000Z", input_tokens=-1)]),
+                     id="output-and-only-unreadable-records"),
     ],
 )
-def test_a_child_whose_history_the_reader_cannot_interpret_is_an_unmeasured_row(tmp_path, child):
-    _write_child(tmp_path, _child_id(1), _task("code-reviewer"), _child_turn("t", 16), **child)
+def test_a_child_the_reader_cannot_measure_is_an_unmeasured_row(tmp_path, child, lines):
+    _write_child(tmp_path, _child_id(1), _task("code-reviewer"), lines or _child_turn("t", 16), **child)
 
     payload = _measure_run(tmp_path, _orchestrator(_spawn(_task("code-reviewer"), _child_id(1),
                                                           "2026-12-20T10:15:01.000Z")),
@@ -1052,6 +1060,7 @@ def test_a_child_whose_history_the_reader_cannot_interpret_is_an_unmeasured_row(
     assert (row["available"], row["usage"]) == (False, None)
     assert {"code": "agent_transcript_missing", "agent": "code-reviewer"} in payload["warnings"]
     assert payload["completeness"]["agent_data"] is False
+    assert payload["usage"] == _times(ONE_RESPONSE, 2)
 
 
 # The allocating response asks for a child before its usage record; the
