@@ -294,22 +294,16 @@ def test_manifest_sections_counts_reasoning_by_the_usage_maps_rule(reasoning):
 
 
 def test_sanitizer_token_grammar_and_error_cap_match_the_transcript_producer():
-    """sanitize.py repeats review_transcript.py's _SAFE_TOKEN pattern and
-    run_payload.py's _MAX_API_ERRORS cap rather than importing them (the
-    session sources' base cannot import this package). Nothing else pins the
-    two copies together, so a producer-side change could drift silently
-    past the sanitizer that is supposed to mirror it. `manifest_sections`
-    repeats the grammar for the efforts it projects, pinned here too."""
-    spec = importlib.util.spec_from_file_location(
-        "review_transcript_for_termination_grammar",
-        PLUGIN_ROOT / "scripts" / "analysis" / "review_transcript.py",
-    )
-    transcript = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(transcript)
-
-    assert sanitize._SAFE_TOKEN.pattern == transcript._SAFE_TOKEN.pattern
+    """sanitize.py repeats run_payload.py's _SAFE_TOKEN pattern and
+    _MAX_API_ERRORS cap rather than importing them (the sanitizer must
+    still work when run_payload.py cannot load, which fails only transcript
+    metrics). Nothing else pins the two copies together, so a producer-side
+    change could drift silently past the sanitizer that is supposed to
+    mirror it. `manifest_sections` repeats the grammar for the efforts it
+    projects, pinned here too."""
+    assert sanitize._SAFE_TOKEN.pattern == run_payload._SAFE_TOKEN.pattern
     assert sanitize._MAX_API_ERRORS == run_payload._MAX_API_ERRORS
-    assert contracts._MANIFEST_SECTIONS_CONTRACT._SAFE_TOKEN.pattern == transcript._SAFE_TOKEN.pattern
+    assert contracts._MANIFEST_SECTIONS_CONTRACT._SAFE_TOKEN.pattern == run_payload._SAFE_TOKEN.pattern
 
 
 # Every module that writes a warning code into the transcript payload: the

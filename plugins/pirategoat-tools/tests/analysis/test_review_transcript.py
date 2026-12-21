@@ -25,6 +25,8 @@ _mod = importlib.util.module_from_spec(_spec)
 with pytest.MonkeyPatch.context() as mp:
     mp.setattr(sys, "path", sys.path.copy())
     _spec.loader.exec_module(_mod)
+    # The base modules own what the source no longer re-exports.
+    from analysis import run_payload, shell_reads
 
 iter_jsonl = _mod.iter_jsonl
 find_session_file = _mod.find_session_file
@@ -32,12 +34,12 @@ correlate_run_agents = _mod.correlate_run_agents
 analyze_orchestrator_steps = _mod.analyze_orchestrator_steps
 analyze_subagent = _mod.analyze_subagent
 enrich_run_transcript = _mod.enrich_run_transcript
-manifest_step_timeline = _mod._manifest_step_timeline
+manifest_step_timeline = run_payload._manifest_step_timeline
 result_state = _mod._result_state
 parse_builder_envelope = _mod.parse_builder_envelope
 safe_model = _mod._safe_model
 _termination = _mod._termination
-_bash_read_paths = _mod._bash_read_paths
+_bash_read_paths = shell_reads._bash_read_paths
 _entry_cwd = _mod._entry_cwd
 _analyze_entries = _mod._analyze_entries
 
@@ -1364,7 +1366,7 @@ class TestAnalyzeSubagent:
                 "detector": "signature",
                 "tool": "Read",
                 "operation_class": "read",
-                "normalized_target": _mod._file_target(target, tmp_path),
+                "normalized_target": run_payload._file_target(target, tmp_path),
                 "recovered": False,
                 "recovery": "none",
             }
@@ -6120,7 +6122,7 @@ class TestScopeExemptRegistrySync:
             if config.get("domain") is None
             and config.get("dispatch_class") != "special"
         }
-        assert _mod._SCOPE_EXEMPT_REVIEWERS == expected
+        assert run_payload._SCOPE_EXEMPT_REVIEWERS == expected
 
 
 def _branched_tool_names(func, *variables: str) -> set[str]:

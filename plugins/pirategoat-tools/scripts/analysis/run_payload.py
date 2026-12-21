@@ -294,9 +294,7 @@ from shell_reads import (  # noqa: E402
 )
 # Re-exported: the sources build and sum usage maps through this module.
 from usage_maps import (  # noqa: E402,F401
-    REASONING_OUTPUT_TOKENS,
     _empty_usage,
-    _reasoning_count,
     _sum_usage,
     _usage_from_counts,
     _usage_totals,
