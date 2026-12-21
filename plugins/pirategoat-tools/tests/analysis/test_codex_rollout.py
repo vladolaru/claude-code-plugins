@@ -559,7 +559,7 @@ _COMPACTED = json.dumps({"timestamp": "2026-08-18T16:01:12.000Z", "type": "compa
                 # After a compaction the last token_count keeps the pre-compaction total.
                 _token_line(107),
             ],
-            (164, 150, 120),
+            (164, 150, 120, 0),
             id="across-a-compaction",
         ),
         pytest.param(
@@ -567,8 +567,30 @@ _COMPACTED = json.dumps({"timestamp": "2026-08-18T16:01:12.000Z", "type": "compa
                 json.dumps(usage_record("resp-1", input_tokens=100, cached_input_tokens=80, total_tokens=107)),
                 json.dumps(usage_record("resp-1", input_tokens=100, cached_input_tokens=80, total_tokens=107)),
             ],
-            (107, 100, 80),
+            (107, 100, 80, 0),
             id="repeated-response-id-counted-once",
+        ),
+        # A rejected record leaves the sum short by its response; the
+        # cumulative count still holds it, so the larger of the two stands.
+        pytest.param(
+            [
+                json.dumps(usage_record("resp-1", input_tokens=100, cached_input_tokens=80, total_tokens=107)),
+                json.dumps(usage_record("resp-2", input_tokens=-1)),
+                _token_line(214),
+            ],
+            (214, 90, 10, 1),
+            id="a-rejected-record-falls-back-to-the-cumulative-count",
+        ),
+        pytest.param(
+            [
+                json.dumps(usage_record("resp-1", input_tokens=100, cached_input_tokens=80, total_tokens=107)),
+                json.dumps(usage_record("resp-2", input_tokens=50, cached_input_tokens=40, total_tokens=57)),
+                json.dumps(usage_record("resp-3", input_tokens=-1)),
+                _COMPACTED,
+                _token_line(107),
+            ],
+            (164, 150, 120, 1),
+            id="a-rejected-record-keeps-a-larger-sum",
         ),
     ],
 )
@@ -577,7 +599,7 @@ def test_scan_totals_the_per_response_records(tmp_path, lines, expected):
 
     scan = codex_rollout.scan_thread(path)
 
-    assert (scan.total_tokens, scan.input_tokens, scan.cached_input_tokens) == expected
+    assert (scan.total_tokens, scan.input_tokens, scan.cached_input_tokens, scan.malformed_lines) == expected
 
 
 @pytest.mark.parametrize(

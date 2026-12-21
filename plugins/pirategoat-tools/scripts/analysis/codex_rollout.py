@@ -534,18 +534,20 @@ def scan_thread(path: Path, keep_items: bool = False) -> ThreadScan:
     Token totals are the sum of the per-response `token_usage_record`
     counters (`response_usage()`), each response counted once by its
     `response_id` (a repeat replaces the earlier record; none occurs on
-    disk). A record `response_usage()` rejects is skipped, so a rollout
-    with one reads low by that response. A rollout with records for only
-    some of its responses totals those records alone: possible for a
-    thread started under a CLI before 0.153.2 and continued in place under
-    a newer one, though no such rollout is on disk today. Only a rollout
-    with no valid record (CLIs before 0.153.2, or a thread that never got
-    a response) falls back to the last `event_msg/token_count`
-    `total_token_usage`,
-    which is cumulative. That fallback undercounts after a compaction: the
-    `token_count` written after one keeps the pre-compaction total and
-    leaves out the compaction request (lower than the records' sum in 70 of
-    853 threads at CLI 0.174 and later).
+    disk). A record `response_usage()` rejects is counted in
+    `malformed_lines` and leaves the sum short by its response, so the
+    scan then takes the last `event_msg/token_count` `total_token_usage`,
+    which is cumulative, when its `total_tokens` is larger than the sum's.
+    A rollout with no valid record (CLIs before 0.153.2, or a thread that
+    never got a response) takes that cumulative count too. It undercounts
+    after a compaction: the `token_count` written after one keeps the
+    pre-compaction total and leaves out the compaction request (lower than
+    the records' sum in 70 of 853 threads at CLI 0.174 and later), which is
+    why the sum is preferred whenever every record was read. A rollout with
+    records for only some of its responses, all of them readable, totals
+    those records alone: possible for a thread started under a CLI before
+    0.153.2 and continued in place under a newer one, though no such
+    rollout is on disk today.
 
     Only finished rollouts give trustworthy results; a live file grows while
     being read. discover_threads() filters those out before you get here.
@@ -555,6 +557,7 @@ def scan_thread(path: Path, keep_items: bool = False) -> ThreadScan:
     last_ts: datetime | None = None
     last_usage: dict = {}
     responses: dict[str, dict[str, int]] = {}
+    rejected = False
 
     with path.open("r", encoding="utf-8", errors="replace") as handle:
         for line in handle:
@@ -577,7 +580,11 @@ def scan_thread(path: Path, keep_items: bool = False) -> ThreadScan:
 
             if is_usage_record(entry):
                 usage = response_usage(entry)
-                if usage is not None:
+                if usage is None:
+                    # A record that cannot be read is a damaged line.
+                    scan.malformed_lines += 1
+                    rejected = True
+                else:
                     responses[usage.response_id] = usage.counters
                 continue
 
@@ -630,12 +637,14 @@ def scan_thread(path: Path, keep_items: bool = False) -> ThreadScan:
     if first_ts and last_ts:
         scan.duration_seconds = (last_ts - first_ts).total_seconds()
 
-    if responses:
-        totals = {
-            name: sum(counters[name] for counters in responses.values())
-            for name in ("total_tokens", "cached_input_tokens", "input_tokens")
-        }
-    else:
+    totals = {
+        name: sum(counters[name] for counters in responses.values())
+        for name in ("total_tokens", "cached_input_tokens", "input_tokens")
+    }
+    # The sum is exact only when every record was read; otherwise the
+    # cumulative count may hold the response the sum lost.
+    cumulative = _count_or_none(last_usage.get("total_tokens"))
+    if (not responses or rejected) and cumulative is not None and cumulative > totals["total_tokens"]:
         totals = last_usage
     scan.total_tokens = totals.get("total_tokens", 0)
     scan.cached_input_tokens = totals.get("cached_input_tokens", 0)
