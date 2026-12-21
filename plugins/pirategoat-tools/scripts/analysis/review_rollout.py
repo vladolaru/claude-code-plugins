@@ -207,9 +207,11 @@ every run whose window holds its start.
   children (`agent_nested_subagent_unmeasured`).
 
 A damaged line inside the window is a parse gap, except a half-written
-last line while the run is not settled (`run_payload._run_settled`),
-which is the thread still being written; the Claude Code source reports
-that line as a parse gap either way. An entry inside the window
+last line of a thread still being written: the orchestrator's while the
+run is not settled (`run_payload._run_settled`), a child's while its own
+last turn has no end entry. A child that returned is not being written,
+so its damaged last line is a gap even while the parent's run is open.
+The Claude Code source reports that line as a parse gap either way. An entry inside the window
 without a usable timestamp is a time gap. Entries outside the window
 are not read for either.
 
@@ -465,8 +467,11 @@ def _slice(
     damaged line or an entry with no usable timestamp.
 
     A damaged last line of the thread is forgiven only while the thread
-    is `still_written`, because then it is the line being written: while
-    the run is not settled (this module's docstring, "What is
+    is `still_written`, because then it is the line being written: the
+    orchestrator's rollout while the run is not settled, a child's while
+    its own last turn has no end entry (`_child_still_running`). A child
+    that ended is not being written whatever its parent's run is doing,
+    so its damaged last line is a gap (this module's docstring, "What is
     counted")."""
     last = len(entries) - 1
     parse_gap = any(
@@ -596,6 +601,13 @@ def _child_end(entries: list[dict[str, Any] | None], ended_at: datetime | None) 
         if ts is not None and ts > ended_at:
             return index
     return len(entries)
+
+
+def _child_still_running(entries: list[dict[str, Any] | None]) -> bool:
+    """Whether a child's rollout is still being written: its last own turn
+    has no end entry. A child with no turn is not running."""
+    turns = codex_rollout.own_turns(entries)
+    return bool(turns) and turns[-1].ending == codex_rollout.TURN_OPEN
 
 
 def _termination(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -766,7 +778,7 @@ class CodexRunSource:
             return "missing"
         self._read_threads.add(thread_id)
         end = _child_end(entries, self._window[1])
-        bounded, parse_gap, time_gap = _slice(entries, 0, end, still_written=not self._settled)
+        bounded, parse_gap, time_gap = _slice(entries, 0, end, still_written=_child_still_running(entries))
         if child.forked_from_id is not None:
             self._warn({"code": "agent_forked_context", "agent": dispatch.agent})
         # Never exempt: a child's entries stopping mid-response were cut off.
