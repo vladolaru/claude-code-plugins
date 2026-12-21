@@ -734,7 +734,8 @@ def test_a_redispatched_synthesis_agent_is_two_rows_and_its_warnings_once(tmp_pa
 def test_one_thread_id_started_twice_is_neither_childs(tmp_path, task_names, missing):
     """Which start the thread is cannot be told, so neither is correlated,
     as on Claude Code. A follow-up to a child writes `interacted`, never a
-    second `started`, so a repeated start is not the same child."""
+    second `started`, so a repeated start is not the same child. Two
+    starts under one task name are still one expected dispatch."""
     spawns = [line for number, task_name in enumerate(task_names, 1)
               for line in _spawn(task_name, _child_id(1), f"2026-12-20T10:15:0{number}.000Z")]
     _write_child(tmp_path, _child_id(1), task_names[0], _child_turn("child-turn", 16))

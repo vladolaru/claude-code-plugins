@@ -190,10 +190,12 @@ rest of the result is `tool_calls`, `unresolved_calls`, `tool_failures`
    no patch), `parse_gap`, `time_gap`, `usage_by_step` and
    `stage_timeline_complete` (what `usage_by_step()` returns), `effort`,
    and `termination` None.
-2. `expected_calls(output_dir, recognized)`: the dispatch calls the main
-   session issued for this run's output directory, counted per
+2. `expected_calls(output_dir, recognized)`: the dispatches the main
+   session asked for in this run's output directory, counted per
    recognized agent, and the set of agents with such a call the source
-   could not pair with its result.
+   could not pair with its result. What one dispatch is belongs to the
+   source: a call on Claude Code, a task name on Codex, where a spawn
+   the host refused is asked for again under the same name.
 3. `dispatches(output_dir, recognized)`: the dispatches the source tied
    to exactly one subagent session, in order, as `Dispatch` records. An
    agent counted in `expected_calls` and missing here is reported

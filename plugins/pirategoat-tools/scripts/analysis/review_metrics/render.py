@@ -252,8 +252,10 @@ def format_table(
 ) -> str:
     """Render a compact, missing-aware cohort table.
 
-    Every table opens with a heading that names the host it measured, so
-    a table read on its own says what it holds. With `cohorts_by_host` (a
+    Every table opens with a heading that names the host of its counted
+    runs, so a table read on its own says what it holds (a duplicate-run-id
+    conflict row counts for no host and prints where
+    `cohort.runs_by_host` puts it). With `cohorts_by_host` (a
     selection of several hosts, `cohort.aggregate_by_host`) each host
     prints exactly the table a selection of its runs alone prints. Only an
     empty selection, which has no host, prints no heading.
