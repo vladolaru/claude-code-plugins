@@ -313,7 +313,7 @@ def categorize_bash(command: str) -> str:
 
 ### Extract Token Usage
 
-**IMPORTANT:** `input_tokens` alone is misleading — it only counts non-cached input. Real input cost = `input_tokens` + `cache_creation_input_tokens` + `cache_read_input_tokens`. The `output_tokens` field includes both visible text and hidden thinking tokens; how many were thinking is `usage.output_tokens_details.thinking_tokens`, a part of `output_tokens` and never added to it (see Gotchas).
+**IMPORTANT:** `input_tokens` alone is misleading — it only counts non-cached input. Real input cost = `input_tokens` + `cache_creation_input_tokens` + `cache_read_input_tokens`. The `output_tokens` field includes both visible text and hidden thinking tokens; how many were thinking is `usage.output_tokens_details.thinking_tokens` when the record carries it, a part of `output_tokens` and never added to it (see Gotchas).
 
 One assistant response streamed as several records shares a `message.id`; only the last record carries the response's real usage, so summing every record over-counts (45–84 % in the run-1 audit). The pipeline's parser deduplicates; use it.
 
@@ -329,7 +329,7 @@ PLUGIN_ROOT = SKILL_DIR.parent.parent
 sys.path.insert(0, f"{PLUGIN_ROOT}/scripts")
 from analysis.review_transcript import usage_summary_for_transcript
 
-summary = usage_summary_for_transcript(path)   # {"usage": {...}, "usage_by_model": {...}, "usage_valid", "usage_observed", "parse_gap"}; a usage map carries reasoning_output_tokens only when every response's count was usable
+summary = usage_summary_for_transcript(path)   # {"usage": {...}, "usage_by_model": {...}, "usage_valid", "usage_observed", "parse_gap"}; a usage map carries reasoning_output_tokens only when every counted response's count was usable; no total is complete unless usage_valid is true and parse_gap is false
 print(summary)
 ```
 
@@ -421,6 +421,6 @@ When comparing multiple sessions for the same agent type, track:
 | Session JSONL = chronological | Mostly yes, but parallel tool calls create interleaved entries |
 | `model` is on the entry | No — `model` is inside `message` on assistant entries: `entry.message.model` |
 | `usage` is on the entry | Sometimes on the entry itself, sometimes inside `message.usage` — check both |
-| Subagents have `thinking` blocks | **No.** Thinking blocks are stripped from subagent JSONL entirely. Main session records them but with redacted content (empty `thinking` field + `signature`). The thinking token count is still recorded, in subagents too: `message.usage.output_tokens_details.thinking_tokens`. Read it instead of estimating from visible output. |
+| Subagents have `thinking` blocks | **No.** Thinking blocks are stripped from subagent JSONL entirely. Main session records them but with redacted content (empty `thinking` field + `signature`). The thinking token count is still recorded, in subagents too: `message.usage.output_tokens_details.thinking_tokens`. Read it instead of estimating from visible output. A few records carry none (API-error entries and the odd real response): that count is unknown, not zero. |
 | `input_tokens` = total input cost | **No.** `input_tokens` only counts non-cached tokens (often single digits). Real input = `input_tokens` + `cache_creation_input_tokens` + `cache_read_input_tokens`. Using `input_tokens` alone will undercount by 99%+. |
-| `output_tokens` = visible output | **No.** `output_tokens` includes both visible text/tool_use AND hidden extended thinking tokens. `usage.output_tokens_details.thinking_tokens` says how many were thinking; it is a part of `output_tokens`, so never add it to the output. |
+| `output_tokens` = visible output | **No.** `output_tokens` includes both visible text/tool_use AND hidden extended thinking tokens. `usage.output_tokens_details.thinking_tokens`, when recorded, says how many were thinking; it is a part of `output_tokens`, so never add it to the output. |
