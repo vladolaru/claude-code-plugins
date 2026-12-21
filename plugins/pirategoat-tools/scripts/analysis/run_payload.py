@@ -51,7 +51,7 @@ For the author of a second source:
 What this module owns:
 
 - the interface: `SessionFacts`, `Dispatch`, `RunSource`, and the call
-  record below;
+  record below with its constructor `_call_record`;
 - `analyze_calls()`, which measures one session's call records, with
   what it calls: the operation class and target hash (`_operation`,
   `_file_target`, `_opaque_target`), the builder envelope
@@ -89,7 +89,8 @@ position and may sit anywhere. Three results read the order: a call's
 later success on the same target marks an earlier failure recovered;
 `first_builder_attempt_succeeded` is the state of the first builder
 attempt in the list; and the `tool_failures` rows reach the report in
-list order. Every record carries every key:
+list order. A source builds every record with `_call_record()`, so every
+record carries every key:
 
 - `name` (str): the tool's name in the payload's own vocabulary, which
   is Claude Code's. A shell command is `"Bash"` on every host; the file
@@ -373,7 +374,35 @@ class RunSource(Protocol):
     def extra_warnings(self) -> list[dict[str, str]]: ...
 
 
-_SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
+def _call_record(
+    name: str,
+    state: str,
+    *,
+    tool_input: dict[str, Any] | None = None,
+    dispatch: bool = False,
+    category: str | None = None,
+    detector: str | None = None,
+    cwd: str | None = None,
+    output: str | None = None,
+    read_range: tuple[int, int] | None = None,
+) -> dict[str, Any]:
+    """One call record (this module's docstring, "The call record"), with
+    every key; a key not given takes its empty value (`input` `{}`,
+    `dispatch` False, the rest None)."""
+    return {
+        "name": name,
+        "input": tool_input if tool_input is not None else {},
+        "state": state,
+        "dispatch": dispatch,
+        "category": category,
+        "detector": detector,
+        "cwd": cwd,
+        "output": output,
+        "read_range": read_range,
+    }
+
+
+_SAFE_ID =re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$")
 # A gate, not a format check: model names reach the opt-in shared
 # telemetry upload unchanged (`review_metrics/sanitize.py` and
 # `review/telemetry_share.py` pass them through), so this grammar is what

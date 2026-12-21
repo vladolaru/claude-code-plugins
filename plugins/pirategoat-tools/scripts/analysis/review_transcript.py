@@ -45,6 +45,7 @@ from run_payload import (  # noqa: E402
     Dispatch,
     SessionFacts,
     _aware_timestamp,
+    _call_record,
     _is_poll_outcome,
     _is_search_miss,
     _operation,
@@ -1415,23 +1416,6 @@ def _read_range(tool_input: dict[str, Any]) -> tuple[int, int]:
     return start, count
 
 
-def _unmeasured_record(
-    name: str = "", tool_input: dict[str, Any] | None = None, dispatch: bool = False
-) -> dict[str, Any]:
-    """A call record for an issued call that cannot be measured."""
-    return {
-        "name": name,
-        "input": tool_input if tool_input is not None else {},
-        "state": "unmeasured",
-        "dispatch": dispatch,
-        "category": None,
-        "detector": None,
-        "cwd": None,
-        "output": None,
-        "read_range": None,
-    }
-
-
 def _call_records(
     entries: list[dict[str, Any]], repo: Path
 ) -> list[dict[str, Any]]:
@@ -1452,7 +1436,9 @@ def _call_records(
     for call in calls:
         dispatch = call["name"] in _DISPATCH_TOOL_NAMES
         if call_counts[call["id"]] != 1:
-            records.append(_unmeasured_record(call["name"], call["input"], dispatch))
+            records.append(
+                _call_record(call["name"], "unmeasured", tool_input=call["input"], dispatch=dispatch)
+            )
             continue
         operation, _ = _operation(call)
         result = result_by_id.get(call["id"])
@@ -1472,23 +1458,23 @@ def _call_records(
                 category = "search_miss"
         bash = call["name"] == "Bash"
         records.append(
-            {
-                "name": call["name"],
-                "input": call["input"],
+            _call_record(
+                call["name"],
                 # `_result_state` names unresolved evidence "unknown".
-                "state": "unresolved" if state == "unknown" else state,
-                "dispatch": dispatch,
-                "category": category,
-                "detector": detector,
-                "cwd": _entry_cwd(entries[call["index"]], repo) if bash else None,
+                "unresolved" if state == "unknown" else state,
+                tool_input=call["input"],
+                dispatch=dispatch,
+                category=category,
+                detector=detector,
+                cwd=_entry_cwd(entries[call["index"]], repo) if bash else None,
                 # For the read detector's check only; never returned.
-                "output": _shell_output(result) if bash else None,
-                "read_range": _read_range(call["input"]) if call["name"] == "Read" else None,
-            }
+                output=_shell_output(result) if bash else None,
+                read_range=_read_range(call["input"]) if call["name"] == "Read" else None,
+            )
         )
     # Malformed tool_use blocks were issued calls that can never be paired
     # or classified; `_tool_calls` already left out malformed dispatches.
-    records.extend(_unmeasured_record() for _ in range(malformed_calls))
+    records.extend(_call_record("", "unmeasured") for _ in range(malformed_calls))
     return records
 
 

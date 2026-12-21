@@ -300,6 +300,7 @@ from run_payload import (  # noqa: E402
     Dispatch,
     SessionFacts,
     _aware_timestamp,
+    _call_record,
     _expected_agents,
     _is_poll_outcome,
     _is_recognized_reviewer,
@@ -598,18 +599,16 @@ def _command_record(command: dict[str, Any], repo: Path) -> dict[str, Any]:
         state, category, detector = _failure("search_miss")
     else:
         state, category, detector = _failure("structured_failure")
-    return {
-        "name": "Bash",
-        "input": {"command": script},
-        "state": state,
-        "dispatch": False,
-        "category": category,
-        "detector": detector,
-        "cwd": _repo_relative_cwd(command["cwd"], repo),
+    return _call_record(
+        "Bash",
+        state,
+        tool_input={"command": script},
+        category=category,
+        detector=detector,
+        cwd=_repo_relative_cwd(command["cwd"], repo),
         # For the read detector's check only; never returned.
-        "output": command["output"],
-        "read_range": None,
-    }
+        output=command["output"],
+    )
 
 
 def _tool_record(item: dict[str, Any]) -> dict[str, Any]:
@@ -617,17 +616,7 @@ def _tool_record(item: dict[str, Any]) -> dict[str, Any]:
     state, category, detector = (
         _failure("structured_failure") if item["failed"] else ("success", None, None)
     )
-    return {
-        "name": item["name"],
-        "input": {},
-        "state": state,
-        "dispatch": False,
-        "category": category,
-        "detector": detector,
-        "cwd": None,
-        "output": None,
-        "read_range": None,
-    }
+    return _call_record(item["name"], state, category=category, detector=detector)
 
 
 def _call_records(entries: list[dict[str, Any]], repo: Path) -> list[dict[str, Any]]:
