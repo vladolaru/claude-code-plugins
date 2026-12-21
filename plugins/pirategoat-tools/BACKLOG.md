@@ -671,3 +671,11 @@ A failure is recovered by a later success with the same name, operation and targ
 **Evidence:** patches failed 0 times in 5,005 `FileChange` items at CLI 0.174 and later (2026-12-21), so no recorded recovery is wrong today; found in the 2026-12-21 review of the Codex measurement, beside the MCP case, which was fixed.
 **Deferred because:** a file target for a multi-file patch needs a change to the call record, outside that review's findings.
 **Do when:** a Codex patch failure appears in a run's failure rows, or the call record next gains a target kind.
+
+### 87. A null model tier is accepted on any host's lifecycle events
+
+Since 1.129.0 a Codex run records no Claude model tier, so `review_metrics/sanitize.py` accepts `model_tier: null` on an `agent_start` event. It accepts it whatever host ran the review, so a Claude Code event with a null tier would pass validation, though only Codex should write one. Passing the run's host into lifecycle validation and the running-manifest overlay, and accepting null only for Codex, is the shape of a fix.
+
+**Evidence:** the Claude Code producer records a string tier on every `agent_start` (`bootstrap.py` passes the registry tier, falling back to `""`, through `manifest_sections.recorded_model_tier`, which returns None only on Codex), so no Claude Code manifest carries a null tier (2026-12-21).
+**Deferred because:** the input cannot occur, and the fix is plumbing the host through validation and the overlay for it; raised in the 2026-12-21 review of the Codex measurement.
+**Do when:** a second producer of `agent_start` events appears, or lifecycle validation next gains a host-dependent rule.
