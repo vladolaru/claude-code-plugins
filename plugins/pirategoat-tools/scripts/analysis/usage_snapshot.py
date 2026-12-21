@@ -112,7 +112,6 @@ from review.run_paths import artifact_path  # noqa: E402
 
 SNAPSHOT_FILENAME = artifact_path("", "usage_snapshot").name
 SNAPSHOT_SCHEMA = 1
-RUN_CONFIG_FILENAME = artifact_path("", "run_config").name
 
 # Warning codes that speak about SUBAGENT evidence specifically. The
 # enrichment's own `completeness.agent_data` cannot be used for the subagent
