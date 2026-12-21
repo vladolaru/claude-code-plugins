@@ -62,14 +62,9 @@ from run_payload import (  # noqa: E402
     usage_by_step,
 )
 from shell_reads import _UNRESOLVED_PATH  # noqa: E402
-# Re-exported: these moved to the base modules, and other modules still
-# read them through this one (`cohort.py` reads EXPECTED_EXIT_CATEGORIES
-# from the module `contracts._session_source` loads for a run's host;
-# `session_analyzer.py` imports parse_builder_envelope from here).
-from run_payload import (  # noqa: E402,F401
-    EXPECTED_EXIT_CATEGORIES,
-    parse_builder_envelope,
-)
+# Re-exported: it moved to the base module, and `session_analyzer.py`
+# still imports it from here.
+from run_payload import parse_builder_envelope  # noqa: E402,F401
 
 
 def _require_sibling(name: str) -> None:

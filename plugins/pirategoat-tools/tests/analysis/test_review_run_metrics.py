@@ -5092,33 +5092,6 @@ class TestSourceByHost:
         assert codex["transcript"]["reason"] == "transcript_analysis_failed"
         assert claude["transcript"]["available"] is True
 
-    def test_the_cohort_counts_a_runs_failures_with_its_own_sources_categories(
-        self, monkeypatch
-    ):
-        """A Codex run's search misses stay out of the counted failures
-        though the Claude Code source cannot load in this process."""
-        def session_source(host):
-            if host != "codex":
-                raise ImportError("review_transcript unavailable")
-            return contracts._session_source(host)
-
-        monkeypatch.setattr(cohort_module, "_session_source", session_source)
-        run = {
-            "run": {"host": "codex"},
-            "metric_availability": {"tool_failures": "complete"},
-            "transcript": {"tool_failures": [
-                {"category": "search_miss", "recovered": False},
-                {"category": "structured_failure", "recovered": True},
-            ]},
-        }
-
-        failures = cohort_module._aggregate_tool_failures(
-            [run], {"tool_failures": {"complete": 1, "partial": 0}}
-        )
-
-        assert (failures["total"], failures["recovered"]) == (1, 1)
-        assert failures["by_category"] == {"search_miss": 1, "structured_failure": 1}
-
     def test_the_cli_passes_the_codex_sessions_root_to_codex_runs(
         self, monkeypatch, tmp_path
     ):

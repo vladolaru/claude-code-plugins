@@ -316,9 +316,6 @@ from run_payload import (  # noqa: E402
     unavailable,
     usage_by_step,
 )
-# Re-exported: `cohort.py` reads the expected-exit categories from the
-# module `contracts._session_source` loaded for a run's host.
-from run_payload import EXPECTED_EXIT_CATEGORIES  # noqa: E402,F401
 
 
 def _require_sibling(name: str) -> None:

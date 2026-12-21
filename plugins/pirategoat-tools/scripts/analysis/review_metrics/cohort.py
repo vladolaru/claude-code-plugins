@@ -17,8 +17,6 @@ from .contracts import (
     _CRITIC_VERDICTS,
     _REVIEWABLE_FILES_FIELD,
     _SCOPE_CHECK_STATUSES,
-    _run_host,
-    _session_source,
 )
 from .sanitize import _exact_statistic, _nonnegative_int, _safe_wall_time_ms
 from .usage import _add_usage, _dispatched_model, _empty_usage
@@ -558,21 +556,17 @@ def _aggregate_tool_failures(
         failures = transcript.get("tool_failures") if isinstance(transcript, dict) else None
         if not isinstance(failures, list):
             continue
-        # The session sources own the list of categories that are evidence
-        # rather than faults (a status poll reporting "still running").
-        # Asked of the run's own host's source, and only once the run
-        # carries failures, which proves that source loaded: an unavailable
-        # one leaves the list None, so a source that cannot load never
-        # fails the cohort of the other host.
-        expected_exits = _session_source(
-            _run_host(run.get("run"))
-        ).EXPECTED_EXIT_CATEGORIES
+        # A failure whose exit is the program's documented answer (a status
+        # poll reporting "still running", a search that found nothing) is
+        # evidence rather than a fault. The row says so itself: the shared
+        # assembly gives it `recovery` "not_applicable" exactly when its
+        # category is one of `run_payload.EXPECTED_EXIT_CATEGORIES`.
         counted = [
             failure
             for failure in failures
             if not (
                 isinstance(failure, dict)
-                and failure.get("category") in expected_exits
+                and failure.get("recovery") == "not_applicable"
             )
         ]
         if state == "complete":

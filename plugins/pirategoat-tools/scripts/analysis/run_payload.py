@@ -432,9 +432,10 @@ _MAX_API_ERRORS = 20
 # exit that is the program's documented answer, not breakage. A poll of
 # the pipeline's own instrument reporting "still running"
 # (`_is_poll_outcome`), and a shell search that found nothing
-# (`_is_search_miss`). This module owns the list; `review_metrics/cohort.py`
-# reads it to keep those entries out of its failure totals, so a reader
-# still sees them by category without mistaking them for breakage.
+# (`_is_search_miss`). This module owns the list; `analyze_calls` gives
+# such a failure row `recovery` "not_applicable", which
+# `review_metrics/cohort.py` reads to keep it out of its failure totals, so
+# a reader still sees it by category without mistaking it for breakage.
 EXPECTED_EXIT_CATEGORIES = frozenset({"poll_outcome", "search_miss"})
 # `agents_status.py` exits 2 for "some agents still running or not
 # dispatched" and 3 for "--wait expired" by contract (its docstring, which
