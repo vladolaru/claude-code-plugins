@@ -143,8 +143,9 @@ thread by position, with the manifest's bounds deciding where:
   first call, its reasoning entries, stays inside this run's window;
   nothing is counted from them. The cut never reaches back past the last
   entry at or before `run.ended_at`.
-- A thread with no entry at or after `run.started_at` never reached the
-  run, and its window is empty.
+- A window with no entry at or after `run.started_at` does not hold the
+  run (`run_payload._holds_the_run`), even when a later entry of the
+  thread is: the run is `invalid_run_window`.
 
 Whole turns, not timestamps, because the run's opening turn starts
 before `started_at` and its presentation ends after `ended_at`. This is
@@ -235,7 +236,9 @@ cannot measure the run:
 - `rollout_not_found`: no readable rollout under the sessions root
   holds the thread with that id.
 - `invalid_run_window`: the manifest's `run.started_at` and
-  `run.ended_at` are not a valid window (`run_payload._run_window`).
+  `run.ended_at` are not a valid window (`run_payload._run_window`), or
+  the window cut from the thread holds no entry at or after the start
+  (`run_payload._holds_the_run`).
 - `unsupported_history_mode`: the thread's `history_mode` is not
   `paginated`, the only mode these readers were checked against (every
   rollout from CLI 0.174 on), or the thread is a fork that records no
@@ -272,6 +275,7 @@ from review.run_paths import run_tag  # noqa: E402
 from run_payload import (  # noqa: E402
     _MAX_API_ERRORS,
     _allocates_run,
+    _holds_the_run,
     _SAFE_ID,
     Dispatch,
     SessionFacts,
@@ -382,8 +386,6 @@ def _window_bounds(
         for index, entry in enumerate(entries)
         if entry is not None
     ]
-    if not any(ts is not None and ts >= started_at for _, _, ts in stamped):
-        return 0, 0
     start = 0
     for index, entry, ts in stamped:
         if ts is not None and ts <= started_at and _starts_a_human_turn(entry):
@@ -723,6 +725,12 @@ class CodexRunSource:
         return sorted(recognized | set(started) | planned_names)
 
     @property
+    def holds_the_run(self) -> bool:
+        """Whether the run's window holds the run
+        (`run_payload._holds_the_run`)."""
+        return _holds_the_run((_timestamp(entry) for entry in self._entries), self._window[0])
+
+    @property
     def usage_records_absent(self) -> bool:
         """Whether the window holds model output but no usage record that
         can be read (`_usage_unmeasurable`)."""
@@ -874,6 +882,8 @@ def enrich_run_rollout(
         # Line 1 was read a moment ago; the file went away or stopped
         # being readable since.
         return unavailable("rollout_not_found")
+    if not source.holds_the_run:
+        return unavailable("invalid_run_window")
     if source.multi_agent_version != SUPPORTED_MULTI_AGENT_VERSION:
         return unavailable("unsupported_multi_agent_version")
     if source.usage_records_absent:

@@ -40,6 +40,7 @@ from run_payload import (  # noqa: E402
     _NON_SCOPE_COMPARABLE_AGENTS,
     _REPO_REVIEWER_INSTANCE_RE,
     _allocates_run,
+    _holds_the_run,
     _SAFE_ID,
     Dispatch,
     SessionFacts,
@@ -1593,6 +1594,15 @@ class ClaudeRunSource:
         )
         self._seen_paths = {str(Path(main_session).resolve(strict=False))}
 
+    @property
+    def holds_the_run(self) -> bool:
+        """Whether the main session's window holds the run
+        (`run_payload._holds_the_run`)."""
+        return _holds_the_run(
+            (_aware_timestamp(entry.get("timestamp")) for entry in self._main_entries),
+            self._window[0],
+        )
+
     def main(self, repo_path: str) -> SessionFacts:
         stages, timeline_complete = _analyze_orchestrator_entry_steps(
             self._main_entries, self._manifest
@@ -1682,8 +1692,7 @@ def enrich_run_transcript(
     window = _run_window(manifest)
     if window is None:
         return unavailable("invalid_run_window")
-    return assemble_run_payload(
-        manifest,
-        recognized_agents,
-        ClaudeRunSource(manifest, main_session, window),
-    )
+    source = ClaudeRunSource(manifest, main_session, window)
+    if not source.holds_the_run:
+        return unavailable("invalid_run_window")
+    return assemble_run_payload(manifest, recognized_agents, source)

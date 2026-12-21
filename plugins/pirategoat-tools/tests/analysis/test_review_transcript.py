@@ -3092,8 +3092,19 @@ class TestEnrichRunTranscript:
         assert result["usage"]["output_tokens"] == 5
         assert all(value is False for value in result["completeness"].values())
 
-    def test_open_ended_window_closes_when_first_post_start_record_is_human(
-        self, tmp_path
+    @pytest.mark.parametrize(
+        "ended_after_seconds",
+        [
+            # A run still open whose only record after its start is the next
+            # human prompt: nothing in the window says the session held it.
+            pytest.param(None, id="open-ended"),
+            # The reviewer's reproduction: a completed earlier turn, then a
+            # human turn after the run's end, and nothing of the run between.
+            pytest.param(1800, id="completed"),
+        ],
+    )
+    def test_a_window_with_no_entry_from_the_runs_start_is_unavailable(
+        self, tmp_path, ended_after_seconds
     ):
         sessions = tmp_path / "sessions"
         output_dir = tmp_path / "run"
@@ -3101,29 +3112,31 @@ class TestEnrichRunTranscript:
             _at(
                 {
                     "type": "user",
-                    "message": {"role": "user", "content": "review this"},
+                    "message": {"role": "user", "content": "earlier work"},
                 },
-                -2,
+                -3600,
             ),
-            _at(_assistant(usage=_usage(1, 2)), -1),
+            _at(_assistant(usage=_usage(5000, 100)), -3599),
             _at(
                 {
                     "type": "user",
                     "message": {"role": "user", "content": "unrelated task"},
                 },
-                1,
+                3600,
             ),
-            _at(_assistant(usage=_usage(100, 100)), 2),
+            _at(_assistant(usage=_usage(100, 100)), 3601),
         ]
-        _write_jsonl(sessions / "open-ended-buffered.jsonl", entries)
-        manifest = _manifest(
-            "open-ended-buffered", tmp_path, output_dir, started=[]
+        _write_jsonl(sessions / "no-run-entry.jsonl", entries)
+        manifest = _manifest("no-run-entry", tmp_path, output_dir, started=[])
+        manifest["run"]["ended_at"] = (
+            None
+            if ended_after_seconds is None
+            else (_TEST_TRANSCRIPT_START + timedelta(seconds=ended_after_seconds)).isoformat()
         )
-        manifest["run"]["ended_at"] = None
 
         result = enrich_run_transcript(manifest, sessions, set())
 
-        assert result["usage"]["output_tokens"] == 2
+        assert (result["available"], result["reason"]) == (False, "invalid_run_window")
 
     def test_open_ended_window_ignores_synthetic_user_records(self, tmp_path):
         sessions = tmp_path / "sessions"

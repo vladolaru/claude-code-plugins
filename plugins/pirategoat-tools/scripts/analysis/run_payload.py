@@ -543,6 +543,21 @@ def _run_window(
     return started_at, ended_at
 
 
+def _holds_the_run(timestamps: Iterable[datetime | None], started_at: datetime) -> bool:
+    """Whether a main session's selected window holds the run: one of its
+    entries, by the timestamps given, is at or after `started_at`.
+
+    One rule for both sources, judged over the window each cut, never the
+    whole file. The window opens at the human turn before the run's start
+    and closes at the first human turn after its end, so a session that
+    never held the run still yields one: its last turn before the start,
+    closed by the next human turn. Neither source counts anything from it;
+    each reports the run `invalid_run_window`. A real run always has an
+    entry after its start: the step-1 call that recorded `started_at`
+    completes after it."""
+    return any(stamp is not None and stamp >= started_at for stamp in timestamps)
+
+
 def _run_settled(manifest: dict[str, Any]) -> bool:
     """Whether the run is over: a valid window with an end, and a manifest
     no longer `running`. A run that is not settled is still writing its

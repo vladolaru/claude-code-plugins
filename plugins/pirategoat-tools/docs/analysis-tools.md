@@ -73,7 +73,7 @@ A run's transcript family is measured from its session files by the session sour
 What is common to both hosts:
 
 - A shell command is a `Bash` call on both, read by the same detector and the same expected-exit rules. The detector starts each call in the directory the host recorded for it, so a relative read after an inherited `cd` joins the right directory.
-- A run's window spans whole human turns: it opens at the turn that triggered the run, closes at the first human turn after `run.ended_at`, and after the run's end also closes at the response that allocates another run, so a `/pr-review-and-test` turn does not charge its `/pr-test` to the review. Two runs started inside one human turn share that turn as their opening, a limit both hosts have.
+- A run's window spans whole human turns: it opens at the turn that triggered the run, closes at the first human turn after `run.ended_at`, and after the run's end also closes at the response that allocates another run, so a `/pr-review-and-test` turn does not charge its `/pr-test` to the review. Two runs started inside one human turn share that turn as their opening, a limit both hosts have. A window that holds no entry at or after `run.started_at` does not hold the run, and the run is `invalid_run_window` on both hosts (`run_payload._holds_the_run`).
 - Each response is counted once, by its last record. Model names pass one gate, `run_payload._SAFE_MODEL`, which admits only `claude-` and `gpt-` names, because a model name reaches the opt-in shared upload unchanged; a response on any other model is in the totals and in no by-model bucket.
 - The measured view joins the transcript onto each synthesis row as `attempts` (dispatches correlated for that identity) and `final_model` (the model of the last dispatch), both None when the transcript is unavailable or never correlated that agent.
 - `termination`, on each dispatched subagent's row (the orchestrator has none), holds that session's endings and API errors in its host's own words, counted and never classified: group by value in the reader, so a failure kind never seen before appears as a new value rather than as a clean run. It is None for a session with a parse or time gap, because a cut-off record would read as a clean ending. `agent_api_error` and `synthesis_redispatch` are raised from it and from the correlation on both hosts.
@@ -115,7 +115,7 @@ When a run's sessions cannot be measured at all, the transcript family is `missi
 | Reason | Raised by | Meaning |
 |---|---|---|
 | `missing_session_id` | Both sources | The manifest has no usable `run.session_id` |
-| `invalid_run_window` | Both sources | `run.started_at` and `run.ended_at` are not a valid window |
+| `invalid_run_window` | Both sources | `run.started_at` and `run.ended_at` are not a valid window, or the window cut from the session holds no entry at or after `run.started_at` |
 | `session_not_found_or_ambiguous` | Claude Code source | No single main transcript holds the session |
 | `rollout_not_found` | Codex source | No readable rollout holds the thread |
 | `unsupported_history_mode` | Codex source | The rollout is not `paginated`, the only mode the readers were checked against, or is a fork that does not record where its own entries start |

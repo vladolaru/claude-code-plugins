@@ -178,6 +178,12 @@ def test_snapshot_usage_maps_codex_counters_to_the_payloads_keys():
         pytest.param(_lines(), {"session_id": "019b4a5c-0000-7000-8000-0000000000ff"}, "rollout_not_found",
                      id="no-rollout-for-the-thread"),
         pytest.param(_lines(), {"started_at": None}, "invalid_run_window", id="no-start"),
+        # The reviewer's reproduction: a completed 09:00 turn, then an 11:00
+        # human turn after the run's end, and nothing of the 10:00 run. The
+        # 11:00 entry is past the window's close, so the window holds no
+        # entry from the run's start, like a thread that ends before it.
+        pytest.param(_lines()[:6] + [turn_started("turn-2", timestamp="2026-12-20T11:00:00.000Z")], {},
+                     "invalid_run_window", id="no-entry-from-the-runs-start-in-its-window"),
         pytest.param(_lines(history_mode="legacy"), {}, "unsupported_history_mode", id="legacy-history"),
         pytest.param([meta_line("2026-12-20T09:00:00.000Z", id=THREAD, session_id=THREAD, history_mode="paginated",
                                 forked_from_id="019b4a5c-0000-7000-8000-0000000000ee")] + _lines()[1:],
@@ -401,8 +407,6 @@ def test_a_later_mcp_call_recovers_a_failure_only_on_the_same_tool(tmp_path, lat
                      "orchestrator_transcript_parse_gap", 2, id="damaged-line-inside-the-window"),
         pytest.param(lambda lines: lines + [json.dumps({"type": "event_msg", "payload": {"type": "token_count"}})],
                      "orchestrator_transcript_time_gap", 2, id="untimestamped-entry-inside-the-window"),
-        pytest.param(lambda lines: lines[:6], "orchestrator_transcript_usage_missing", 0,
-                     id="thread-ends-before-the-run-starts"),
     ],
 )
 def test_evidence_the_window_cannot_vouch_for_is_reported(tmp_path, change, code, responses):
