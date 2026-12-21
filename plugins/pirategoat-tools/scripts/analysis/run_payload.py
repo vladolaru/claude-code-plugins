@@ -289,7 +289,7 @@ from containment import contains  # noqa: E402
 # `_require_sibling` fails this load instead.
 from shell_reads import (  # noqa: E402
     _bash_read_line_ranges,
-    _bash_read_paths,
+    _certified_bash_reads,
     _sole_simple_command,
 )
 # Re-exported: the sources build and sum usage maps through this module.
@@ -998,6 +998,7 @@ def _reviewer_patch(output_dir: str, agent: str) -> tuple[str, int] | None:
 
 def _patch_lines_read(
     analyzed_calls: list[dict[str, Any]],
+    bash_reads: dict[int, list[tuple[str, tuple[int, int | None] | None]]],
     repo: Path,
     patch: tuple[str, int] | None,
 ) -> int | None:
@@ -1011,14 +1012,17 @@ def _patch_lines_read(
     the line range it names (`_bash_read_line_ranges`), clipped to the
     file, and all of it when it names none or the command is not fully
     recognised. A Read that came back partial is counted in full: the
-    ranges bootstrap names are sized to come back whole.
+    ranges bootstrap names are sized to come back whole. `bash_reads`
+    holds each successful Bash call's `_certified_bash_reads`, keyed by its
+    position in `analyzed_calls`, as `analyze_calls` walked them for the
+    read set.
     """
     if patch is None:
         return None
     path, line_count = patch
     target = os.path.realpath(path)
     covered: set[int] = set()
-    for item in analyzed_calls:
+    for index, item in enumerate(analyzed_calls):
         if item["state"] != "success":
             continue
         call = item["call"]
@@ -1029,12 +1033,7 @@ def _patch_lines_read(
             start, count = call["read_range"]
             covered.update(range(start, min(start + count, line_count + 1)))
         elif call["name"] == "Bash":
-            ranges = _bash_read_line_ranges(
-                call["input"].get("command"),
-                repo,
-                call["cwd"],
-                call["output"],
-            )
+            ranges = _bash_read_line_ranges(bash_reads[index])
             # The detector returns absolute and `~/` operands unchanged
             # and a relative one against the shell's repo-relative cwd, so
             # each resolves the way `_normalize_repo_path` resolves a Read's
@@ -1244,7 +1243,10 @@ def analyze_calls(
         if (normalized := _normalize_repo_path(scope_path, repo)) is not None
     }
     reads: set[str] = set()
-    for item in analyzed_calls:
+    # Each successful Bash call's certified reads, walked once: the read
+    # set takes their operands and `_patch_lines_read` their line ranges.
+    bash_reads: dict[int, list[tuple[str, tuple[int, int | None] | None]]] = {}
+    for index, item in enumerate(analyzed_calls):
         if item["state"] != "success":
             continue
         call = item["call"]
@@ -1252,12 +1254,14 @@ def analyze_calls(
         if call["name"] == "Read":
             candidates = [call["input"].get("file_path")]
         elif call["name"] == "Bash":
-            candidates = _bash_read_paths(
+            bash_reads[index] = _certified_bash_reads(
                 call["input"].get("command"),
                 repo,
                 call["cwd"],
                 call["output"],
             )
+            # `_bash_read_paths`' paths: the operands of those reads.
+            candidates = [operand for operand, _ in bash_reads[index]]
         for candidate in candidates:
             normalized = _normalize_repo_path(candidate, repo)
             if normalized is not None:
@@ -1282,7 +1286,7 @@ def analyze_calls(
         "tool_failures": failures,
         "artifact_writes": artifact_writes,
         "observed_reads": observed_reads,
-        "patch_lines_read": _patch_lines_read(analyzed_calls, repo, patch),
+        "patch_lines_read": _patch_lines_read(analyzed_calls, bash_reads, repo, patch),
     }
 
 

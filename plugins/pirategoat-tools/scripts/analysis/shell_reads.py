@@ -12,8 +12,11 @@ Entry points:
 
 - `_bash_read_paths(command, repo_root, start_cwd, output)`: every path
   a successful call certainly read. Its docstring is the rule.
-- `_bash_read_line_ranges(command, repo, cwd, output)`: the same reads
-  with the line ranges they cover, for patch coverage.
+- `_certified_bash_reads(command, repo_root, start_cwd, output)`: the
+  same reads, each with the line range it covers; and
+  `_bash_read_line_ranges(reads)`, which groups them per file for patch
+  coverage, so a caller that needs both the paths and the ranges walks
+  the command once.
 - `_sole_simple_command(command)`: the tokens of the one simple command
   a call runs, or None; the poll-outcome recogniser uses it.
 - `_UNRESOLVED_PATH` and `_literal_path_tokens`: what counts as a
@@ -635,15 +638,14 @@ def _bash_read_paths(
 
 
 def _bash_read_line_ranges(
-    command: object,
-    repo: Path,
-    cwd: str | None,
-    output: str | None = None,
+    reads: list[tuple[str, tuple[int, int | None] | None]],
 ) -> dict[str, list[tuple[int, int | None]] | None]:
-    """The lines of each file a Bash command reads, for patch coverage.
+    """The lines of each file a Bash command reads, for patch coverage,
+    from the command's `_certified_bash_reads`, so a caller that also
+    needs the read paths walks the command once.
 
     The keys are the operands `_bash_read_paths` returns for the same
-    arguments, and only those: certification is its rule, unchanged. A
+    command, and only those: certification is its rule, unchanged. A
     value is a list of 1-based inclusive `(start, end)` ranges (an `end`
     of None runs to the end of the file), or None when the whole file was
     read. A read covers a range only when its command names one of the
@@ -658,7 +660,7 @@ def _bash_read_line_ranges(
     of it makes the value None.
     """
     ranges: dict[str, list[tuple[int, int | None]] | None] = {}
-    for operand, line_range in _certified_bash_reads(command, repo, cwd, output):
+    for operand, line_range in reads:
         if line_range is None:
             ranges[operand] = None
         elif operand not in ranges:

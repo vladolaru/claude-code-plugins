@@ -578,8 +578,9 @@ def _failure(category: str) -> tuple[str, str, str]:
     return "failure", category, "structured"
 
 
-def _command_record(command: dict[str, Any], repo: Path) -> dict[str, Any]:
-    """One `codex_rollout.commands()` item as a `Bash` call record."""
+def _command_record(command: dict[str, Any], cwd: str | None) -> dict[str, Any]:
+    """One `codex_rollout.commands()` item as a `Bash` call record; `cwd`
+    is its directory as `_repo_relative_cwd` derives it."""
     exit_code = command["exit_code"]
     script = command["script"]
     if exit_code == 0:
@@ -595,7 +596,7 @@ def _command_record(command: dict[str, Any], repo: Path) -> dict[str, Any]:
         tool_input={"command": script},
         category=category,
         detector=detector,
-        cwd=_repo_relative_cwd(command["cwd"], repo),
+        cwd=cwd,
         # For the read detector's check only; never returned.
         output=command["output"],
     )
@@ -610,10 +611,19 @@ def _tool_record(item: dict[str, Any]) -> dict[str, Any]:
 
 
 def _call_records(entries: list[dict[str, Any]], repo: Path) -> list[dict[str, Any]]:
-    """The entries' tool items as call records, in the order they completed."""
+    """The entries' tool items as call records, in the order they completed.
+
+    A thread runs its commands in very few directories, so each distinct
+    one is resolved against `repo` once for the pass (`_repo_relative_cwd`
+    resolves both sides on disk)."""
     records: list[dict[str, Any]] = []
+    cwds: dict[str | None, str | None] = {}
     for entry in entries:
-        records.extend(_command_record(command, repo) for command in codex_rollout.commands([entry]))
+        for command in codex_rollout.commands([entry]):
+            raw = command["cwd"]
+            if raw not in cwds:
+                cwds[raw] = _repo_relative_cwd(raw, repo)
+            records.append(_command_record(command, cwds[raw]))
         records.extend(_tool_record(item) for item in codex_rollout.other_tool_items([entry]))
     return records
 
