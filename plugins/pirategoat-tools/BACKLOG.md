@@ -181,7 +181,7 @@ The accounting gate requires a merged check to contain each source check's metho
 
 ### 21. The review-record renderer lives in `orchestration.py`; the read detector has two operand parsers
 
-`assemble_review_record`, `_render_run_notes`, `_render_record_verdict_line`, `_render_verify_items` and their helpers (~220 lines) sit beside the step seams; `review_markdown.py` is the renderer the record's body already shares. `review_transcript.py`'s read detector keeps `_file_operands` and `_pattern_then_files` as two operand walks with per-tool option tables.
+`assemble_review_record`, `_render_run_notes`, `_render_record_verdict_line`, `_render_verify_items` and their helpers (~220 lines) sit beside the step seams; `review_markdown.py` is the renderer the record's body already shares. `shell_reads.py`'s read detector keeps `_file_operands` and `_pattern_then_files` as two operand walks with per-tool option tables.
 
 **Evidence:** simplify pass D7.
 **Deferred because:** each is a module move or a table-driven rewrite with its own test-map and import-graph consequences.
@@ -301,7 +301,7 @@ Reconciliation is two acts and one of them is invisible: a single extended-think
 
 ### 38. The read detector takes a process-substitution token as a file path
 
-`sed -n '1,40p;140,200p' <(git show <sha>:client/reports/fees/index.tsx)` in patterns-reviewer's transcript (PR #12089) put `(git` into `observed_reads.all`. `sed` routes through `_pattern_then_files()` and then `_literal_path_tokens()` (`scripts/analysis/review_transcript.py` ~1634–1640); `_file_operands()` is only the fallback, so the fix belongs in the literal-token walk: a token opening with `<(` or `>(` is a process substitution, not an operand, and everything up to its closing parenthesis belongs to the inner command. One more instance of the two-operand-walk shape recorded in entry 21.
+`sed -n '1,40p;140,200p' <(git show <sha>:client/reports/fees/index.tsx)` in patterns-reviewer's transcript (PR #12089) put `(git` into `observed_reads.all`. `sed` routes through `_pattern_then_files()` and then `_literal_path_tokens()` (`scripts/analysis/shell_reads.py`); `_file_operands()` is only the fallback, so the fix belongs in the literal-token walk: a token opening with `<(` or `>(` is a process substitution, not an operand, and everything up to its closing parenthesis belongs to the inner command. One more instance of the two-operand-walk shape recorded in entry 21.
 
 **Evidence:** `.claude/docs/analysis/2026-09-11-claude-two-pr-review-runs-audit.md` § F11 and the critic-pass correction naming the right function.
 **Deferred because:** one bogus path in one run, filtered out of in-scope comparisons because it matches no repository file; the detector's operand walks are already queued for a table-driven rewrite in entry 21.
@@ -323,13 +323,13 @@ Changelog fragments (`scope.py` `CHANGELOG_FRAGMENT_PATTERN`, ~728) belong to th
 **Deferred because:** it needs a misconfigured repo config, and the right fix is a config-validation decision that belongs with `docs/repo-reviewers.md`.
 **Do when:** the next change to `review_config._normalize_applies_to` or to how `plan_dispatch` builds repo-reviewer rows.
 
-### 41. `review_transcript.py` decides repository boundaries three ways
+### 41. `review_transcript.py` and `run_payload.py` decide repository boundaries three ways
 
-`_entry_cwd` routes containment through `containment.contains` (`scripts/containment.py`), but the same module still decides boundaries inline with `Path.relative_to`: in session-file discovery (`find_session_file`, around line 426) and in `_normalize_repo_path` (around line 1517). Moving both onto `containment.py` would give the module one convention. `_normalize_repo_path` is the observed-reads core, so this is a refactor with its own test surface, not a ride-along. The drift-guard test in `test_containment_contract.py` catches only `commonpath`, `is_relative_to`, or `commonprefix`, so `relative_to` slips past it today.
+`_entry_cwd` routes containment through `containment.contains` (`scripts/containment.py`, by way of `run_payload._repo_relative_cwd`), but the readers still decide boundaries inline with `Path.relative_to`: in session-file discovery (`review_transcript.find_session_file`) and in `run_payload._normalize_repo_path`. Moving both onto `containment.py` would give the readers one convention. `_normalize_repo_path` is the observed-reads core, so this is a refactor with its own test surface, not a ride-along. The drift-guard test in `test_containment_contract.py` catches only `commonpath`, `is_relative_to`, or `commonprefix`, so `relative_to` slips past it today.
 
 **Evidence:** the 1.119.7 termination-accounting fix pass, item 4 (`_entry_cwd`'s docstring correction) at `scripts/analysis/review_transcript.py:2081-2103`, against `find_session_file` (~426) and `_normalize_repo_path` (~1517).
 **Deferred because:** `_normalize_repo_path` is the read detector's core function; moving it onto containment is a refactor with its own test surface, not a docs-only fix.
-**Do when:** the next time `review_transcript.py`'s boundary logic is touched, or `test_containment_contract.py`'s drift guard is extended to catch `relative_to`.
+**Do when:** the next time the boundary logic of `review_transcript.py` or `run_payload.py` is touched, or `test_containment_contract.py`'s drift guard is extended to catch `relative_to`.
 
 ### 43. The cohort table does not aggregate `reconciliation_verification`
 
@@ -447,9 +447,9 @@ It recurred on the first 1.122.0 dev run (WooCommerce PR 68544, run `eeae`, 2026
 
 ### 59. Patch-read coverage credits metadata and unrecognised shell reads as the whole patch
 
-`review_transcript._patch_lines_read()` counts the line range of the bounded shell readers `_bash_read_line_ranges` recognises (`sed -n` line ranges, `head -n N`, `head -N`, `tail -n +A`, since 1.129.0), but every other successful recognized shell access to `scoped-diff.patch` still covers every line: `wc -l`, which delivers no content, and any range form it does not recognise. A direct synthetic 100-line reproduction credited all 100 lines to `head -n 1`, `sed -n '1p'` and `wc -l` before 1.129.0, and still does for `wc -l`. A Read response that was partial also receives its requested range. In the other direction, a short `cat`/`nl` pipe is certified only when it is its call's only command, so one that shares its call is not counted (59 of 189 short piped reads on three real Codex runs); certifying it needs each command's own output, which neither host records. The metric therefore cannot establish complete content delivery. Keep file access distinct from delivered content: metadata commands credit no content, and unsupported or truncated delivery needs an unknown state. This concerns the delivered patch, independently of item 51's withheld-file queue.
+`run_payload._patch_lines_read()` counts the line range of the bounded shell readers `shell_reads._bash_read_line_ranges` recognises (`sed -n` line ranges, `head -n N`, `head -N`, `tail -n +A`, since 1.129.0), but every other successful recognized shell access to `scoped-diff.patch` still covers every line: `wc -l`, which delivers no content, and any range form it does not recognise. A direct synthetic 100-line reproduction credited all 100 lines to `head -n 1`, `sed -n '1p'` and `wc -l` before 1.129.0, and still does for `wc -l`. A Read response that was partial also receives its requested range. In the other direction, a short `cat`/`nl` pipe is certified only when it is its call's only command, so one that shares its call is not counted (59 of 189 short piped reads on three real Codex runs); certifying it needs each command's own output, which neither host records. The metric therefore cannot establish complete content delivery. Keep file access distinct from delivered content: metadata commands credit no content, and unsupported or truncated delivery needs an unknown state. This concerns the delivered patch, independently of item 51's withheld-file queue.
 
-**Evidence:** October 5 shared-telemetry audit, `.claude/docs/analysis/2026-10-05-codex-telemetry-audit/audit-1.122.0.md` section 1; `scripts/analysis/review_transcript.py:_patch_lines_read`. Among 196 measurable reviewer rows in complete 1.122.0 subagent snapshots, 19 reported incomplete patch reads; the reproduction establishes the opposite overcounting risk without claiming those commands occurred in the shared runs.
+**Evidence:** October 5 shared-telemetry audit, `.claude/docs/analysis/2026-10-05-codex-telemetry-audit/audit-1.122.0.md` section 1; `scripts/analysis/run_payload.py:_patch_lines_read`. Among 196 measurable reviewer rows in complete 1.122.0 subagent snapshots, 19 reported incomplete patch reads; the reproduction establishes the opposite overcounting risk without claiming those commands occurred in the shared runs.
 **Deferred because:** the task was an audit; changing measurement semantics needs focused detector fixtures and an explicit unknown-coverage contract.
 **Do when:** before using patch-read percentages to validate delivery, gate reviewer output, or tune diff caps.
 
@@ -546,7 +546,7 @@ Several instructions name a Claude Code tool: `reviewer-protocol.md` ("Read the 
 
 ### 71. Briefing sizes and reviewer call budgets are calibrated on Claude Code
 
-The briefing-size limits and the `Read <file> offset=N limit=M` chunking in `agent/bootstrap.py` are measured against Claude Code's Read tool, and the tool-call target and ceiling `compute_review_budget()` sets were calibrated on Claude Code calls. Both apply unchanged to Codex reviewers, which read every file through the shell, where a command's output is cut at 65,536 bytes. Codex runs are measured since 1.129.0, so `tool_calls` and the patch-read counts now exist to calibrate against. Items 50 and 58 are about the same two mechanisms on Claude Code.
+The briefing-size limits and the `Read <file> offset=N limit=M` chunking in `agent/bootstrap.py` are measured against Claude Code's Read tool, and the tool-call target and ceiling `compute_review_budget()` sets were calibrated on Claude Code calls. Both apply unchanged to Codex reviewers, which read every file through the shell, where a command's output is cut at 65,536 bytes. Codex runs are measured since 1.129.0, so `tool_calls` and the patch-read counts now exist to calibrate against. Item 50 is the bootstrap stub's read-the-briefing reason, which goes to Codex reviewers unchanged; item 58 is the call budget's scaling with diff size, on both hosts.
 
 **Evidence:** the 2026-12-20 survey of the plugin on the Codex host; `codex_rollout.commands()`'s docstring for the cut (2,024 outputs at exactly 65,536 bytes in the two months to 2026-12-20).
 **Deferred because:** a calibration needs Codex runs measured on 1.129.0 or later, and none existed when the measurement shipped.
@@ -612,8 +612,8 @@ On both hosts a run's window opens at the human turn that triggered it, because 
 
 The Claude Code source counts a streamed response once, by its last record, because only the last carries the real usage. A response whose last record reset `output_tokens` to 0 is counted with no output, and its thinking count, now larger than its output, is not a usable count, so it is dropped; the session's reasoning total is then absent rather than short. Taking the largest recorded output of a response's records, or keeping the last record whose output is not 0, is the shape of a fix.
 
-**Evidence:** 2 of 82,503 Claude Code main-session responses on 2026-12-21 recorded a thinking count above their output: one whose last record reset `output_tokens` to 0, one that recorded 0 throughout (`usage_maps.py`'s module docstring).
-**Deferred because:** two responses in 82,503, and the last-record rule is what stopped a 45 to 84 % overcount, so changing it needs its own check over real transcripts.
+**Evidence:** 1 of 82,503 Claude Code main-session responses on 2026-12-21 had a last record that reset `output_tokens` to 0 under a thinking count (`usage_maps.py`'s module docstring). One more recorded an output of 0 throughout with a thinking count above it; no change to the de-duplication reaches that one.
+**Deferred because:** one response in 82,503, and the last-record rule is what stopped a 45 to 84 % overcount, so changing it needs its own check over real transcripts.
 **Do when:** an absent reasoning total is seen on a run that matters, or the response de-duplication is next changed.
 
 ### 80. A Codex run made before `run.host` was recorded reads as a Claude Code run in the cohort tool
@@ -655,3 +655,11 @@ For a duplicate-run-id conflict, `load._duplicate_conflict()` records `run.host`
 **Evidence:** in 1.129.0 the upload gained the host, the two `reason` codes, the effort of each agent and the orchestrator, and the reasoning counts, and the disclosure was extended to name them (2026-12-20).
 **Deferred because:** it changes the consent flow on every machine, and it was found late in the Codex measurement work, whose scope was measuring.
 **Do when:** the next change to the disclosure, or before the upload gains a field a user might object to.
+
+### 85. A thread with two rollout files is read from one of them
+
+The Codex CLI writes a second rollout for a thread it reverts, named `rollout-<time>-<thread id>_<rollout id>.jsonl`. `codex_rollout.find_thread()` globs `rollout-*<thread id>*.jsonl` across the day directories, which matches both files, and `_thread_in()` returns the first, in sorted path order, whose line 1 names the thread: the earlier day, then the earlier time, and for one time the unsuffixed name (`.` sorts before `_`), so the file from before the revert unless the second file names an earlier time. `find_child_thread()` looks in the child's start day first and then the days either side, and returns the first match the same way. Either way a run measurement reads one file of the thread and misses what the other holds, with no warning. Reading every file of the thread, or the one the CLI treats as current, is the shape of a fix, once it is known which file that is.
+
+**Evidence:** 0 rollout files with a `_<rollout id>` suffix under the sessions root on 2026-12-21; the file form is known from the Codex CLI's source only (0.179.0, read 2026-12-20).
+**Deferred because:** no such file exists to test against, and which of the two files holds the thread's current history is not known from real data.
+**Do when:** a rollout with that suffix appears under the sessions root, or a run measurement of a reverted thread is wanted.
