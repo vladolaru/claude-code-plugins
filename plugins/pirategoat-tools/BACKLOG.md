@@ -578,9 +578,9 @@ The manifest's `run.plugin_commit` is the build identity, the one field that tel
 
 ### 75. Codex runs at most 10 subagents at once, and step 6 spawns every reviewer together
 
-Codex states a limit of 10 subagents running at once, and the step-6 briefing on Codex tells the orchestrator to spawn every reviewer in one go. Runs with more reviewers have still finished whole, but nothing records how the orchestrator worked around the limit, whether by waiting or by spawning again after a refusal, and the briefing does not say what to do when a spawn is refused.
+Codex states a limit of 10 subagents running at once, and the step-6 briefing on Codex tells the orchestrator to spawn every reviewer in one go. Runs with more reviewers have still finished whole: the host refuses the spawn past the limit ("agent thread limit reached") and the orchestrator asks again under the same task name once a child has finished. It does so on its own; the briefing does not say what to do when a spawn is refused.
 
-**Evidence:** Codex CLI 0.179.0, asked directly on 2026-12-20; the three Codex runs of 2026-12-20 dispatched 18, 5 and 15 reviewers and got 18, 5 and 15 outputs; 3 of 99 spawn requests in that day's rollouts were refused by the host, for reasons the rollouts do not record.
+**Evidence:** Codex CLI 0.179.0, asked directly on 2026-12-20; the three Codex runs of 2026-12-20 dispatched 18, 5 and 15 reviewers and got 18, 5 and 15 outputs; 3 of 99 spawn requests in that day's rollouts were refused by the host. On 2026-12-21 two runs of 20 and 18 reviewers had 2 and 1 spawns refused, each taken on the second request, and every reviewer returned an output.
 **Deferred because:** no reviewer has been lost to it.
 **Do when:** a Codex run with more than 10 reviewers loses one, or the step-6 Codex briefing is next changed.
 

@@ -31,10 +31,16 @@ the output directory: the whole run id for a run directory, such as
 `20261220t141858z_2d29`), then `_<attempt>` from the second attempt on.
 Codex places the child at the agent path `/root/<task name>`.
 
-- `expected_calls()` counts the `spawn_agent` calls in the
-  orchestrator's window (`codex_rollout.spawn_requests()`) whose task
-  name `pipeline_contract.codex_task_attempt()` assigns to an agent with
-  this run's tag, a spawn the host refused included. The schema-gap set
+- `expected_calls()` counts the task names the `spawn_agent` calls in
+  the orchestrator's window asked for (`codex_rollout.spawn_requests()`)
+  that `pipeline_contract.codex_task_attempt()` assigns to an agent with
+  this run's tag, each name once. A task name is one dispatch: the host
+  refuses a second spawn under a name a child already took, so a name is
+  asked for again only after a refusal ("agent thread limit reached",
+  the host's limit on running children; 3 refusals in 2 runs on
+  2026-12-21, each taken on the second request). A spawn the host
+  refused and the orchestrator never repeated stays expected, and no
+  child correlates it. The schema-gap set
   is empty: a call carries its task name in its own arguments, and a
   call whose arguments do not parse to one is skipped by
   `spawn_requests()`, so it is not expected and raises nothing; if it
@@ -780,14 +786,15 @@ class CodexRunSource:
     def expected_calls(
         self, output_dir: str, recognized: set[str]
     ) -> tuple[Counter[str], set[str]]:
-        """The window's `spawn_agent` calls per agent their task name is,
-        refused spawns included. A call whose arguments name no task is
-        skipped by `spawn_requests()` (this module's docstring)."""
+        """The task names the window's `spawn_agent` calls asked for, per
+        agent each name is, a name counted once however often it was asked
+        for and a refused spawn included (this module's docstring). A call
+        whose arguments name no task is skipped by `spawn_requests()`."""
         candidates = self._candidates(recognized)
         tag = run_tag(output_dir)
         counts = Counter(
             agent
-            for task_name in codex_rollout.spawn_requests(self._entries)
+            for task_name in dict.fromkeys(codex_rollout.spawn_requests(self._entries))
             if (agent := _task_agent(task_name, candidates, tag)) is not None
         )
         return counts, set()

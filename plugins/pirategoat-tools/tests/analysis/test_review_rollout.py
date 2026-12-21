@@ -686,6 +686,22 @@ def test_each_tagged_child_is_its_agents_row_with_the_spawns_model_and_its_own_u
     assert "agent_transcript_missing" not in _codes(payload)
 
 
+def test_a_spawn_refused_and_then_taken_under_the_same_name_is_one_expected_agent(tmp_path):
+    """The host refuses a spawn while its limit of running children is
+    reached, and the orchestrator asks again under the same task name once
+    one has finished: one dispatch, which ran."""
+    task_name = _task("code-reviewer")
+    spawns = _spawn(task_name, None, "2026-12-20T10:15:01.000Z", started=False)
+    spawns += _spawn(task_name, _child_id(1), "2026-12-20T10:15:02.000Z")
+    _write_child(tmp_path, _child_id(1), task_name, _child_turn("child-turn", 16))
+
+    payload = _measure_run(tmp_path, _orchestrator(spawns), started=["code-reviewer"])
+
+    assert payload["correlation"]["expected_by_agent"] == {"code-reviewer": 1}
+    assert payload["correlation"]["missing_by_agent"] == {}
+    assert payload["completeness"]["agent_data"] is True
+
+
 def test_a_redispatched_synthesis_agent_is_two_rows_and_its_warnings_once(tmp_path):
     """Both attempts forked: the agent's warnings are raised once each."""
     spawns = []
@@ -707,7 +723,8 @@ def test_a_redispatched_synthesis_agent_is_two_rows_and_its_warnings_once(tmp_pa
 @pytest.mark.parametrize(
     "task_names,missing",
     [
-        pytest.param([_task("decision-reviewer")] * 2, {"decision-reviewer": 2}, id="one-path-twice"),
+        # One task name is one dispatch however often it was asked for.
+        pytest.param([_task("decision-reviewer")] * 2, {"decision-reviewer": 1}, id="one-path-twice"),
         pytest.param([_task("decision-reviewer"), _task("decision-reviewer", attempt=2)], {"decision-reviewer": 2},
                      id="two-attempts"),
         pytest.param([_task("code-reviewer"), _task("decision-reviewer")], {"code-reviewer": 1, "decision-reviewer": 1},
