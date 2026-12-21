@@ -1061,6 +1061,10 @@ def test_a_child_whose_rollout_is_gone_is_an_unmeasured_row(tmp_path, monkeypatc
             _reasoning("2026-12-20T10:16:03.000Z"),
             _record("t-resp", "2026-12-20T10:16:04.000Z", input_tokens=10, cached_input_tokens=80)]),
                      id="output-and-only-contradictory-records"),
+        # A record is evidence a response ran, with or without its output.
+        pytest.param({}, _child_turn("t", 16, responses=0, body=[
+            _record("t-resp", "2026-12-20T10:16:04.000Z", input_tokens=100, cached_input_tokens=101)]),
+                     id="only-a-contradictory-record"),
     ],
 )
 def test_a_child_the_reader_cannot_measure_is_an_unmeasured_row(tmp_path, child, lines):

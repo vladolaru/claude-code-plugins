@@ -88,9 +88,10 @@ Codex places the child at the agent path `/root/<task name>`.
   `paginated`, or a fork whose line 1 records no usable
   `subagent_history_start_ordinal`, whose copied parent history would
   otherwise be counted as its own. So is a child whose entries, up to
-  its end, hold model output and no usable usage record, one that
-  produces a usage map (`_usable_record`, `_usage_unmeasurable`, the
-  child's counterpart of the orchestrator's `usage_records_absent`): it spent tokens nothing counts, and a row of
+  its end, hold model output or a usage record and no usable usage
+  record, one that produces a usage map (`_usable_record`,
+  `_usage_unmeasurable`, the child's counterpart of the orchestrator's
+  `usage_records_absent`): it spent tokens nothing counts, and a row of
   zeros would be a measured zero. Each is an unmeasured row with
   `agent_transcript_missing`, expected and not measured. A child with no
   model output and no record spent nothing and keeps its zeros. A thread
@@ -246,9 +247,9 @@ cannot measure the run:
 - `unsupported_multi_agent_version`: the thread's multi-agent version
   (`codex_rollout.multi_agent_version`) is not `v2`, or is not
   recorded; the spawn and child records these readers rely on are v2's.
-- `usage_records_absent`: the window holds model output but no usable
-  `token_usage_record` (`_usable_record`; a CLI before 0.153.2 writes
-  none), so its usage cannot be read; reporting it would be a measured
+- `usage_records_absent`: the window holds model output or a usage
+  record, but no usable `token_usage_record` (`_usable_record`; a CLI
+  before 0.153.2 writes none), so its usage cannot be read; reporting it would be a measured
   zero for tokens that were spent.
 """
 
@@ -472,14 +473,17 @@ def _usable_record(entry: dict[str, Any] | None) -> tuple[Any, dict[str, int]] |
 
 
 def _usage_unmeasurable(entries: list[dict[str, Any]]) -> bool:
-    """Whether the entries hold model output and no usable usage record
-    (`_usable_record`): the session spent tokens and nothing says how
-    many, so a total would be a measured zero. A run's orchestrator is
-    then `usage_records_absent` and a child an unmeasured row; output
-    beside some usable records is short usage instead (`_usage_short`)."""
-    return any(codex_rollout.is_model_output(entry) for entry in entries) and not any(
-        _usable_record(entry) is not None for entry in entries
+    """Whether the entries hold evidence that a response ran, model output
+    or a usage record, and no usable usage record (`_usable_record`): the
+    session spent tokens and nothing says how many, so a total would be a
+    measured zero. A run's orchestrator is then `usage_records_absent`
+    and a child an unmeasured row; output beside some usable records is
+    short usage instead (`_usage_short`)."""
+    ran = any(
+        codex_rollout.is_model_output(entry) or codex_rollout.is_usage_record(entry)
+        for entry in entries
     )
+    return ran and not any(_usable_record(entry) is not None for entry in entries)
 
 
 def _usage_short(
