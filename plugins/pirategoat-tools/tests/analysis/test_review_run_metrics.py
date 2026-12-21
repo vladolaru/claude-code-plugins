@@ -2016,6 +2016,22 @@ class TestLoadRuns:
         assert "PRIVATE TOOL BODY" not in serialized
         assert "snapshot" not in serialized
 
+    @pytest.mark.parametrize(
+        "recorded, host",
+        [("codex", "codex"), ("", None), ("/private/host", None)],
+        ids=["codex", "unrecorded", "not-a-token"],
+    )
+    def test_a_legacy_log_keeps_the_host_its_start_recorded(self, tmp_path, recorded, host):
+        """Without its sidecar, a Codex run is still measured from its
+        rollouts: the start event's host is the only record of it."""
+        events = _legacy_events()
+        events[0]["pipeline"]["host"] = recorded
+        _write_jsonl(tmp_path / "legacy.jsonl", events)
+
+        [run] = load_runs(tmp_path)
+
+        assert run["run"]["host"] == host
+
     def test_concatenated_legacy_runs_reduce_to_the_first_segment(
         self, tmp_path
     ):

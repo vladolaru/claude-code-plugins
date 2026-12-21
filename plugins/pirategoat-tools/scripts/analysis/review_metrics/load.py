@@ -447,7 +447,9 @@ def _legacy_manifest(path: Path, *, invalid_sidecar: bool = False) -> dict[str, 
     ]
     safe_pipeline = _safe_scalar_map(
         pipeline,
-        ("session_id", "plugin_version", "plugin_commit", "mode", "repo_path", "output_dir"),
+        # `host` is held to the token grammar by `_sanitize_run`, as a
+        # manifest's is; without it a Codex run reads as Claude Code.
+        ("session_id", "plugin_version", "plugin_commit", "host", "mode", "repo_path", "output_dir"),
     )
     safe_pipeline["id"] = _legacy_id(start, end, steps)
     safe_pipeline["started_at"] = (
