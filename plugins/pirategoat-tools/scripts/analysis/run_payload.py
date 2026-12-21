@@ -589,9 +589,11 @@ _SHELLS = frozenset({"bash", "sh", "zsh"})
 
 def _shell_script(words: list[str], index: int) -> int | None:
     """Where the script a shell at `words[index]` is given with `-c` sits:
-    the word after the first single-dash option that carries `c` (`-c`,
-    `-lc`, `-ic`) among the option words that follow the shell; None when
-    there is none."""
+    the word after the first single-dash option word that carries `c`
+    (`-c`, `-lc`, `-ic`) among the option words that follow the shell;
+    None when there is none. `codex_rollout._script` reads a Codex
+    command's argv the same way; that module imports nothing from this
+    one, so the definition is stated in both."""
     for position in range(index + 1, len(words)):
         option = words[position]
         if not option.startswith("-"):

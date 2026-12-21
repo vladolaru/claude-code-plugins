@@ -777,6 +777,8 @@ def test_turn_ending_and_error(tmp_path, end_lines, ending, error):
     "command,script",
     [
         pytest.param(["/bin/zsh", "-lc", "cat a.txt"], "cat a.txt", id="login-shell"),
+        # 151 local commands have this shape (2026-12-21).
+        pytest.param(["/bin/zsh", "-c", "cat a.txt"], "cat a.txt", id="plain-shell"),
         pytest.param(["git", "status"], "git status", id="bare-argv"),
     ],
 )

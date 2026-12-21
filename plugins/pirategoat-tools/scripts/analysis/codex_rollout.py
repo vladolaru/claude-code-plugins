@@ -1035,19 +1035,35 @@ def spawn_requests(entries) -> list[str]:
     return names
 
 
+# Shells, by file name, whose `-c` option takes a script.
+_SHELLS = frozenset({"bash", "sh", "zsh"})
+
+
 def _script(command) -> str:
     """The shell script a `CommandExecution.command` ran.
 
-    `command[2]` for `[shell, "-lc", script]` (16,416 of 16,416 commands
-    in the 2026-12-20 rollouts), the list shell-quoted and joined for
-    any other argv, a bare string as is (older fixtures), and "" for
-    anything else.
+    For a shell (`bash`, `sh`, `zsh`, by file name) given a script, the
+    script: the word after the first single-dash option word that carries
+    `c` (`-c`, `-lc`, `-ic`) among the option words that follow the
+    shell, the same reading `run_payload._shell_script` gives a script
+    handed to a shell. Every local rollout on 2026-12-21 records one of
+    two shapes: `[shell, "-lc", script]` (342,621 commands) and
+    `[shell, "-c", script]` (151). Any other argv is shell-quoted and
+    joined, a bare string is taken as is (older fixtures), and anything
+    else is "".
     """
-    if isinstance(command, list) and len(command) == 3 and command[1] == "-lc" and isinstance(command[2], str):
-        return command[2]
-    if isinstance(command, list) and all(isinstance(part, str) for part in command):
-        return shlex.join(command)
-    return command if isinstance(command, str) else ""
+    if isinstance(command, str):
+        return command
+    if not isinstance(command, list) or not all(isinstance(part, str) for part in command):
+        return ""
+    if command and os.path.basename(command[0]) in _SHELLS:
+        for position in range(1, len(command) - 1):
+            option = command[position]
+            if not option.startswith("-"):
+                break
+            if not option.startswith("--") and "c" in option[1:]:
+                return command[position + 1]
+    return shlex.join(command)
 
 
 # The host's limit on a CommandExecution's recorded `aggregated_output`, in
