@@ -519,7 +519,9 @@ def _short_pipe_read(
     the options the detector accepts for them and one literal file
     operand, then one `_line_range` form. Any redirect, `|&` or further
     stage could hide or swallow the diagnostic, so it leaves the pipe
-    uncertified. The output is only checked, never kept.
+    uncertified. So does `cat -s`: it squeezes runs of blank lines, so the
+    lines the stage keeps are no longer the file's lines of those
+    numbers. The output is only checked, never kept.
     """
     if output is None or _READER_DIAGNOSTIC.match(output.lstrip()):
         return None
@@ -535,6 +537,8 @@ def _short_pipe_read(
     pipe = simple.index("|")
     reader, stage = simple[:pipe], simple[pipe + 1:]
     if not reader or reader[0] not in _SHORT_PIPE_READERS:
+        return None
+    if reader[0] == "cat" and ("-s" in reader or "--squeeze-blank" in reader):
         return None
     operands = _simple_command_read_paths(reader)
     line_range = _line_range(stage)

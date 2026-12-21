@@ -2356,9 +2356,13 @@ class TestAnalyzeSubagent:
         # the call's only command, whose output (here "ok") does not begin
         # with the reader's diagnostic; a redirect or `|&` that could hide
         # or swallow that line, a second operand, a third stage, a stage
-        # that is not a line range, or any other command in the call
-        # leaves it uncounted.
+        # that is not a line range, any other command in the call, or
+        # `cat -s`, whose squeezed blank lines shift the range off the
+        # file's own lines, leaves it uncounted.
         ("cat src/a.py | head -5", ["src/a.py"]),
+        ("cat -s src/a.py | head -5", []),
+        # For `nl`, `-s` names the separator and squeezes nothing.
+        ("nl -s : src/a.py | head -5", ["src/a.py"]),
         ("nl -ba src/a.py 2>/dev/null | sed -n '1,25p'", []),
         ("nl -ba src/a.py |& sed -n '2,5p'", []),
         ("cat src/a.py src/b.py | head -5", []),
