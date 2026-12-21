@@ -39,7 +39,7 @@ A `CommandExecution` item hands you the command, its `exit_code`, and its `durat
 | Compare metrics across threads or roles | `codex_session_metrics.py` |
 | Debug a failing command | `item_completed` → `CommandExecution` items with non-zero `exit_code`; `aggregated_output` (stdout and stderr as one stream) is inline |
 | Recover the prompt text or the model's reasoning | `response_item` entries of type `message` and `reasoning` — items do not carry full prompts |
-| Attribute cost to a thread | The sum of the `usage` blocks of its `token_usage_record` entries, one per model response; the last `event_msg/token_count` only for a rollout without them, or, when it is larger, for one holding a record that cannot be read |
+| Attribute cost to a thread | The sum of the `usage` blocks of its `token_usage_record` entries, one per model response; the last `event_msg/token_count` only for a rollout without them, or, when it is larger, for one holding a line or record that cannot be read |
 
 ## Session Data Locations
 
@@ -172,7 +172,7 @@ Each model response writes one top-level `token_usage_record` entry (CLI 0.153.2
 
 **Sum the records' `usage` blocks for a thread total** (or take the last record's `thread_token_usage`; the two agree on every rollout checked). A compaction request is a response with its own record. For per-turn cost, group `usage` by `turn_id`.
 
-`event_msg/token_count` entries carry `info.total_token_usage` (cumulative for the thread so far), `info.last_token_usage` (the last response's usage, except right after a compaction, when it is the new context size), `info.model_context_window`, and a `rate_limits` block. They are not an equivalent source: the `token_count` written after a compaction keeps the pre-compaction total, so the last one is lower than the records' sum in 70 of 853 threads at CLI 0.174 and later. Use the last one only for a rollout with no records, or, when it is larger than the sum, for one holding a record that cannot be read (that record's response is missing from the sum), and never sum them: `total_token_usage` is already cumulative, so summing multiply-counts by roughly the number of entries (the 11,366-line rollout above carries 1,942).
+`event_msg/token_count` entries carry `info.total_token_usage` (cumulative for the thread so far), `info.last_token_usage` (the last response's usage, except right after a compaction, when it is the new context size), `info.model_context_window`, and a `rate_limits` block. They are not an equivalent source: the `token_count` written after a compaction keeps the pre-compaction total, so the last one is lower than the records' sum in 70 of 853 threads at CLI 0.174 and later. Use the last one only for a rollout with no records, or, when it is larger than the sum, for one holding a line or record that cannot be read (its response may be missing from the sum), and never sum them: `total_token_usage` is already cumulative, so summing multiply-counts by roughly the number of entries (the 11,366-line rollout above carries 1,942).
 
 ## Gotchas
 

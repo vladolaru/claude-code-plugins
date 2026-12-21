@@ -586,6 +586,16 @@ _COMPACTED = json.dumps({"timestamp": "2026-08-18T16:01:12.000Z", "type": "compa
             (214, 90, 10, 1),
             id="a-rejected-record-falls-back-to-the-cumulative-count",
         ),
+        # A line that does not decode may be a record too, so the sum is short.
+        pytest.param(
+            [
+                json.dumps(usage_record("resp-1", input_tokens=100, cached_input_tokens=80, total_tokens=107)),
+                json.dumps(usage_record("resp-2"))[:40],
+                _token_line(214),
+            ],
+            (214, 90, 10, 1),
+            id="an-undecodable-line-falls-back-to-the-cumulative-count",
+        ),
         pytest.param(
             [
                 json.dumps(usage_record("resp-1", input_tokens=100, cached_input_tokens=80, total_tokens=107)),
