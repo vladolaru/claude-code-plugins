@@ -588,9 +588,9 @@ Codex states a limit of 10 subagents running at once, and the step-6 briefing on
 
 `spawn_agent` takes a `model`, and `list_agent_models` lists the models and efforts available, so on Codex each reviewer could run on a model chosen for it, as the registry's `model_tier` does on Claude Code. Today every Codex child runs on the orchestrator's model: Claude tiers never map to another host, so a Codex run records no tier, and the spawn passes only `reasoning_effort`.
 
-**Evidence:** Codex CLI 0.179.0, asked directly on 2026-12-20; `pipeline_contract.py`'s spawn instruction.
-**Deferred because:** choosing models is a cost and quality decision with its own field runs, and a Codex model table would be a second registry vocabulary; the measurement now records which model each child ran, which such a decision needs first.
-**Do when:** a few measured Codex runs show the reviewers' share of the cost, and someone wants to tier them.
+**Evidence:** Codex CLI 0.179.0, asked directly on 2026-12-20; `pipeline_contract.py`'s spawn instruction. Two measured Codex runs of 2026-12-21 (20 and 18 reviewers, every agent on the session's model): the reviewers took 81% of the uncached input in both, 73% and 66% of the cached input, and 72% and 75% of the output; the orchestrator took 9% to 25% and the two synthesis agents 7% to 12%. The agents Claude Code runs on its `sonnet` tier (15 and 14 reviewers plus the reconciliator) took 51% to 63% of each run, depending on the kind of token.
+**Deferred because:** choosing models is a cost and quality decision with its own field runs, and a Codex model table would be a second registry vocabulary.
+**Do when:** someone wants to tier them; the share of the cost is now measured.
 
 ### 77. No cohort groups by reasoning tokens or effort
 
