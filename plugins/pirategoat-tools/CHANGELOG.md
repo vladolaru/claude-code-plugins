@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A shell `grep` or `rg` that finds nothing is no longer counted as a tool failure; it is listed as a search miss, which shows on Codex runs, where every search goes through the shell.
 - `review_run_metrics.py` summarises Claude Code and Codex runs separately when a selection holds both.
 - Every `review_run_metrics.py` table now opens with a heading that names the host it measured.
+- `ecosystem-integration-reviewer` now runs at high reasoning effort like every other reviewer, instead of at the session's effort.
 
 ### Fixed
 

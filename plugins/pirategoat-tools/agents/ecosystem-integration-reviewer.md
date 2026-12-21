@@ -2,6 +2,7 @@
 name: ecosystem-integration-reviewer
 description: Integration-correctness and behavioral-alignment review against upstream source — verifies filter/action callback signatures, class override correctness (abstract implementations, final/visibility), REST route schemas, and behavioral assumptions (state, timing, return-value semantics, ordering) by reading Host Context paths when available and exploring locally when they are not.
 model: sonnet
+effort: high
 ---
 
 ## MANDATORY SETUP — Run Bootstrap Before Reviewing

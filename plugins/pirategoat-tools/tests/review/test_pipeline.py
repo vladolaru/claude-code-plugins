@@ -1137,6 +1137,16 @@ class TestStep6DispatchAgents:
             declared = parse_frontmatter(path.read_text()).get("effort")
             assert declared is None or mod.agent_effort(path.stem) == declared, path.name
 
+    def test_every_reviewer_triage_dispatches_sets_its_own_effort(self, mod):
+        """A reviewer without one runs at whatever effort the session
+        happens to be set to, on either host."""
+        registry = json.loads((mod.AGENTS_DIR.parent / "scripts/review/agent_registry.json").read_text())
+        reviewers = [
+            name for name, entry in registry["agents"].items()
+            if entry["dispatch_class"] in {"always", "conditional"}
+        ]
+        assert [name for name in reviewers if mod.agent_effort(name) is None] == []
+
     def test_claude_dispatch_text_is_unchanged(self, mod, tmp_path):
         for step in (6, 8, 10):
             text = self._claude_briefing(mod, tmp_path, step)
