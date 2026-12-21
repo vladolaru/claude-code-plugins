@@ -18,12 +18,16 @@ import sys
 import pytest
 
 from helpers.codex_rollout_lines import (
+    ONE_RESPONSE,
     child_started,
     event_line,
     item_line,
     meta_line,
+    response_item_line,
     spawn_call,
     subagent_source,
+    times,
+    turn_context_line,
     turn_started,
     usage_record,
     write_lines,
@@ -44,21 +48,6 @@ MODEL = "gpt-6.3-astra"
 STARTED_AT = "2026-12-20T10:00:05Z"
 ENDED_AT = "2026-12-20T10:30:00Z"
 ALLOCATE = "python3 /plugin/scripts/review/run_paths.py allocate --mode pr --pr 7"
-# One default record maps to this (`snapshot_usage` of 100 input, 80 cached).
-ONE_RESPONSE = {
-    "input_tokens": 20,
-    "cache_creation_input_tokens": 0,
-    "cache_read_input_tokens": 80,
-    "effective_input_tokens": 100,
-    "output_tokens": 7,
-    "reasoning_output_tokens": 3,
-}
-
-
-def _times(usage, count):
-    """`count` responses of `usage`, summed: the sum of none carries a
-    reasoning count of 0, since it spent no output."""
-    return {key: value * count for key, value in usage.items()}
 
 
 def _record(response_id, timestamp, **counters):
@@ -66,22 +55,16 @@ def _record(response_id, timestamp, **counters):
 
 
 def _turn_context(timestamp, multi_agent_version="v2", effort=None):
-    payload = {"model": MODEL}
-    if multi_agent_version is not None:
-        payload["multi_agent_version"] = multi_agent_version
-    if effort is not None:
-        payload["effort"] = effort
-    return json.dumps({"timestamp": timestamp, "type": "turn_context", "payload": payload})
+    return turn_context_line(timestamp, model=MODEL, multi_agent_version=multi_agent_version, effort=effort)
 
 
 def _reasoning(timestamp):
-    return json.dumps({"timestamp": timestamp, "type": "response_item", "payload": {"type": "reasoning", "summary": []}})
+    return response_item_line("reasoning", timestamp=timestamp, summary=[])
 
 
 def _exec_call(timestamp):
     """The `exec` tool call a response issues; its commands complete later."""
-    payload = {"type": "custom_tool_call", "name": "exec", "call_id": f"call-{timestamp}", "input": ""}
-    return json.dumps({"timestamp": timestamp, "type": "response_item", "payload": payload})
+    return response_item_line("custom_tool_call", timestamp=timestamp, name="exec", call_id=f"call-{timestamp}", input="")
 
 
 def _command(script, timestamp, exit_code=0, output="", cwd="/work/repo"):
@@ -226,9 +209,9 @@ def test_the_window_opens_at_the_runs_human_turn_and_counts_each_response_once(t
     payload = _measure(tmp_path, lines)
 
     assert payload["available"] is True
-    assert payload["usage"] == _times(ONE_RESPONSE, 2)
-    assert payload["orchestrator_usage_by_step"]["1"] == _times(ONE_RESPONSE, 2)
-    assert payload["orchestrator_usage_by_model"] == {MODEL: _times(ONE_RESPONSE, 2)}
+    assert payload["usage"] == times(ONE_RESPONSE, 2)
+    assert payload["orchestrator_usage_by_step"]["1"] == times(ONE_RESPONSE, 2)
+    assert payload["orchestrator_usage_by_model"] == {MODEL: times(ONE_RESPONSE, 2)}
     assert payload["completeness"]["orchestrator_data"] is True
 
 
@@ -240,7 +223,7 @@ def test_an_agent_started_turn_does_not_close_the_window(tmp_path):
         _record("resp-3", "2026-12-20T10:31:01.500Z"),
     ]
 
-    assert _measure(tmp_path, lines)["usage"] == _times(ONE_RESPONSE, 3)
+    assert _measure(tmp_path, lines)["usage"] == times(ONE_RESPONSE, 3)
 
 
 @pytest.mark.parametrize(
@@ -260,7 +243,7 @@ def test_the_next_human_turn_after_the_run_closes_the_window(tmp_path, turn_at, 
         _record("resp-3", "2026-12-20T10:31:01.500Z"),
     ]
 
-    assert _measure(tmp_path, lines, **manifest_overrides)["usage"] == _times(ONE_RESPONSE, responses)
+    assert _measure(tmp_path, lines, **manifest_overrides)["usage"] == times(ONE_RESPONSE, responses)
 
 
 @pytest.mark.parametrize(
@@ -299,7 +282,7 @@ def test_a_response_counts_in_the_step_it_began_in_with_its_last_records_usage(t
     payload = review_rollout.enrich_run_rollout(manifest, tmp_path, {"code-reviewer"})
 
     assert payload["orchestrator_usage_by_step"] == {
-        "unattributed": _times(ONE_RESPONSE, 0),
+        "unattributed": times(ONE_RESPONSE, 0),
         "1": {**ONE_RESPONSE, "output_tokens": 9},
         "2": ONE_RESPONSE,
     }
@@ -311,7 +294,7 @@ def test_the_orchestrator_model_map_is_withheld_when_a_model_name_is_not_kept(tm
 
     payload = _measure(tmp_path, lines)
 
-    assert payload["usage"] == _times(ONE_RESPONSE, 3)
+    assert payload["usage"] == times(ONE_RESPONSE, 3)
     assert payload["orchestrator_usage_by_model"] is None
 
 
@@ -361,7 +344,7 @@ def test_a_run_allocated_after_the_end_closes_the_window_at_the_response_that_al
     closes nothing."""
     payload = _measure(tmp_path, _lines() + after_end)
 
-    assert payload["usage"] == _times(ONE_RESPONSE, responses)
+    assert payload["usage"] == times(ONE_RESPONSE, responses)
     assert len(payload["tool_failures"]) == failures
     assert "orchestrator_transcript_unresolved_calls" not in _codes(payload)
 
@@ -437,7 +420,7 @@ def test_evidence_the_window_cannot_vouch_for_is_reported(tmp_path, change, code
 
     assert code in _codes(payload)
     assert payload["completeness"]["orchestrator_data"] is False
-    assert payload["usage"] == _times(ONE_RESPONSE, responses)
+    assert payload["usage"] == times(ONE_RESPONSE, responses)
 
 
 def _unreadable(path, monkeypatch):
@@ -521,7 +504,7 @@ def test_model_output_no_usage_record_follows_makes_the_orchestrators_usage_shor
     payload = _measure(tmp_path, lines, **manifest_overrides)
 
     assert ("orchestrator_transcript_parse_gap" in _codes(payload)) is flagged
-    assert payload["usage"] == _times(ONE_RESPONSE, responses)
+    assert payload["usage"] == times(ONE_RESPONSE, responses)
 
 
 @pytest.mark.parametrize(
@@ -671,7 +654,7 @@ def test_each_tagged_child_is_its_agents_row_with_the_spawns_model_and_its_own_u
 
     assert [(row["agent"], row["agent_id"], row["model"], row["usage"], row["dispatched_at"])
             for row in payload["agent_usage"]] == [
-        (agent, _child_id(number), SPAWN_MODEL, _times(ONE_RESPONSE, responses),
+        (agent, _child_id(number), SPAWN_MODEL, times(ONE_RESPONSE, responses),
          f"2026-12-20T10:15:0{number}+00:00")
         for number, (agent, responses) in enumerate(children, 1)
     ]
@@ -682,7 +665,7 @@ def test_each_tagged_child_is_its_agents_row_with_the_spawns_model_and_its_own_u
     assert payload["correlation"]["missing_by_agent"] == {
         "critic": 1, "repo-beta-reviewer": 1, "security-reviewer": 1,
     }
-    assert payload["usage"] == _times(ONE_RESPONSE, 2 + 1 + 2 + 3 + 1)
+    assert payload["usage"] == times(ONE_RESPONSE, 2 + 1 + 2 + 3 + 1)
     assert "agent_transcript_missing" not in _codes(payload)
 
 
@@ -782,7 +765,7 @@ def test_a_child_that_received_a_follow_up_is_one_row_holding_the_turns_the_run_
                            started=["code-reviewer"], **manifest_overrides)
 
     [row] = payload["agent_usage"]
-    assert (row["agent"], row["usage"]) == ("code-reviewer", _times(ONE_RESPONSE, responses))
+    assert (row["agent"], row["usage"]) == ("code-reviewer", times(ONE_RESPONSE, responses))
     assert row["termination"]["stop_reasons"] == {"task_complete": endings}
 
 
@@ -996,7 +979,7 @@ def test_two_runs_in_one_thread_each_hold_only_their_own_children_and_usage(
     payload = _measure_run(tmp_path, lines, run_id, started=["code-reviewer"], **window)
 
     assert [row["agent_id"] for row in payload["agent_usage"]] == [child]
-    assert payload["orchestrator_usage_by_model"] == {MODEL: _times(ONE_RESPONSE, orchestrator_responses)}
+    assert payload["orchestrator_usage_by_model"] == {MODEL: times(ONE_RESPONSE, orchestrator_responses)}
 
 
 @pytest.mark.parametrize(
@@ -1122,7 +1105,7 @@ def test_a_child_the_reader_cannot_measure_is_an_unmeasured_row(tmp_path, child,
     assert (row["available"], row["usage"]) == (False, None)
     assert {"code": "agent_transcript_missing", "agent": "code-reviewer"} in payload["warnings"]
     assert payload["completeness"]["agent_data"] is False
-    assert payload["usage"] == _times(ONE_RESPONSE, 2)
+    assert payload["usage"] == times(ONE_RESPONSE, 2)
 
 
 # The allocating response asks for a child before its usage record; the
@@ -1151,7 +1134,7 @@ def test_a_spawn_by_the_response_that_allocates_the_next_run_is_not_the_runs(tmp
 
     payload = _measure_run(tmp_path, _lines() + _LAST_RESPONSE + allocating_response)
 
-    assert payload["usage"] == _times(ONE_RESPONSE, 3)
+    assert payload["usage"] == times(ONE_RESPONSE, 3)
     assert (payload["agent_usage"], payload["correlation"]["expected_by_agent"]) == ([], {})
 
 

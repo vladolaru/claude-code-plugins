@@ -22,12 +22,15 @@ from pathlib import Path
 import pytest
 
 from helpers.codex_rollout_lines import (
+    ONE_RESPONSE,
     child_started,
     event_line,
     item_line,
     meta_line,
     spawn_call,
     subagent_source,
+    times,
+    turn_context_line,
     turn_started,
     usage_record,
     write_lines,
@@ -273,37 +276,21 @@ CODEX_ORCHESTRATOR_MODEL = "gpt-6.4-orbit"
 CODEX_SPAWN_MODELS = {"security-reviewer": "gpt-6.2-nova", "code-reviewer": "gpt-6.3-astra"}
 CODEX_CHILD_RECORD_MODEL = "gpt-6.1-pebble"
 CODEX_CHILD_RESPONSES = {"security-reviewer": 2, "code-reviewer": 1}
-# One default record (`usage_record`) mapped by the Codex source.
-ONE_CODEX_RESPONSE = {
-    "input_tokens": 20,
-    "cache_creation_input_tokens": 0,
-    "cache_read_input_tokens": 80,
-    "effective_input_tokens": 100,
-    "output_tokens": 7,
-    "reasoning_output_tokens": 3,
-}
 
 
 def _codex_time(seconds: int) -> str:
     return (_START + timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
-def _times(usage: dict, count: int) -> dict:
-    """`count` responses of `usage`, summed: the sum of none carries a
-    reasoning count of 0, since it spent no output."""
-    return {key: value * count for key, value in usage.items()}
-
-
 def _codex_child_id(number: int) -> str:
     return f"019b4a5c-0000-7000-8000-0000000c{number:04d}"
 
 
-def _codex_turn_context(seconds: int, effort: str) -> str:
+def _codex_turn_context(seconds: int, effort: str | None) -> str:
     """The `turn_context` a turn writes after its `task_started`."""
-    return json.dumps({
-        "timestamp": _codex_time(seconds), "type": "turn_context",
-        "payload": {"model": CODEX_ORCHESTRATOR_MODEL, "multi_agent_version": "v2", "effort": effort},
-    })
+    return turn_context_line(
+        _codex_time(seconds), model=CODEX_ORCHESTRATOR_MODEL, multi_agent_version="v2", effort=effort
+    )
 
 
 def _write_codex_run(root: Path, out: Path, thread: str = CODEX_THREAD, nested: bool = False) -> None:
@@ -316,10 +303,7 @@ def _write_codex_run(root: Path, out: Path, thread: str = CODEX_THREAD, nested: 
     tag = run_paths.run_tag(out)
     lines = [
         meta_line(_codex_time(-60), id=thread, session_id=thread, history_mode="paginated"),
-        json.dumps({
-            "timestamp": _codex_time(-59), "type": "turn_context",
-            "payload": {"model": CODEX_ORCHESTRATOR_MODEL, "multi_agent_version": "v2"},
-        }),
+        _codex_turn_context(-59, None),
         turn_started("turn-1", timestamp=_codex_time(-5)),
         _codex_turn_context(-5, "high"),
         json.dumps(usage_record("resp-1", timestamp=_codex_time(1), model=CODEX_ORCHESTRATOR_MODEL)),
@@ -407,17 +391,17 @@ class TestCodexRun:
         assert {
             row["agent"]: (row["model"], row["usage"]) for row in snapshot["subagent_usage"]
         } == {
-            agent: (CODEX_SPAWN_MODELS[agent], _times(ONE_CODEX_RESPONSE, CODEX_CHILD_RESPONSES[agent]))
+            agent: (CODEX_SPAWN_MODELS[agent], times(ONE_RESPONSE, CODEX_CHILD_RESPONSES[agent]))
             for agent in CODEX_SPAWN_MODELS
         }
         assert snapshot["usage_by_model"] == {
-            CODEX_SPAWN_MODELS[agent]: _times(ONE_CODEX_RESPONSE, CODEX_CHILD_RESPONSES[agent])
+            CODEX_SPAWN_MODELS[agent]: times(ONE_RESPONSE, CODEX_CHILD_RESPONSES[agent])
             for agent in CODEX_SPAWN_MODELS
         }
         for field, total in snapshot["subagent_totals"].items():
             assert sum(bucket[field] for bucket in snapshot["usage_by_model"].values()) == total
         assert snapshot["orchestrator_usage_by_model"] == {
-            CODEX_ORCHESTRATOR_MODEL: _times(ONE_CODEX_RESPONSE, 2)
+            CODEX_ORCHESTRATOR_MODEL: times(ONE_RESPONSE, 2)
         }
 
     @pytest.mark.parametrize(

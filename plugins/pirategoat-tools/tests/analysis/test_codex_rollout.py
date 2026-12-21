@@ -18,7 +18,9 @@ from helpers.codex_rollout_lines import (
     event_line,
     item_line,
     meta_line,
+    response_item_line,
     subagent_source,
+    turn_context_line,
     turn_started,
     usage_record,
     write_lines,
@@ -216,17 +218,13 @@ def _token_line(total, timestamp="2026-08-18T16:01:31.000Z"):
     )
 
 
-def _turn_context_line(model="gpt-5.6-terra", timestamp="2026-08-18T16:01:25.000Z"):
-    return json.dumps({"timestamp": timestamp, "type": "turn_context", "payload": {"model": model}})
-
-
 def test_scan_counts_items_and_command_failures(tmp_path):
     path = tmp_path / "rollout-scan.jsonl"
     path.write_text(
         "\n".join(
             [
                 meta_line(),
-                _turn_context_line(),
+                turn_context_line("2026-08-18T16:01:25.000Z", model="gpt-5.6-terra"),
                 item_line("CommandExecution", exit_code=0, duration=1.5, command="ls"),
                 item_line("CommandExecution", exit_code=1, duration=0.5, command="false"),
                 item_line(
@@ -488,23 +486,17 @@ def test_window_boundary_is_inclusive_on_both_ends(tmp_path):
 
 
 def _function_call(name, arguments, call_id, output):
-    call = {
-        "timestamp": "2026-08-18T16:01:20.000Z",
-        "type": "response_item",
-        "payload": {
-            "type": "function_call",
-            "name": name,
-            "namespace": "collaboration",
-            "arguments": json.dumps(arguments),
-            "call_id": call_id,
-        },
-    }
-    result = {
-        "timestamp": "2026-08-18T16:01:21.000Z",
-        "type": "response_item",
-        "payload": {"type": "function_call_output", "call_id": call_id, "output": output},
-    }
-    return [json.dumps(call), json.dumps(result)]
+    return [
+        response_item_line(
+            "function_call",
+            timestamp="2026-08-18T16:01:20.000Z",
+            name=name,
+            namespace="collaboration",
+            arguments=json.dumps(arguments),
+            call_id=call_id,
+        ),
+        response_item_line("function_call_output", timestamp="2026-08-18T16:01:21.000Z", call_id=call_id, output=output),
+    ]
 
 
 def _own(path):
@@ -548,8 +540,7 @@ def test_thread_meta_reads_fork_and_history_fields(tmp_path, overrides, expected
 def test_multi_agent_version_comes_from_turn_context(tmp_path, turn_contexts, expected):
     """A root's line 1 never carries it, so line 1 is not where to look."""
     lines = [meta_line(multi_agent_version="v1")]
-    lines += [json.dumps({"timestamp": "2026-08-18T16:01:00.000Z", "type": "turn_context", "payload": payload})
-              for payload in turn_contexts]
+    lines += [turn_context_line(**payload) for payload in turn_contexts]
     path = write_lines(tmp_path / "rollout-mav.jsonl", lines)
 
     assert codex_rollout.multi_agent_version(_own(path)) == expected
@@ -697,18 +688,19 @@ def test_a_damaged_usage_record_is_still_a_usage_record():
     assert codex_rollout.is_usage_record(json.loads(event_line("token_count"))) is False
 
 
-def _response_item(**payload):
-    return {"timestamp": "2026-08-18T16:01:00.000Z", "type": "response_item", "payload": payload}
+def _response_item(payload_type, **fields):
+    """A `response_item` entry as the readers take it: one parsed line."""
+    return json.loads(response_item_line(payload_type, **fields))
 
 
 @pytest.mark.parametrize(
     "entry,expected",
     [
-        pytest.param(_response_item(type="message", role="assistant", content=[]), True, id="assistant-message"),
-        pytest.param(_response_item(type="reasoning", summary=[]), True, id="reasoning"),
-        pytest.param(_response_item(type="custom_tool_call", name="exec", input=""), True, id="tool-call"),
-        pytest.param(_response_item(type="custom_tool_call_output", output=""), False, id="tool-call-output"),
-        pytest.param(_response_item(type="message", role="user", content=[]), False, id="user-message"),
+        pytest.param(_response_item("message", role="assistant", content=[]), True, id="assistant-message"),
+        pytest.param(_response_item("reasoning", summary=[]), True, id="reasoning"),
+        pytest.param(_response_item("custom_tool_call", name="exec", input=""), True, id="tool-call"),
+        pytest.param(_response_item("custom_tool_call_output", output=""), False, id="tool-call-output"),
+        pytest.param(_response_item("message", role="user", content=[]), False, id="user-message"),
         pytest.param(json.loads(event_line("task_started", turn_id="t")), False, id="not-a-response-item"),
     ],
 )
@@ -719,10 +711,10 @@ def test_model_output_is_what_a_response_emits(entry, expected):
 @pytest.mark.parametrize(
     "entry,expected",
     [
-        pytest.param(_response_item(type="custom_tool_call", name="exec", input=""), True, id="exec-call"),
-        pytest.param(_response_item(type="function_call", name="spawn_agent", arguments="{}"), True,
+        pytest.param(_response_item("custom_tool_call", name="exec", input=""), True, id="exec-call"),
+        pytest.param(_response_item("function_call", name="spawn_agent", arguments="{}"), True,
                      id="function-call"),
-        pytest.param(_response_item(type="reasoning", summary=[]), False, id="reasoning"),
+        pytest.param(_response_item("reasoning", summary=[]), False, id="reasoning"),
     ],
 )
 def test_a_tool_call_is_a_call_the_model_emitted(entry, expected):
@@ -895,14 +887,14 @@ def test_spawn_requests_include_a_refused_spawn(tmp_path):
 
 
 def test_spawn_arguments_nested_past_the_decoder_name_no_spawn():
-    entry = _response_item(type="function_call", name="spawn_agent", arguments=_TOO_DEEP, call_id="call-1")
+    entry = _response_item("function_call", name="spawn_agent", arguments=_TOO_DEEP, call_id="call-1")
 
     assert codex_rollout.spawn_requests([entry]) == []
 
 
 @pytest.mark.parametrize("kind", [pytest.param([], id="a-list"), pytest.param({}, id="an-object")])
 def test_an_event_whose_type_is_not_text_ends_no_turn(kind):
-    reasoning = _response_item(type="reasoning", summary=[])
+    reasoning = _response_item("reasoning", summary=[])
     odd_event = {"timestamp": "2026-08-18T16:01:01.000Z", "type": "event_msg", "payload": {"type": kind}}
 
     assert codex_rollout.uncovered_output([reasoning, odd_event]) == ([], [0])

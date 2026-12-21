@@ -5,7 +5,8 @@ Each line builder returns one line's JSON text (`usage_record` returns
 the entry as a dict, `counters` a record's usage block), so a test
 spells out the schema it relies on. Every
 line is `{"timestamp", "type", "payload"}`; the payload shapes follow
-`analysis/codex_rollout.py`'s docstrings.
+`analysis/codex_rollout.py`'s docstrings. `ONE_RESPONSE` and `times()`
+give the usage map the default records add up to.
 """
 
 import json
@@ -47,14 +48,27 @@ def subagent_source(role="worker", agent_path="/root/child_1", depth=1, parent_t
 
 def spawn_call(task_name, timestamp="2026-08-18T16:01:20.000Z", call_id="call-spawn"):
     """A `spawn_agent` function call asking for a child under `task_name`."""
-    payload = {
-        "type": "function_call",
-        "name": "spawn_agent",
-        "namespace": "collaboration",
-        "arguments": json.dumps({"task_name": task_name, "message": "go"}),
-        "call_id": call_id,
-    }
+    return response_item_line(
+        "function_call",
+        timestamp=timestamp,
+        name="spawn_agent",
+        namespace="collaboration",
+        arguments=json.dumps({"task_name": task_name, "message": "go"}),
+        call_id=call_id,
+    )
+
+
+def response_item_line(payload_type, timestamp="2026-08-18T16:01:00.000Z", **fields):
+    """A `response_item` line of `payload_type` with these payload fields."""
+    payload = {"type": payload_type}
+    payload.update(fields)
     return json.dumps({"timestamp": timestamp, "type": "response_item", "payload": payload})
+
+
+def turn_context_line(timestamp="2026-08-18T16:01:00.000Z", **fields):
+    """A `turn_context` line with these payload fields; a field given as None is left out."""
+    payload = {key: value for key, value in fields.items() if value is not None}
+    return json.dumps({"timestamp": timestamp, "type": "turn_context", "payload": payload})
 
 
 def child_started(thread_id, agent_path, model="gpt-6.3-astra", timestamp="2026-08-18T16:01:21.000Z"):
@@ -93,6 +107,24 @@ def counters(**overrides):
     }
     values.update(overrides)
     return {key: value for key, value in values.items() if value is not None}
+
+
+# The usage map one default `usage_record` maps to on the Codex source
+# (100 input of which 80 cached, 7 output of which 3 reasoning).
+ONE_RESPONSE = {
+    "input_tokens": 20,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 80,
+    "effective_input_tokens": 100,
+    "output_tokens": 7,
+    "reasoning_output_tokens": 3,
+}
+
+
+def times(usage, count):
+    """`count` responses of `usage`, summed: the sum of none carries a
+    reasoning count of 0, since it spent no output."""
+    return {key: value * count for key, value in usage.items()}
 
 
 def usage_record(
