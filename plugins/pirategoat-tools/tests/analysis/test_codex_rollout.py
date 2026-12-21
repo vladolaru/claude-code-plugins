@@ -286,11 +286,15 @@ def test_scan_computes_duration_from_first_and_last_timestamp(tmp_path):
 _TOO_DEEP = "[" * 200_000 + "]" * 200_000
 
 
-@pytest.mark.parametrize("damaged", [pytest.param("{truncated", id="truncated"),
-                                     pytest.param(_TOO_DEEP, id="nested-past-the-decoder")])
+@pytest.mark.parametrize("damaged", [pytest.param(b"{truncated", id="truncated"),
+                                     pytest.param(_TOO_DEEP.encode(), id="nested-past-the-decoder"),
+                                     # Decoded with replacement, this would read as a sound entry.
+                                     pytest.param(b'{"type": "x", "payload": {"text": "\xff"}}',
+                                                  id="not-utf-8-inside-a-string")])
 def test_scan_counts_malformed_lines_without_raising(tmp_path, damaged):
     path = tmp_path / "rollout-malformed.jsonl"
-    path.write_text("\n".join([meta_line(), damaged, item_line("AgentMessage", content="ok")]) + "\n")
+    path.write_bytes(b"\n".join([meta_line().encode(), damaged, item_line("AgentMessage", content="ok").encode()])
+                     + b"\n")
 
     scan = codex_rollout.scan_thread(path)
 
