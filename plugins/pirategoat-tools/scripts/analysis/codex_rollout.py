@@ -26,6 +26,13 @@ it:
   takes any iterable of entries, skips the `None` a parse gap yields, and
   documents the entry types and fields it reads.
 
+Every value in a rollout is host-written, so no reader raises on one: a
+line or a field it cannot read is skipped, counted as damaged, or read as
+None. A line goes through `_decode()` (a line nested past the decoder's
+recursion limit is damaged, like one that is not JSON), a timestamp
+through `_parse_timestamp()` (UTC, or None), and a working directory
+through `_command_cwd()`.
+
 A forked subagent's rollout opens with a copy of its parent's history
 (the parent's `session_meta` on line 2, then the parent's turns up to the
 spawn, often ending in a `turn_aborted` with the parent's turn id). The
@@ -51,7 +58,7 @@ import os
 import shlex
 import time
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator, Mapping
 from urllib.parse import unquote, urlsplit
@@ -155,11 +162,7 @@ def read_thread_meta(path: Path) -> ThreadMeta | None:
     except OSError:
         return None
 
-    try:
-        entry = json.loads(first_line)
-    except (json.JSONDecodeError, ValueError):
-        return None
-
+    entry = _decode(first_line)
     if not isinstance(entry, dict) or entry.get("type") != "session_meta":
         return None
 
@@ -204,6 +207,16 @@ def read_thread_meta(path: Path) -> ThreadMeta | None:
         own_start_ordinal=own_start,
         history_mode=_text_or_none(payload.get("history_mode")) or "",
     )
+
+
+def _decode(text: str):
+    """A line's JSON value, or None when it does not decode: not JSON, or
+    nested deeper than the decoder recurses (`RecursionError`). A reader
+    treats None as it treats any value that is not an object."""
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        return None
 
 
 def _text_or_none(value) -> str | None:
@@ -378,11 +391,18 @@ class ThreadScan:
 
 
 def _parse_timestamp(value) -> datetime | None:
+    """A host-written timestamp as an instant in UTC, or None when it names
+    no instant: not ISO 8601, no UTC offset (a naive time cannot be
+    compared with or subtracted from the others), or outside the years a
+    `datetime` holds once moved to UTC."""
     if not isinstance(value, str):
         return None
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None or parsed.utcoffset() is None:
+            return None
+        return parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
         return None
 
 
@@ -528,10 +548,11 @@ def uncovered_output(entries: list) -> tuple[list[int], list[int]]:
             pending.append(index)
         else:
             payload = _event(entry)
-            if payload is not None and payload.get("type") in _TURN_BOUNDARIES:
+            kind = payload.get("type") if payload is not None else None
+            if isinstance(kind, str) and kind in _TURN_BOUNDARIES:
                 ended.extend(pending)
                 pending = []
-                last_boundary = payload["type"]
+                last_boundary = kind
     if last_boundary not in (None, "task_started"):
         # Written after the turn's end entry: that turn has ended.
         return ended + pending, []
@@ -619,11 +640,7 @@ def scan_thread(path: Path, keep_items: bool = False) -> ThreadScan:
             line = line.strip()
             if not line:
                 continue
-            try:
-                entry = json.loads(line)
-            except (json.JSONDecodeError, ValueError):
-                scan.malformed_lines += 1
-                continue
+            entry = _decode(line)
             if not isinstance(entry, dict):
                 scan.malformed_lines += 1
                 continue
@@ -737,10 +754,7 @@ def iter_own_entries(path: Path) -> Iterator[dict | None]:
             text = line.strip()
             if not text:
                 continue
-            try:
-                entry = json.loads(text)
-            except (json.JSONDecodeError, ValueError):
-                entry = None
+            entry = _decode(text)
             if not isinstance(entry, dict):
                 if index >= start:
                     yield None
@@ -1005,10 +1019,7 @@ def spawn_requests(entries) -> list[str]:
         if payload.get("type") != "function_call" or payload.get("name") != "spawn_agent":
             continue
         arguments = payload.get("arguments")
-        try:
-            parsed = json.loads(arguments) if isinstance(arguments, str) else None
-        except (json.JSONDecodeError, ValueError):
-            parsed = None
+        parsed = _decode(arguments) if isinstance(arguments, str) else None
         name = _text_or_none(parsed.get("task_name")) if isinstance(parsed, dict) else None
         if name is not None:
             names.append(name)
@@ -1047,13 +1058,17 @@ def _command_cwd(value) -> str | None:
     commands on 2026-12-20, CLI 0.179.0), whose path is percent-encoded;
     a bare absolute path (older fixtures) is taken as is. A URI naming
     another host, another scheme, a relative path or anything else is
-    None, since it names no directory on this machine.
+    None, since it names no directory on this machine, and so is a URI
+    `urlsplit` refuses (an unbalanced `[` in its host).
     """
     if not isinstance(value, str) or not value:
         return None
     if value.startswith("/"):
         return value
-    parts = urlsplit(value)
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return None
     if parts.scheme != "file" or parts.netloc not in ("", "localhost") or not parts.path.startswith("/"):
         return None
     return unquote(parts.path)
@@ -1295,11 +1310,18 @@ def find_child_thread(sessions_dir: Path, thread_id: str, started_at: datetime |
     if not sessions_dir.is_dir():
         return None
     name = f"rollout-*{thread_id}*.jsonl"
-    if started_at is None:
+    try:
+        day = started_at.astimezone().date() if started_at is not None else None
+    except OverflowError:
+        # An instant the local calendar cannot hold names no day directory.
+        day = None
+    if day is None:
         return _thread_in(sessions_dir.glob(f"*/*/*/{name}"), thread_id)
-    day = started_at.astimezone().date()
     for offset in (0, -1, 1):
-        candidate = day + timedelta(days=offset)
+        try:
+            candidate = day + timedelta(days=offset)
+        except OverflowError:
+            continue
         directory = sessions_dir / f"{candidate.year:04d}" / f"{candidate.month:02d}" / f"{candidate.day:02d}"
         found = _thread_in(directory.glob(name), thread_id)
         if found is not None:

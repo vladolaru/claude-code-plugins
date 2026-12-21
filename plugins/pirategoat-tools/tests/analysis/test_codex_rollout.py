@@ -8,7 +8,7 @@ than real rollouts so the schema expectations are explicit and readable.
 
 import json
 import os
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -64,6 +64,7 @@ def test_tolerates_source_as_bare_string(tmp_path):
     "first_line",
     [
         pytest.param("{not json\n", id="malformed-json"),
+        pytest.param("[" * 200_000 + "]" * 200_000 + "\n", id="nested-past-the-decoder"),
         pytest.param(
             json.dumps({"type": "event_msg", "payload": {"type": "task_started"}}) + "\n",
             id="not-session-meta",
@@ -281,14 +282,41 @@ def test_scan_computes_duration_from_first_and_last_timestamp(tmp_path):
     assert scan.duration_seconds == pytest.approx(150.0, abs=1.0)
 
 
-def test_scan_counts_malformed_lines_without_raising(tmp_path):
+# Nested deeper than the JSON decoder recurses: `RecursionError`, not `ValueError`.
+_TOO_DEEP = "[" * 200_000 + "]" * 200_000
+
+
+@pytest.mark.parametrize("damaged", [pytest.param("{truncated", id="truncated"),
+                                     pytest.param(_TOO_DEEP, id="nested-past-the-decoder")])
+def test_scan_counts_malformed_lines_without_raising(tmp_path, damaged):
     path = tmp_path / "rollout-malformed.jsonl"
-    path.write_text("\n".join([meta_line(), "{truncated", item_line("AgentMessage", content="ok")]) + "\n")
+    path.write_text("\n".join([meta_line(), damaged, item_line("AgentMessage", content="ok")]) + "\n")
 
     scan = codex_rollout.scan_thread(path)
 
     assert scan.malformed_lines == 1
     assert scan.messages == 1
+
+
+@pytest.mark.parametrize(
+    "timestamp",
+    [
+        # Neither names an instant: one has no offset, the other lies before year 1 in UTC.
+        pytest.param("2026-08-18T16:05:00", id="no-utc-offset"),
+        pytest.param("0001-01-01T00:00:00+14:00", id="before-year-1-in-utc"),
+    ],
+)
+def test_scan_duration_ignores_a_time_that_names_no_instant(tmp_path, timestamp):
+    path = tmp_path / "rollout-duration.jsonl"
+    path.write_text("\n".join([
+        meta_line(timestamp="2026-08-18T16:00:00.000Z"),
+        item_line("AgentMessage", timestamp="2026-08-18T16:02:30.000Z", content="end"),
+        item_line("AgentMessage", timestamp=timestamp, content="odd"),
+    ]) + "\n")
+
+    scan = codex_rollout.scan_thread(path)
+
+    assert scan.duration_seconds == pytest.approx(150.0, abs=1.0)
 
 
 def test_scan_keeps_items_when_asked(tmp_path):
@@ -540,6 +568,16 @@ def test_a_forked_child_reads_only_its_own_entries(tmp_path):
     assert [(turn.turn_id, turn.ending) for turn in codex_rollout.own_turns(own)] == [("child-turn", "task_complete")]
 
 
+def test_a_line_nested_past_the_decoder_is_yielded_as_none(tmp_path):
+    path = tmp_path / "rollout-deep.jsonl"
+    path.write_text("\n".join([meta_line(), _TOO_DEEP, turn_started("turn-1")]) + "\n")
+
+    own = _own(path)
+
+    assert own[0] is None
+    assert own[1]["payload"]["type"] == "task_started"
+
+
 def test_a_truncated_last_line_is_yielded_as_none(tmp_path):
     path = tmp_path / "rollout-live.jsonl"
     path.write_text(meta_line() + "\n" + turn_started("turn-1") + "\n" + '{"timestamp": "2026-08-18T16:0')
@@ -769,6 +807,8 @@ _ABSENT = object()
         pytest.param("file://elsewhere/work/project", None, id="file-uri-of-another-host"),
         pytest.param("https://example.com/work", None, id="another-scheme"),
         pytest.param("work/project", None, id="relative-path"),
+        # `urlsplit` raises on an unbalanced bracket in the host.
+        pytest.param("file://[", None, id="uri-urlsplit-refuses"),
         pytest.param(_ABSENT, None, id="no-cwd"),
     ],
 )
@@ -846,6 +886,20 @@ def test_spawn_requests_include_a_refused_spawn(tmp_path):
     assert codex_rollout.spawn_requests(_own(path)) == ["code_reviewer", "code_reviewer"]
 
 
+def test_spawn_arguments_nested_past_the_decoder_name_no_spawn():
+    entry = _response_item(type="function_call", name="spawn_agent", arguments=_TOO_DEEP, call_id="call-1")
+
+    assert codex_rollout.spawn_requests([entry]) == []
+
+
+@pytest.mark.parametrize("kind", [pytest.param([], id="a-list"), pytest.param({}, id="an-object")])
+def test_an_event_whose_type_is_not_text_ends_no_turn(kind):
+    reasoning = _response_item(type="reasoning", summary=[])
+    odd_event = {"timestamp": "2026-08-18T16:01:01.000Z", "type": "event_msg", "payload": {"type": kind}}
+
+    assert codex_rollout.uncovered_output([reasoning, odd_event]) == ([], [0])
+
+
 def test_child_spawns(tmp_path):
     path = write_lines(
         tmp_path / "rollout-children.jsonl",
@@ -908,3 +962,17 @@ def test_a_child_is_looked_for_only_where_its_start_says(tmp_path, write, starte
     meta = codex_rollout.find_child_thread(tmp_path, "child", started_at)
 
     assert (meta is not None and meta.thread_id == "child") is found
+
+
+@pytest.mark.parametrize(
+    "started_at",
+    [
+        # Its local day, or the day after it, is past what a `date` holds.
+        pytest.param(datetime.max.replace(tzinfo=timezone.utc), id="last-instant"),
+        pytest.param(datetime.min.replace(tzinfo=timezone.utc), id="first-instant"),
+    ],
+)
+def test_a_child_started_at_the_edge_of_the_calendar_is_looked_for_without_raising(tmp_path, started_at):
+    _write_rollout(tmp_path, date(2026, 12, 18), "c", id="other")
+
+    assert codex_rollout.find_child_thread(tmp_path, "child", started_at) is None
