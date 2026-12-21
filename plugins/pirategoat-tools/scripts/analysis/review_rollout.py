@@ -154,11 +154,12 @@ every run whose window holds its start.
   `snapshot_usage()`, counted once by its `response_id` (a repeat
   replaces the earlier record), totalled overall, per model (the
   record's `model`, through `run_payload._safe_model`) and per step
-  (`run_payload.usage_by_step()`). A record whose counters cannot be
-  read or map to a negative count makes the usage invalid, which the
-  assembly reports as a parse gap. A record's `reasoning_output_tokens`
-  is passed to `usage_maps._usage_from_counts`, which decides what the
-  response's map carries.
+  (`run_payload.usage_by_step()`). A record whose five required counters
+  cannot be read or map to a negative count makes the usage invalid,
+  which the assembly reports as a parse gap. A record's
+  `reasoning_output_tokens` is passed, as recorded, to
+  `usage_maps._usage_from_counts`, which decides what the response's map
+  carries; an unusable one leaves the count out and the record counted.
 - Effort: the `effort` of each `turn_context` in the entries the usage
   is read from (`codex_rollout.turn_efforts()`), the orchestrator's
   window or a child's entries up to its end, so the effort and the usage

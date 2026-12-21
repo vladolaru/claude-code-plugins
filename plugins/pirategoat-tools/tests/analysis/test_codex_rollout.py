@@ -589,7 +589,10 @@ def test_scan_totals_the_per_response_records(tmp_path, lines, expected):
         # it is still read, and the count reads as not recorded.
         pytest.param(usage_record(reasoning_output_tokens=None), counters(reasoning_output_tokens=None),
                      id="missing-reasoning-count"),
-        pytest.param(usage_record(reasoning_output_tokens=-1), None, id="negative-reasoning-count"),
+        # A recorded count that is not usable is still the record's: the
+        # five counts stand, and the usage map leaves the sixth out.
+        pytest.param(usage_record(reasoning_output_tokens=-1), counters(reasoning_output_tokens=-1),
+                     id="negative-reasoning-count"),
         pytest.param(usage_record(input_tokens=-1), None, id="negative-counter"),
         pytest.param(json.loads(_token_line(100)), None, id="not-a-record"),
     ],

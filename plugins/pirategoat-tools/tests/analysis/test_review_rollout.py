@@ -364,6 +364,8 @@ def test_each_tool_item_is_a_call_and_a_failed_one_a_failure_row(tmp_path):
     [
         pytest.param(lambda lines: lines + [_record("resp-bad", "2026-12-20T10:28:00.000Z", input_tokens=10)],
                      "orchestrator_transcript_parse_gap", 2, id="cached-exceeds-input"),
+        pytest.param(lambda lines: lines + [_record("resp-bad", "2026-12-20T10:28:00.000Z", input_tokens=-1)],
+                     "orchestrator_transcript_parse_gap", 2, id="a-counter-that-is-not-a-count"),
         pytest.param(lambda lines: lines[:8] + ['{"timestamp": "2026-12-20T10:0'] + lines[8:],
                      "orchestrator_transcript_parse_gap", 2, id="damaged-line-inside-the-window"),
         pytest.param(lambda lines: lines + [json.dumps({"type": "event_msg", "payload": {"type": "token_count"}})],
@@ -932,6 +934,7 @@ def _turn_at(turn_id, minute, effort, reasoning):
     [
         pytest.param([("high", 10), ("high", 0), ("high", 5)], "high", 15, id="one-effort-and-every-count"),
         pytest.param([("high", 10), ("high", None), ("high", 5)], "high", None, id="a-response-without-a-count"),
+        pytest.param([("high", 10), ("high", -1), ("high", 5)], "high", None, id="a-response-with-an-unusable-count"),
         pytest.param([("high", 1), ("medium", 1)], "mixed", 2, id="two-efforts"),
         pytest.param([(None, 1), (None, 1)], None, 2, id="no-effort-recorded"),
         pytest.param([("High; rm -rf", 1)], None, 1, id="an-effort-that-is-not-a-safe-token"),

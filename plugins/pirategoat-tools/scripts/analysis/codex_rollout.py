@@ -385,9 +385,11 @@ USAGE_COUNTERS = (
     "reasoning_output_tokens",
     "total_tokens",
 )
-# The one counter a record may leave out and still be read: the record then
-# has no reasoning count, which reads as not recorded, never as 0. Every
-# record of the three 2026-12-20 review runs carried it (918 of 918).
+# The one counter a record may leave out, or record as something that is not
+# a count, and still be read: it is passed on as recorded, and the usage map
+# (`usage_maps._usage_from_counts`) leaves an absent or unusable count out,
+# which reads as missing, never as 0. Every record of the three 2026-12-20
+# review runs carried it (918 of 918).
 OPTIONAL_USAGE_COUNTERS = frozenset({"reasoning_output_tokens"})
 
 
@@ -397,7 +399,9 @@ class ResponseUsage:
 
     `counters` holds the six `USAGE_COUNTERS` of the record's `usage`
     block, or five when it carries no `reasoning_output_tokens`
-    (`OPTIONAL_USAGE_COUNTERS`). Measured on every record at CLI 0.174 and
+    (`OPTIONAL_USAGE_COUNTERS`). The five required counters are
+    non-negative integers; `reasoning_output_tokens` is the value as
+    recorded, whatever it is. Measured on every record at CLI 0.174 and
     later (51,400 records): `input_tokens` includes `cached_input_tokens`,
     `output_tokens` includes `reasoning_output_tokens` (at most it on 918
     of 918 records of three review runs on 2026-12-20), `total_tokens` is
@@ -487,9 +491,11 @@ def response_usage(entry: dict) -> ResponseUsage | None:
     (not `turn_token_usage` or `thread_token_usage`, which are running
     sums). Returns None for any other entry, and for a record whose
     `response_id` is not a non-empty string or whose `usage` lacks one of
-    the counters `OPTIONAL_USAGE_COUNTERS` does not name, or holds any
-    counter that is not a non-negative integer, so a caller never sums a
-    counter it could not read. `model` is set on every
+    the counters `OPTIONAL_USAGE_COUNTERS` does not name, or holds one of
+    them that is not a non-negative integer, so a caller never sums a
+    counter it could not read. The optional reasoning count is passed on
+    as recorded, unusable values included, for the usage map to judge; it
+    never rejects the record. `model` is set on every
     record from CLI 0.174.0 and on none before it; `turn_id` and `model`
     are None when absent.
     """
@@ -504,7 +510,10 @@ def response_usage(entry: dict) -> ResponseUsage | None:
         return None
     counters = {}
     for name in USAGE_COUNTERS:
-        if name in OPTIONAL_USAGE_COUNTERS and name not in usage:
+        if name in OPTIONAL_USAGE_COUNTERS:
+            # As recorded, usable or not: the usage map decides.
+            if name in usage:
+                counters[name] = usage[name]
             continue
         value = _count_or_none(usage.get(name))
         if value is None:
