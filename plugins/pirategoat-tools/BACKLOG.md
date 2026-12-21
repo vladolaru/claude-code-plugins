@@ -568,11 +568,11 @@ The manifest's step rows carry `duration_since_prev_ms`, which reads like the ti
 **Deferred because:** no measure in this plugin reads it as a step's duration today.
 **Do when:** a report or cohort statistic needs per-step wall time, or the step event is next changed.
 
-### 74. `plugin_commit` is null on every run
+### 74. `plugin_commit` is null on Codex runs and on installed releases
 
-The manifest's `run.plugin_commit` is the build identity, the one field that tells two builds of one version apart (a dev-wrapper run from a release run), and `pipeline.py` says it resolves for ordinary installs. It was null on every run checked. The cause was not investigated.
+The manifest's `run.plugin_commit` is the build identity, the one field that tells two builds of one version apart (a dev-wrapper run from a release run), and `pipeline.py` says it resolves for ordinary installs. It was null on every run from an installed plugin copy, on both hosts, and on a Codex run of an unreleased build, which Codex also runs from a copy in its plugin cache. It resolved on a Claude Code run through the dev wrapper. So on Codex no field tells which build of a version ran; the cause on installed copies was not investigated.
 
-**Evidence:** six runs, three per host, of 2026-12-18 and 2026-12-20.
+**Evidence:** six runs, three per host, of 2026-12-18 and 2026-12-20, all null; on 2026-12-21 one Claude Code dev-wrapper run recorded its commit and two Codex runs of the same build recorded none (the build was identified by comparing the cached copy's files with the commit).
 **Deferred because:** found while surveying the Codex host; outside the measurement work and unrelated to the host.
 **Do when:** a cohort comparison needs to tell two builds of one version apart, or the next change to `_detect_plugin_commit()`.
 
