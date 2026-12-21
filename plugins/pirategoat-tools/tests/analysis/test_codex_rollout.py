@@ -488,6 +488,11 @@ def _own(path):
             id="forked-child",
         ),
         pytest.param({}, (None, 0, ""), id="fields-absent"),
+        # A fork with no usable start has no own entries to tell apart.
+        pytest.param({"forked_from_id": "thread-root"}, ("thread-root", None, ""), id="fork-without-a-start"),
+        pytest.param({"forked_from_id": "thread-root", "subagent_history_start_ordinal": "4"},
+                     ("thread-root", None, ""), id="fork-with-a-start-that-is-not-a-count"),
+        pytest.param({"subagent_history_start_ordinal": "4"}, (None, 0, ""), id="unforked-with-a-start-that-is-not-a-count"),
     ],
 )
 def test_thread_meta_reads_fork_and_history_fields(tmp_path, overrides, expected):

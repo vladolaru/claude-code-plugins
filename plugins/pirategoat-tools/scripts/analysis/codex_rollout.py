@@ -97,8 +97,12 @@ class ThreadMeta:
     - `forked_from_id`: the thread this one was forked from, or None. Set
       only on forked subagents, where it equals the spawning parent.
     - `own_start_ordinal`: `subagent_history_start_ordinal`, the ordinal of
-      the thread's first own entry after the copied parent history; 0 when
-      absent (an unforked thread) or not a non-negative integer.
+      the thread's first own entry after the copied parent history. 0 for
+      a thread that is not forked and records no usable one. None for a
+      forked thread that records none, or one that is not a non-negative
+      integer: its own entries cannot be told from the copied history, so
+      `iter_own_entries()` refuses it and a run measurement does not
+      measure it.
     - `history_mode`: `paginated` on every rollout from CLI 0.174 on,
       `legacy` on some older ones; "" when absent. Roots carry it as well
       as subagents (`paginated` on line 1 of 10 of 10 roots and 134 of 134
@@ -121,7 +125,7 @@ class ThreadMeta:
     path: Path
     mtime: float
     forked_from_id: str | None = None
-    own_start_ordinal: int = 0
+    own_start_ordinal: int | None = 0
     history_mode: str = ""
     is_active: bool = False
 
@@ -163,6 +167,10 @@ def read_thread_meta(path: Path) -> ThreadMeta | None:
         return None
 
     spawn = _thread_spawn(payload)
+    forked_from_id = _text_or_none(payload.get("forked_from_id"))
+    own_start = _count_or_none(payload.get("subagent_history_start_ordinal"))
+    if own_start is None and forked_from_id is None:
+        own_start = 0
     agent_path = spawn.get("agent_path") or ROOT_AGENT_PATH
     # A spawn block frequently carries agent_role: null — 2812 of 5326 sampled
     # subagents. Defaulting those to "root" would claim they ARE the session
@@ -191,8 +199,8 @@ def read_thread_meta(path: Path) -> ThreadMeta | None:
         cli_version=payload.get("cli_version") or "",
         path=path,
         mtime=path.stat().st_mtime if path.exists() else 0.0,
-        forked_from_id=_text_or_none(payload.get("forked_from_id")),
-        own_start_ordinal=_count_or_none(payload.get("subagent_history_start_ordinal")) or 0,
+        forked_from_id=forked_from_id,
+        own_start_ordinal=own_start,
         history_mode=_text_or_none(payload.get("history_mode")) or "",
     )
 
@@ -661,8 +669,10 @@ def iter_own_entries(path: Path) -> Iterator[dict | None]:
     parent's `session_meta`, turns and `turn_aborted`, which holds no usage
     records). An entry's position is its `ordinal` when that is a
     non-negative integer, otherwise its 0-based line index; the two agree
-    on every rollout checked. A start ordinal is 0 when line 1 does not
-    carry one or cannot be read.
+    on every rollout checked. The start is 0 when line 1 cannot be read or
+    the thread is not forked and carries none. A forked thread whose start
+    is unknown (`own_start_ordinal` None) raises ValueError when iterated:
+    reading it whole would hand the parent's history over as the child's.
 
     Yields None for an own line that does not parse as a JSON object, so a
     caller can tell a parse gap from the end of the file; a None as the
@@ -672,6 +682,8 @@ def iter_own_entries(path: Path) -> Iterator[dict | None]:
     """
     meta = read_thread_meta(path)
     start = meta.own_start_ordinal if meta is not None else 0
+    if start is None:
+        raise ValueError(f"{path.name}: a fork whose own entries cannot be located")
     with path.open("r", encoding="utf-8", errors="replace") as handle:
         for index, line in enumerate(handle):
             if index == 0:

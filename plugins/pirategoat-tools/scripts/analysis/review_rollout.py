@@ -83,8 +83,12 @@ Codex places the child at the agent path `/root/<task name>`.
   turn's is `last_stop_reason`, and each completed turn's error token is
   an API error with no status, since Codex records none. A child with no
   turn has no termination. A child whose rollout is not found or cannot
-  be read is `"missing"`; a thread already read, the orchestrator's
-  included, is `"duplicate"`.
+  be read is `"missing"`, and so is one whose own entries these readers
+  cannot tell (`_history_readable`): a `history_mode` other than
+  `paginated`, or a fork whose line 1 records no usable
+  `subagent_history_start_ordinal`, whose copied parent history would
+  otherwise be counted as its own. A thread already read, the
+  orchestrator's included, is `"duplicate"`.
 
 `extra_warnings()` adds two codes, once per agent:
 
@@ -200,7 +204,8 @@ cannot measure the run:
   `run.ended_at` are not a valid window (`run_payload._run_window`).
 - `unsupported_history_mode`: the thread's `history_mode` is not
   `paginated`, the only mode these readers were checked against (every
-  rollout from CLI 0.174 on).
+  rollout from CLI 0.174 on), or the thread is a fork that records no
+  usable start of its own entries.
 - `unsupported_multi_agent_version`: the thread's multi-agent version
   (`codex_rollout.multi_agent_version`) is not `v2`, or is not
   recorded; the spawn and child records these readers rely on are v2's.
@@ -275,6 +280,13 @@ _require_sibling("codex_rollout")
 
 SUPPORTED_HISTORY_MODE = "paginated"
 SUPPORTED_MULTI_AGENT_VERSION = "v2"
+
+
+def _history_readable(thread: codex_rollout.ThreadMeta) -> bool:
+    """Whether these readers can tell the thread's own entries: its history
+    is `paginated`, the one mode they were checked against, and, for a
+    fork, line 1 says where its own entries start."""
+    return thread.history_mode == SUPPORTED_HISTORY_MODE and thread.own_start_ordinal is not None
 
 
 def snapshot_usage(counters: dict[str, int]) -> dict[str, int] | None:
@@ -710,7 +722,9 @@ class CodexRunSource:
         if thread_id in self._read_threads:
             return "duplicate"
         child = codex_rollout.find_child_thread(self._sessions_root, thread_id, started_at)
-        if child is None:
+        if child is None or not _history_readable(child):
+            # Measured whole, a history the readers cannot cut would count
+            # the parent's copied turns as the child's.
             return "missing"
         try:
             entries = list(codex_rollout.iter_own_entries(child.path))
@@ -768,7 +782,7 @@ def enrich_run_rollout(
     window = _run_window(manifest)
     if window is None:
         return unavailable("invalid_run_window")
-    if thread.history_mode != SUPPORTED_HISTORY_MODE:
+    if not _history_readable(thread):
         return unavailable("unsupported_history_mode")
     try:
         source = CodexRunSource(manifest, thread, window, Path(sessions_root).expanduser())

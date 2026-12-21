@@ -179,6 +179,9 @@ def test_snapshot_usage_maps_codex_counters_to_the_payloads_keys():
                      id="no-rollout-for-the-thread"),
         pytest.param(_lines(), {"started_at": None}, "invalid_run_window", id="no-start"),
         pytest.param(_lines(history_mode="legacy"), {}, "unsupported_history_mode", id="legacy-history"),
+        pytest.param([meta_line("2026-12-20T09:00:00.000Z", id=THREAD, session_id=THREAD, history_mode="paginated",
+                                forked_from_id="019b4a5c-0000-7000-8000-0000000000ee")] + _lines()[1:],
+                     {}, "unsupported_history_mode", id="fork-without-a-start"),
         pytest.param(_lines(multi_agent_version="disabled"), {}, "unsupported_multi_agent_version",
                      id="multi-agent-disabled"),
         pytest.param(_lines(multi_agent_version=None), {}, "unsupported_multi_agent_version",
@@ -487,12 +490,19 @@ def _child_turn(turn_id, minute, responses=1, body=(), end="task_complete", erro
     return lines
 
 
-def _write_child(tmp_path, thread_id, task_name, lines, forked=False):
+_OMITTED = object()
+
+
+def _write_child(tmp_path, thread_id, task_name, lines, forked=False, start_ordinal=4, history_mode="paginated"):
     """A child's rollout. A forked child opens with three entries of its
-    parent's history, one of them a large usage record that is not its own."""
-    overrides = {"forked_from_id": THREAD, "subagent_history_start_ordinal": 4} if forked else {}
+    parent's history, one of them a large usage record that is not its own,
+    and records where its own entries start (`start_ordinal`, left out
+    when `_OMITTED`)."""
+    overrides = {"forked_from_id": THREAD} if forked else {}
+    if forked and start_ordinal is not _OMITTED:
+        overrides["subagent_history_start_ordinal"] = start_ordinal
     meta = meta_line(
-        "2026-12-20T10:15:00.000Z", id=thread_id, session_id=THREAD, history_mode="paginated",
+        "2026-12-20T10:15:00.000Z", id=thread_id, session_id=THREAD, history_mode=history_mode,
         source=subagent_source(role=None, agent_path=_agent_path(task_name), parent_thread_id=THREAD),
         **overrides,
     )
@@ -882,6 +892,30 @@ def test_a_child_whose_rollout_is_gone_is_an_unmeasured_row(tmp_path, monkeypatc
     assert row["available"] is False
     assert [row[key] for key in ("usage", "tool_calls", "repository_reads", "termination")] == [None] * 4
     assert {"code": "agent_transcript_missing", "agent": "code-reviewer"} in payload["warnings"]
+
+
+@pytest.mark.parametrize(
+    "child",
+    [
+        # Where a fork's own entries start is unknown, so the copied history,
+        # the parent's usage included, cannot be told from its own.
+        pytest.param({"forked": True, "start_ordinal": _OMITTED}, id="fork-without-a-start"),
+        pytest.param({"forked": True, "start_ordinal": "4"}, id="fork-with-a-start-that-is-not-a-count"),
+        pytest.param({"forked": True, "start_ordinal": -1}, id="fork-with-a-negative-start"),
+        pytest.param({"history_mode": "legacy"}, id="history-mode-the-readers-were-not-checked-against"),
+    ],
+)
+def test_a_child_whose_history_the_reader_cannot_interpret_is_an_unmeasured_row(tmp_path, child):
+    _write_child(tmp_path, _child_id(1), _task("code-reviewer"), _child_turn("t", 16), **child)
+
+    payload = _measure_run(tmp_path, _orchestrator(_spawn(_task("code-reviewer"), _child_id(1),
+                                                          "2026-12-20T10:15:01.000Z")),
+                           started=["code-reviewer"])
+
+    row = _row(payload, "code-reviewer")
+    assert (row["available"], row["usage"]) == (False, None)
+    assert {"code": "agent_transcript_missing", "agent": "code-reviewer"} in payload["warnings"]
+    assert payload["completeness"]["agent_data"] is False
 
 
 # The allocating response asks for a child before its usage record; the

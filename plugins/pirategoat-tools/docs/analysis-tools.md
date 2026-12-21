@@ -84,7 +84,7 @@ Where the hosts differ:
 |---|---|---|
 | Sessions | The main transcript `<session id>.jsonl` and `<session id>/subagents/agent-<id>.jsonl` under `--sessions-root` | Each thread's rollout under `--codex-sessions-root`. The orchestrator is the thread whose id is `run.session_id` (the Codex adapters pass `CODEX_THREAD_ID`), found by `codex_rollout.find_thread()`; each child by the thread id its parent's `started` item records, through `codex_rollout.find_child_thread()` |
 | A run's subagents | `Agent` dispatches whose prompt names the run's output directory and a recognized agent | Children started in the window under `/root/<task name>`, the task name carrying the agent, the run's tag and the attempt, or the bare agent name that runs before 1.128.1 spawned under (kept to this run by the window alone); repository reviewers are those the manifest's `dispatch.agents` planned or that started. A thread id that started twice is no dispatch |
-| A subagent's entries | Its transcript inside the run window | Its own entries (a forked child's copy of its parent's history is skipped), up to the first of its turns that started after `run.ended_at` |
+| A subagent's entries | Its transcript inside the run window | Its own entries (a forked child's copy of its parent's history is skipped), up to the first of its turns that started after `run.ended_at`. A child whose history is not `paginated`, or a fork that does not record where its own entries start, is an unmeasured row (`agent_transcript_missing`) |
 | Effort | `effort` on each assistant record | `effort` on each `turn_context` |
 | Command output | The tool result's text | `aggregated_output`; none at or above 65,536 bytes, where the host cut it |
 | Other tools | `Read`, `Write`, `Edit` and the rest under their own names | `apply_patch`, MCP and web-search items as calls with no input, reported as `Other` in a failure row |
@@ -118,7 +118,7 @@ When a run's sessions cannot be measured at all, the transcript family is `missi
 | `invalid_run_window` | Both sources | `run.started_at` and `run.ended_at` are not a valid window |
 | `session_not_found_or_ambiguous` | Claude Code source | No single main transcript holds the session |
 | `rollout_not_found` | Codex source | No readable rollout holds the thread |
-| `unsupported_history_mode` | Codex source | The rollout is not `paginated`, the only mode the readers were checked against |
+| `unsupported_history_mode` | Codex source | The rollout is not `paginated`, the only mode the readers were checked against, or is a fork that does not record where its own entries start |
 | `unsupported_multi_agent_version` | Codex source | The thread's multi-agent version is not `v2`, or is not recorded |
 | `usage_records_absent` | Codex source | The window holds model output but no `token_usage_record` (a CLI before 0.153.2) |
 | `transcript_analysis_failed` | `measure_run` | The source, or a base module it imports, could not be loaded, or the source raised while reading |
