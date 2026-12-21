@@ -46,8 +46,7 @@ from run_payload import (  # noqa: E402
     SessionFacts,
     _aware_timestamp,
     _call_record,
-    _is_poll_outcome,
-    _is_search_miss,
+    _expected_exit_category,
     _operation,
     _repo_relative_cwd,
     _run_window,
@@ -1446,16 +1445,14 @@ def _call_records(
             result, call["name"], operation
         )
         if state == "failure" and call["name"] == "Bash":
-            # A poll saying "still running" is the instrument working, and
-            # a search that printed nothing found nothing, not the call
-            # failing. Each stays in the list under its own category and
+            # An expected exit stays in the list under its own category and
             # out of the counted totals.
-            command = call["input"].get("command")
             exit_code, printed = _harness_exit(result)
-            if _is_poll_outcome(command, exit_code, _result_text(result)):
-                category = "poll_outcome"
-            elif _is_search_miss(command, exit_code, printed):
-                category = "search_miss"
+            expected = _expected_exit_category(
+                call["input"].get("command"), exit_code, _result_text(result), printed
+            )
+            if expected is not None:
+                category = expected
         bash = call["name"] == "Bash"
         records.append(
             _call_record(

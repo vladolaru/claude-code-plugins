@@ -58,8 +58,9 @@ What this module owns:
   (`parse_builder_envelope`), recovery and the failure rows, artifact
   writes, observed reads and their in-scope split
   (`_normalize_repo_path`), and patch lines read (`_patch_lines_read`);
-- the expected-exit recognisers (`_is_poll_outcome`, `_is_search_miss`)
-  and `EXPECTED_EXIT_CATEGORIES`;
+- the expected-exit rule (`_expected_exit_category`, over the
+  recognisers `_is_poll_outcome` and `_is_search_miss`) and
+  `EXPECTED_EXIT_CATEGORIES`;
 - the run window (`_run_window`, `_aware_timestamp`), whether the run is
   over (`_run_settled`), the run-allocation
   rule (`_allocates_run`), the shell's repository-relative directory
@@ -137,12 +138,10 @@ record carries every key:
   `api_error`, `poll_outcome` and `search_miss`. A category reaches the
   report as written, and this module reads only whether it is in
   `EXPECTED_EXIT_CATEGORIES`: such a failure is listed but not counted a
-  fault, and has no recovery. Two are. A source sets `"poll_outcome"`
-  for a failed `Bash` call when `_is_poll_outcome(command, exit_code,
-  text)` says so, and otherwise `"search_miss"` when
-  `_is_search_miss(command, exit_code, output)` does; the exit code, the
-  result text and the command's own output are those recognisers'
-  arguments, not record keys.
+  fault, and has no recovery. Two are. A source gives a failed `Bash`
+  call the category `_expected_exit_category(command, exit_code, text,
+  output)` returns, when it returns one; the exit code, the result text
+  and the command's own output are its arguments, not record keys.
 - `detector` (str | None): for a failure, which kind of evidence decided
   it: `structured` when the host's own record flags the call failed,
   `signature` when the source matched an error text. None for any other
@@ -908,6 +907,27 @@ def _is_search_miss(command: object, exit_code: int | None, output: str | None) 
     ):
         return False
     return _names_search_program(tokens)
+
+
+def _expected_exit_category(
+    command: object, exit_code: int | None, text: str, output: str | None
+) -> str | None:
+    """The `EXPECTED_EXIT_CATEGORIES` category of a failed Bash call, or
+    None when its exit is a fault.
+
+    A poll saying "still running" is the instrument working
+    (`_is_poll_outcome`, on `text`, the call's whole result text), and
+    otherwise a search that printed nothing found nothing
+    (`_is_search_miss`, on `output`, the command's own output); either
+    way the call did not fail. The poll is asked first. `exit_code` is
+    the exit code the failed call reports, None when it reports none; a
+    source reads all three from its own records.
+    """
+    if _is_poll_outcome(command, exit_code, text):
+        return "poll_outcome"
+    if _is_search_miss(command, exit_code, output):
+        return "search_miss"
+    return None
 
 
 def _repo_relative_cwd(raw: object, repo_root: Path) -> str | None:
