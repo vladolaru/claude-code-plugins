@@ -40,7 +40,8 @@ imports this module by name and re-exports what they use.
 readers, so it imports nothing but the standard library, defines no
 dataclass, and does nothing at import. `manifest_sections`, which cannot
 import the analysis package, mirrors the keys and `_reasoning_count`,
-pinned by `test_usage_fields_extend_transcript_producer_fields`.
+pinned by `test_usage_fields_extend_transcript_producer_fields` and
+`test_manifest_sections_counts_reasoning_by_the_usage_maps_rule`.
 """
 
 from __future__ import annotations

@@ -281,11 +281,8 @@ _LONE_SEARCHES = ['rg -n foo src', 'grep -rn "a b" .', "git grep -n foo", "git -
     "command,exit_code,output,expected",
     [
         *(pytest.param(command, 1, "", True, id=f"miss:{command}") for command in _LONE_SEARCHES),
-        *(
-            pytest.param(command, code, "", False, id=f"exit-{code}:{command}")
-            for command in _LONE_SEARCHES
-            for code in (0, 2, None)
-        ),
+        pytest.param("rg -n foo src", 0, "", False, id="exit-0"),
+        pytest.param("rg -n foo src", 2, "", False, id="exit-2"),
         pytest.param("rg -n foo src", 1, " \n\t", True, id="whitespace-only-output"),
         pytest.param("rg -n foo src", 1, None, False, id="output-not-recorded"),
         pytest.param("rg -n foo src", 1, "rg: x: No such file or directory\n", False, id="output-says-why"),

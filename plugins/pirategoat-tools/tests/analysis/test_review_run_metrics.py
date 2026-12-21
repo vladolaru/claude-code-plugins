@@ -245,20 +245,13 @@ def test_metrics_uses_canonical_telemetry_contract():
     assert contracts._HAS_REVIEWABLE_FILES == pipeline_contract.HAS_REVIEWABLE_FILES
 
 
-@pytest.mark.parametrize(
-    "reasoning",
-    [0, 3, 5, 6, -1, True, 2.0, "3", None],
-    ids=["zero", "a-part", "the-whole", "above-the-output", "negative", "bool",
-         "float", "string", "absent"],
-)
-def test_usage_fields_extend_transcript_producer_fields(reasoning):
+def test_usage_fields_extend_transcript_producer_fields():
     """The consumer's usage vocabulary is the transcript producer's plus the
     derived effective_input_tokens: the Claude source reads its own field
     list, so this guard keeps the two from drifting. `manifest_sections`,
-    which cannot import the analysis package, mirrors the counted keys,
-    the reasoning key's name and the one validity rule of its count, all
-    `usage_maps.py`'s (which `contracts` loads), pinned here behaviour for
-    behaviour."""
+    which cannot import the analysis package, mirrors the counted keys and
+    the reasoning key's name, both `usage_maps.py`'s (which `contracts`
+    loads)."""
     spec = importlib.util.spec_from_file_location(
         "review_transcript_for_usage_fields",
         PLUGIN_ROOT / "scripts" / "analysis" / "review_transcript.py",
@@ -266,16 +259,29 @@ def test_usage_fields_extend_transcript_producer_fields(reasoning):
     transcript = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(transcript)
     manifest_sections = contracts._MANIFEST_SECTIONS_CONTRACT
-    usage = {field: 1 for field in contracts._USAGE_FIELDS} | {"output_tokens": 5}
-    if reasoning is not None:
-        usage[contracts._REASONING_USAGE_FIELD] = reasoning
 
     assert set(contracts._USAGE_FIELDS) == set(transcript._USAGE_FIELDS) | {
         "effective_input_tokens"
     }
     assert manifest_sections._USAGE_FIELDS == contracts._USAGE_FIELDS
     assert manifest_sections._REASONING_USAGE_FIELD == contracts._REASONING_USAGE_FIELD
-    assert manifest_sections._safe_usage_map(usage).get(
+
+
+@pytest.mark.parametrize(
+    "reasoning",
+    [0, 3, 5, 6, -1, True, 2.0, "3", None],
+    ids=["zero", "a-part", "the-whole", "above-the-output", "negative", "bool",
+         "float", "string", "absent"],
+)
+def test_manifest_sections_counts_reasoning_by_the_usage_maps_rule(reasoning):
+    """`manifest_sections` also mirrors the one validity rule of the
+    reasoning count, `usage_maps.py`'s, pinned here behaviour for
+    behaviour."""
+    usage = {field: 1 for field in contracts._USAGE_FIELDS} | {"output_tokens": 5}
+    if reasoning is not None:
+        usage[contracts._REASONING_USAGE_FIELD] = reasoning
+
+    assert contracts._MANIFEST_SECTIONS_CONTRACT._safe_usage_map(usage).get(
         contracts._REASONING_USAGE_FIELD
     ) == contracts._reasoning_count(reasoning, 5)
 

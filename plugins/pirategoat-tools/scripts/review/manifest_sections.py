@@ -174,7 +174,8 @@ _SUPPORTED_USAGE_SNAPSHOT_SCHEMA = 1
 # two halves of a snapshot are summed over the same field set, so a map
 # missing any of them is not a usable measurement. This, the reasoning
 # key's name and `_safe_usage_map`'s rule for its count are pinned to the
-# producer's by `test_usage_fields_extend_transcript_producer_fields`.
+# producer's by `test_usage_fields_extend_transcript_producer_fields` and
+# `test_manifest_sections_counts_reasoning_by_the_usage_maps_rule`.
 _USAGE_FIELDS = (
     "input_tokens",
     "cache_creation_input_tokens",
