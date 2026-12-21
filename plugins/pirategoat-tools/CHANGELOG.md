@@ -5,6 +5,31 @@ All notable changes to the pirategoat-tools plugin will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.130.0] - 2026-12-21
+
+### Added
+
+- The run manifest records which host ran the review (`run.host`).
+- A review run on Codex is now measured like a run on Claude Code: token usage per agent and model, repository reads, tool failures and how each agent ended, in the usage snapshot, the manifest and `review_run_metrics.py`.
+- On Codex, step 9 now reports how many repository files the reconciliator read.
+- Usage records now carry the effort each agent and the orchestrator ran at, and how many output tokens were reasoning, on both hosts.
+
+### Changed
+
+- Patch lines read now counts the line range a shell read names (`sed -n`, `head`, `tail`) instead of the whole patch.
+- A file read through a short pipe run by itself (`nl file | sed -n ...`, `cat file | head`) now counts as a read when the command's output shows the reader did not fail.
+- A shell `grep` or `rg` that finds nothing is no longer counted as a tool failure; it is listed as a search miss, which shows on Codex runs, where every search goes through the shell.
+- `review_run_metrics.py` summarises Claude Code and Codex runs separately when a selection holds both.
+- Every `review_run_metrics.py` table now opens with a heading that names the host it measured.
+- `ecosystem-integration-reviewer` now runs at high reasoning effort like every other reviewer, instead of at the session's effort.
+
+### Fixed
+
+- A Codex run no longer records Claude model tiers for its reviewers.
+- A run whose usage could not be measured now says why in the manifest and in the step 9 note.
+- The Codex session tools now total a thread's tokens from its per-response records, which no longer undercounts a compacted thread.
+- The Codex session tools look for rollouts under `$CODEX_HOME/sessions` when `CODEX_HOME` is set, as the Codex CLI does.
+
 ## [1.129.0] - 2026-12-21
 
 ### Added

@@ -7,6 +7,7 @@ from collections import Counter
 from typing import Any, Iterable
 
 from .contracts import (
+    HOST_CLAUDE,
     _ASSIGNED_FILES_FIELD,
     _ASSIGNMENT_COUNTABLE_LIST_FIELDS,
     _AVAILABILITY_FAMILIES,
@@ -16,7 +17,6 @@ from .contracts import (
     _CRITIC_VERDICTS,
     _REVIEWABLE_FILES_FIELD,
     _SCOPE_CHECK_STATUSES,
-    _transcript_contract,
 )
 from .sanitize import _exact_statistic, _nonnegative_int, _safe_wall_time_ms
 from .usage import _add_usage, _dispatched_model, _empty_usage
@@ -550,25 +550,23 @@ def _aggregate_tool_failures(
     failure_total = 0
     failure_recovered = 0
     partial_failure_total = 0
-    # The transcript parser owns the list of categories that are evidence
-    # rather than faults (a status poll reporting "still running"). Asked
-    # for only once a run actually carries failures, which proves the
-    # parser loaded: an unavailable one leaves every list None.
-    expected_exits: frozenset[str] | None = None
     for run in runs:
         state = run.get("metric_availability", {}).get("tool_failures")
         transcript = run.get("transcript")
         failures = transcript.get("tool_failures") if isinstance(transcript, dict) else None
         if not isinstance(failures, list):
             continue
-        if expected_exits is None:
-            expected_exits = _transcript_contract().EXPECTED_EXIT_CATEGORIES
+        # A failure whose exit is the program's documented answer (a status
+        # poll reporting "still running", a search that found nothing) is
+        # evidence rather than a fault. The row says so itself: the shared
+        # assembly gives it `recovery` "not_applicable" exactly when its
+        # category is one of `run_payload.EXPECTED_EXIT_CATEGORIES`.
         counted = [
             failure
             for failure in failures
             if not (
                 isinstance(failure, dict)
-                and failure.get("category") in expected_exits
+                and failure.get("recovery") == "not_applicable"
             )
         ]
         if state == "complete":
@@ -964,9 +962,28 @@ def _aggregate_usage_shares(
     }
 
 
+def _row_host(run: dict[str, Any]) -> str:
+    """The host that ran a row: its own `host` (`measure_run`), Claude
+    Code for a row without one."""
+    return run.get("host", HOST_CLAUDE)
+
+
 def aggregate_cohort(runs: Iterable[dict[str, Any]]) -> dict[str, Any]:
-    """Aggregate a measured cohort without treating unavailable data as zero."""
+    """Aggregate a measured cohort without treating unavailable data as zero.
+
+    The rows it counts must be of one host (`_row_host`), because no total
+    may add one host's runs to another's; rows of several raise
+    `ValueError`, and `aggregate_by_host` is the function for them. A
+    duplicate-run-id conflict row is not counted, so its host does not
+    matter.
+    """
     run_list = [run for run in runs if not _is_duplicate_conflict(run)]
+    hosts = sorted({_row_host(run) for run in run_list})
+    if len(hosts) > 1:
+        raise ValueError(
+            f"aggregate_cohort counts one host's runs, got {', '.join(hosts)}; "
+            "call aggregate_by_host for runs of several hosts"
+        )
     availability = {
         family: _availability_counts(run_list, family)
         for family in _AVAILABILITY_FAMILIES
@@ -1042,3 +1059,49 @@ def aggregate_cohort(runs: Iterable[dict[str, Any]]) -> dict[str, Any]:
         "observed_reads": observed_reads,
     }
     return aggregate
+
+
+def runs_by_host(runs: Iterable[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    """The runs grouped by the host that ran them, hosts in name order,
+    each group in the order the runs came.
+
+    The host is the row's own `host` (`_row_host`; a row without one
+    reads as Claude Code), so a Codex run made before `run.host` existed
+    lands with the Claude Code runs (and is read unmeasured there).
+
+    The hosts are those of the rows a cohort counts. A duplicate-run-id
+    conflict row says "these manifests conflict" and measures neither
+    host (`aggregate_cohort` drops it), so it never opens a group of its
+    own: it joins its host's group when that host has counted runs, and
+    otherwise the first group, which is also where a conflict whose
+    manifests disagree on the host lands (it reads as Claude Code,
+    `load._duplicate_conflict`).
+    """
+    run_list = list(runs)
+    counted = sorted({_row_host(run) for run in run_list if not _is_duplicate_conflict(run)})
+    if not counted:
+        return {_row_host(run_list[0]): run_list} if run_list else {}
+    groups: dict[str, list[dict[str, Any]]] = {name: [] for name in counted}
+    for run in run_list:
+        name = _row_host(run)
+        groups[name if name in groups else counted[0]].append(run)
+    return groups
+
+
+def aggregate_by_host(
+    runs: Iterable[dict[str, Any]],
+) -> tuple[dict[str, Any] | None, dict[str, dict[str, Any]] | None]:
+    """The report's cohorts: `(aggregate, cohorts_by_host)`.
+
+    The hosts' models, token accounting and tools differ, so no figure may
+    add one host's runs to another's. A selection whose counted runs are of
+    one host (or of none) is one cohort, `(aggregate_cohort(runs), None)`,
+    exactly as before hosts were told apart. A selection of several hosts
+    has no cohort over all of them: `(None, {host: aggregate_cohort(that
+    host's group)})`, the groups of `runs_by_host`.
+    """
+    run_list = list(runs)
+    groups = runs_by_host(run_list)
+    if len(groups) < 2:
+        return aggregate_cohort(run_list), None
+    return None, {host: aggregate_cohort(group) for host, group in groups.items()}

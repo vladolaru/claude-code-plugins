@@ -20,6 +20,7 @@ from .contracts import (
     _incomplete_agent_executions,
     _parse_time,
     _project_agent_lifecycle,
+    _run_host,
 )
 from .sanitize import (
     _lifecycle_events_are_causal,
@@ -446,7 +447,9 @@ def _legacy_manifest(path: Path, *, invalid_sidecar: bool = False) -> dict[str, 
     ]
     safe_pipeline = _safe_scalar_map(
         pipeline,
-        ("session_id", "plugin_version", "plugin_commit", "mode", "repo_path", "output_dir"),
+        # `host` is held to the token grammar by `_sanitize_run`, as a
+        # manifest's is; without it a Codex run reads as Claude Code.
+        ("session_id", "plugin_version", "plugin_commit", "host", "mode", "repo_path", "output_dir"),
     )
     safe_pipeline["id"] = _legacy_id(start, end, steps)
     safe_pipeline["started_at"] = (
@@ -540,7 +543,15 @@ def _canonical_manifest(manifest: dict[str, Any]) -> str:
 def _duplicate_conflict(
     run_id: str, manifests: list[dict[str, Any]]
 ) -> dict[str, Any]:
+    """The record reported for differing manifests that share one run id.
+
+    It records `run.host` when every conflicting manifest's host
+    (`contracts._run_host`) agrees, so the conflict is listed with that
+    host's runs; manifests that disagree leave it unrecorded, which reads
+    as Claude Code. Either way the record measures no run.
+    """
     digest = hashlib.sha256(run_id.encode("utf-8")).hexdigest()[:16]
+    hosts = {_run_host(manifest.get("run")) for manifest in manifests}
     timestamps = [
         parsed
         for manifest in manifests
@@ -558,6 +569,7 @@ def _duplicate_conflict(
             "started_at": started_at,
             "ended_at": None,
             "git": {},
+            **({"host": next(iter(hosts))} if len(hosts) == 1 else {}),
         },
         "steps": [],
         "agents": {"started": [], "completed": [], "incomplete": []},

@@ -37,9 +37,9 @@ A `CommandExecution` item hands you the command, its `exit_code`, and its `durat
 | Analyze one thread you already have the id for | The rollout file whose name ends `-{thread-id}.jsonl`, then its `item_completed` entries |
 | Find sessions for a specific project | Scan line 1 of each rollout in the date window and match `session_meta.payload.cwd` — there is no per-project directory |
 | Compare metrics across threads or roles | `codex_session_metrics.py` |
-| Debug a failing command | `item_completed` → `CommandExecution` items with non-zero `exit_code`; `stderr` and `aggregated_output` are inline |
+| Debug a failing command | `item_completed` → `CommandExecution` items with non-zero `exit_code`; `aggregated_output` (stdout and stderr as one stream) is inline |
 | Recover the prompt text or the model's reasoning | `response_item` entries of type `message` and `reasoning` — items do not carry full prompts |
-| Attribute cost to a thread | The **last** `event_msg/token_count` entry's `info.total_token_usage` |
+| Attribute cost to a thread | The sum of the `usage` blocks of its `token_usage_record` entries, one per model response; the last `event_msg/token_count` only for a rollout without them, or, when it is larger, for one holding a line or record that cannot be read |
 
 ## Session Data Locations
 
@@ -55,7 +55,7 @@ Two properties of this layout drive every design decision downstream:
 
 **There is no per-project partitioning.** The working directory is a field — `cwd` — inside the `session_meta` payload on line 1. Filtering by project therefore costs a read of line 1 of every candidate file. Claude Code gets that filter free from its directory names; Codex does not.
 
-**Subagents are sibling files, not a subdirectory.** A subagent thread is a top-level rollout in the same `YYYY/MM/DD` folder as any other, indistinguishable by path. Its relationship to its parent lives only in `session_meta.payload.source`. There is nothing on disk grouping a run's threads together.
+**Subagents are sibling files, not a subdirectory.** A subagent thread is a top-level rollout in the same `YYYY/MM/DD` folder as any other, indistinguishable by path. Its relationship to its parent lives in its own `session_meta` (see Thread Trees) and in the `SubAgentActivity` items of its parent's rollout. There is nothing on disk grouping a run's threads together.
 
 ### Compared to Claude Code
 
@@ -64,7 +64,7 @@ Two properties of this layout drive every design decision downstream:
 | Layout | `~/.claude/projects/{path-hash}/` | `~/.codex/sessions/YYYY/MM/DD/` |
 | Project filter | Free, from the directory name | Requires reading line 1 of every file |
 | Subagents | `{session}/subagents/agent-{id}.jsonl` | Sibling rollouts, linked by thread id |
-| Entry discriminator | `type` (5 values) | `type` (7 values) + `payload.type` |
+| Entry discriminator | `type` (5 values) | `type` (8 values) + `payload.type` |
 | Tool calls | `tool_use` / `tool_result` | `custom_tool_call` / `custom_tool_call_output`, plus `function_call` / `function_call_output` |
 | Large tool output | Externalized to `tool-results/{id}.txt` | Inline in the rollout |
 | Per-command timing | Must be correlated across entries | Present on the item itself |
@@ -77,17 +77,18 @@ Discovery is a line-1 scan over a date window. Read the first line of each rollo
 
 Measured on a machine with 10,162 rollouts (2,069 of them in a single month): one month of line-1 scanning costs ~5.3s wall, and a full-history scan extrapolates to ~25s. A few days is sub-second. That is why the bundled scripts take `--since` in days and default it to 7 rather than maintaining a persistent index — the date partitioning already makes recent queries cheap, and an index would buy a staleness story to solve a problem that mostly does not exist.
 
-**Only finished sessions are trustworthy.** A rollout belonging to a live session is still being appended to while you read it, so any count you take from it is a count as of some arbitrary moment. The bundled scripts skip rollouts touched in the last 5 minutes; `--include-active` overrides that, with no consistency guarantee.
+**Only finished sessions are trustworthy.** A rollout belonging to a live session is still being appended to while you read it, so any count you take from it is a count as of some arbitrary moment. The bundled scripts skip subagent rollouts touched in the last 5 minutes and keep a live root, flagged, so its finished subagents stay reachable; `--include-active` keeps everything, with no consistency guarantee.
 
 When the scan finds a rollout whose lineage cannot be determined — because `source` has an unexpected shape, or the file is truncated — treat it as a root thread and note it rather than dropping it.
 
 ## Entry Types
 
-Each line has a top-level `type`. There are 7. Counts below come from a frozen snapshot of one representative 11,366-line worker rollout — treat them as proportions, not absolutes.
+Each line has a top-level `type`. There are 8 since CLI 0.153.2 added `token_usage_record`. Counts below come from a frozen snapshot of one 11,366-line worker rollout written before that — treat them as proportions, not absolutes.
 
 | `type` | Count | Analysis value |
 |---|---|---|
-| `event_msg` | 5,629 | **HIGH** — `item_completed` is the digested layer; `token_count` carries usage |
+| `token_usage_record` | — | **HIGH** — one per model response; the exact usage source (see Token Accounting) |
+| `event_msg` | 5,629 | **HIGH** — `item_completed` is the digested layer; `token_count` carries cumulative usage and rate limits |
 | `response_item` | 5,194 | **HIGH** — raw model turns, prompt text, reasoning content |
 | `turn_context` | 266 | MEDIUM — per-turn model, sandbox and approval policy |
 | `inter_agent_communication_metadata` | 263 | LOW — mostly `{"trigger_turn": true}` |
@@ -105,7 +106,7 @@ Each line has a top-level `type`. There are 7. Counts below come from a frozen s
 
 | `item.type` | Count | Fields |
 |---|---|---|
-| `CommandExecution` | 1,163 | `command`, `cwd`, `duration`, `exit_code`, `parsed_cmd`, `status`, `stdout`, `stderr`, `aggregated_output`, `formatted_output`, `process_id`, `source`, `id` |
+| `CommandExecution` | 1,163 | `command`, `cwd`, `duration`, `exit_code`, `parsed_cmd`, `status`, `aggregated_output`, `process_id`, `source`, `id` (`stdout`, `stderr` and `formatted_output` are gone from CLI 0.174) |
 | `Reasoning` | 1,050 | `summary_text`, `raw_content`, `id` |
 | `AgentMessage` | 539 | `content`, `phase`, `id` |
 | `FileChange` | 404 | `changes`, `status`, `stdout`, `stderr`, `id` |
@@ -145,7 +146,7 @@ Line 1 of every rollout is a `session_meta` entry. Its payload carries the threa
 There are three independent ways to reconstruct the tree:
 
 1. **`(session_id, agent_path)`** — the tree position as a literal path string (`/root/execute_mutation_0885`), scoped by session. This is the primary mechanism, and the one the bundled scripts implement: the whole tree reconstructs from line 1 of each file, with no traversal. **The `session_id` half is mandatory** — see Gotchas.
-2. **`parent_thread_id`** — a bottom-up link, but it carries two different relations depending on where it appears, so `ThreadMeta` splits it into `spawn_parent_thread_id` (from the spawn block: the thread that spawned me) and `resumed_from_thread_id` (payload level on a root: the thread I was resumed from). The resume meaning dominates real data — 4,047 of 4,290 resumed roots carry it — so a single merged field would answer "who spawned this?" with a resume pointer most of the time.
+2. **`parent_thread_id`** — a bottom-up link, but it carries two different relations depending on where it appears, so `ThreadMeta` splits it into `spawn_parent_thread_id` (from the spawn block: the thread that spawned me) and `resumed_from_thread_id` (payload level on a root: the thread I was resumed from). The resume meaning dominated older data (4,047 of 4,290 resumed roots carried it); no root on disk carries it today, and the payload-level field sits on spawned subagents and on `/review` subagents, whose only parent link it is. A single merged field would still answer "who spawned this?" with a resume pointer on that older data.
 3. **`SubAgentActivity.agent_thread_id`** — a top-down link to a child, recorded in the parent's own log as an `item_completed` item.
 
 Observed `agent_role` values: `root`, `default`, `worker`, `explorer`, `code-reviewer`, `php-tests-reviewer`, `e2e-tests-reviewer`. The reviewer roles correspond to pirategoat dispatches, which makes `agent_role` the Codex analogue of the `--agent {name}` convention in Claude Code bootstrap prompts — it is the field to group and filter on when comparing runs of the same kind.
@@ -167,11 +168,11 @@ When reporting "the model used" for a thread, say which turn you took it from, o
 
 ## Token Accounting
 
-`event_msg/token_count` entries carry `info.total_token_usage` (cumulative for the thread so far), `info.last_token_usage` (that turn only), `info.model_context_window`, and a `rate_limits` block.
+Each model response writes one top-level `token_usage_record` entry (CLI 0.153.2 and later). Its payload carries `response_id`, `model` (from CLI 0.174.0), `thread_id`, `session_id`, `turn_id`, `root_turn_id`, and three blocks of the same six counters (`input_tokens`, `cached_input_tokens`, `cache_write_input_tokens`, `output_tokens`, `reasoning_output_tokens`, `total_tokens`): `usage` is that response alone, `turn_token_usage` the running sum within the turn, `thread_token_usage` the running sum for the thread. Input includes cached input, and output includes reasoning.
 
-**Take the last `token_count` entry for a thread total. Never sum them.** `total_token_usage` is already cumulative, so summing multiply-counts by roughly the number of entries — and there are a lot of them: the 11,366-line rollout above carries 1,942. Summing that thread's totals would overstate its cost by three orders of magnitude.
+**Sum the records' `usage` blocks for a thread total** (or take the last record's `thread_token_usage`; the two agree on every rollout checked). A compaction request is a response with its own record. For per-turn cost, group `usage` by `turn_id`.
 
-If you want per-turn cost, sum `info.last_token_usage` instead — that field is the non-cumulative one.
+`event_msg/token_count` entries carry `info.total_token_usage` (cumulative for the thread so far), `info.last_token_usage` (the last response's usage, except right after a compaction, when it is the new context size), `info.model_context_window`, and a `rate_limits` block. They are not an equivalent source: the `token_count` written after a compaction keeps the pre-compaction total, so the last one is lower than the records' sum in 70 of 853 threads at CLI 0.174 and later. Use the last one only for a rollout with no records, or, when it is larger than the sum, for one holding a line or record that cannot be read (its response may be missing from the sum), and never sum them: `total_token_usage` is already cumulative, so summing multiply-counts by roughly the number of entries (the 11,366-line rollout above carries 1,942).
 
 ## Gotchas
 
@@ -181,12 +182,13 @@ If you want per-turn cost, sum `info.last_token_usage` instead — that field is
 | `session_meta.payload.source` has a stable shape | **No.** It is usually a dict (`{"subagent": {...}}`) and sometimes a bare string. Naive `.source.subagent.thread_spawn` access broke on roughly 200 of 2,069 sampled August files. Type-check before descending. |
 | `agent_path` is globally unique | **No — it is scoped to one session.** Every root thread is `/root`, and paths like `/root/task1_quality_review` recur across sessions. Keying a tree on the bare path merges sessions: measured over six days of real rollouts, one root was reported as having 994 children, all 994 belonging to other sessions. Key on `(session_id, agent_path)`. Verified fix: parent and child share `session_id` in every one of 1,836 sampled child threads. |
 | `FileChange.changes` is a list of changed files | **No — it is a dict keyed by absolute file path** (dict in 405/405 sampled items). Code testing `isinstance(changes, list)` silently counts one file per item and undercounts every multi-file edit. |
-| Sum the `token_count` entries for a thread total | **No.** `info.total_token_usage` is cumulative — take the last entry. One 11,366-line rollout carries 1,942 of them. |
+| The last `token_count` is the thread total | **Not after a compaction.** It keeps the pre-compaction total and leaves out the compaction request (lower than the true total in 70 of 853 threads). Sum the `token_usage_record` entries' `usage` instead. Summing the `token_count` entries is worse: `info.total_token_usage` is cumulative. |
 | A rollout is a stable file | **Not while its session is live.** One inspected rollout gained 349 lines mid-inspection. Only finished sessions give trustworthy numbers; skip anything touched in the last few minutes. |
 | Wall span is working time | **No.** A thread's first-to-last-entry span includes every idle gap, and resumed threads carry huge ones — real resumed threads report ~335,900 seconds (~93 hours). Report it as span, never as effort. |
-| An empty root thread means the parse failed | **No.** A Codex root thread is nearly empty by design: real roots show 0 commands and 0 tokens because the orchestrator delegates everything to subagents. Expected, not a bug. |
+| An empty root thread means the parse failed | **No.** A root that delegates everything to subagents can show 0 commands and 0 tokens. A review orchestrator is not one: three review runs' orchestrators ran 130 to 163 commands and used 5.0M to 7.6M tokens. |
+| A rollout holds only its own thread's entries | **Not a forked subagent's.** It opens with a copy of its parent's history (the parent's `session_meta` on line 2, then the parent's turns up to the spawn); the child's own entries start at the `subagent_history_start_ordinal` its line 1 records. Anything counted over the whole file counts the parent's copied turns too; `codex_rollout.iter_own_entries()` skips the copy. |
 | `compacted` entries are harmless metadata | **No.** They carry `replacement_history` and rewrite the conversation. Metrics that walk raw entries double-count across a compaction boundary. |
-| Large tool output lives in a side file | Not in Codex — `stdout`, `stderr`, and `aggregated_output` are inline on the item. Rollouts get large as a result. |
+| Large tool output lives in a side file | Not in Codex — `aggregated_output` is inline on the item, capped at 65,536 bytes, and no full copy is kept. Rollouts get large as a result. |
 
 ## Existing Analysis Scripts
 
@@ -234,7 +236,7 @@ The report names the thread you asked for, not a different one: naming a subagen
 
 **`agent_role` is absent on more than half of real subagents** — `agent_role: null` in the spawn block, 2,812 of 5,326 sampled. Those are reported as `unknown`. Do not default them to `root`: that claims a subagent IS the session root and corrupts both role filtering and the by-role rollup.
 
-**Resuming a session does not start a new one.** A resume writes an additional root rollout that keeps the original `session_id` but takes a fresh thread id, so one session commonly has many — 4,920 root rollouts across 631 sessions on a real machine. The tools represent a session once, by its original root (the rollout whose thread id equals the session id), and list the rest as resumes. **Resume tokens are never summed into the session total**: a resume replays the prior context, so its token count is largely re-sent rather than new work. One real session showed six resumes carrying 10-21M tokens each while executing zero commands, against the original's 104M tokens and 1,157 commands.
+**Resuming a session does not start a new one.** Older CLIs wrote an additional root rollout that kept the original `session_id` but took a fresh thread id (4,920 root rollouts across 631 sessions on one machine); the rollouts on disk today hold one root per session, and a continued thread appends to its own rollout. The tools represent a session once, by its original root (the rollout whose thread id equals the session id), and list the rest as resumes. **Resume tokens are never summed into the session total**: a resume replays the prior context, so its token count is largely re-sent rather than new work. One real session showed six resumes carrying 10-21M tokens each while executing zero commands, against the original's 104M tokens and 1,157 commands.
 
 ### Quick Start
 

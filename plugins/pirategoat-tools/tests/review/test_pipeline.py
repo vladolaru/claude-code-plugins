@@ -1137,6 +1137,16 @@ class TestStep6DispatchAgents:
             declared = parse_frontmatter(path.read_text()).get("effort")
             assert declared is None or mod.agent_effort(path.stem) == declared, path.name
 
+    def test_every_reviewer_triage_dispatches_sets_its_own_effort(self, mod):
+        """A reviewer without one runs at whatever effort the session
+        happens to be set to, on either host."""
+        registry = json.loads((mod.AGENTS_DIR.parent / "scripts/review/agent_registry.json").read_text())
+        reviewers = [
+            name for name, entry in registry["agents"].items()
+            if entry["dispatch_class"] in {"always", "conditional"}
+        ]
+        assert [name for name in reviewers if mod.agent_effort(name) is None] == []
+
     def test_claude_dispatch_text_is_unchanged(self, mod, tmp_path):
         for step in (6, 8, 10):
             text = self._claude_briefing(mod, tmp_path, step)
@@ -2246,7 +2256,6 @@ class TestReviewCoverageSection:
 VERIFICATION_SENTENCES = [
     (0, "unverified", "3 verified concern(s), 0 repository read(s) observed for the reconciliator — UNVERIFIED (no read observed; the read detector is not exhaustive)."),
     (4, "verified", "3 verified concern(s), 4 repository read(s) observed for the reconciliator — verified."),
-    (None, "unmeasured", "3 verified concern(s), repository reads unmeasured (no transcript)."),
 ]
 
 
@@ -2261,7 +2270,7 @@ class TestStep9ReviewRecord:
     """
 
     @pytest.mark.parametrize(
-        "reads, status, expected", VERIFICATION_SENTENCES[:2]
+        "reads, status, expected", VERIFICATION_SENTENCES
     )
     def test_states_the_reconciliation_verification(self, mod, tmp_path, reads, status, expected):
         """The one sentence `describe_reconciliation_verification` words;
@@ -2274,6 +2283,25 @@ class TestStep9ReviewRecord:
         assert f"**Reconciliation:** {expected}" in text
         assert ("the decision critic will be told" in text) == (status == "unverified")
         assert "verified nothing" not in text
+
+    @pytest.mark.parametrize(
+        "reason, tail",
+        [
+            ("rollout_not_found", "repository reads unmeasured (rollout_not_found)."),
+            (None, "repository reads unmeasured."),
+        ],
+        ids=["reason-known", "no-reason"],
+    )
+    def test_an_unmeasured_reconciliation_says_why(self, mod, tmp_path, reason, tail):
+        """The note said "(no transcript)" whatever the cause; the cause is
+        the snapshot's reason, and a missing one is not invented."""
+        state = {"completed_steps": [], "reconciliation_verification": {
+            "verified_concern_count": 2, "repository_reads": None,
+            "status": "unmeasured", "reason": reason,
+        }}
+        g = mod.get_step_guidance(9, "pr", state, {}, output_dir=str(tmp_path))
+        text = "\n".join(g["situation"])
+        assert f"**Reconciliation:** 2 verified concern(s), {tail}" in text
 
     def test_the_record_is_complete_so_no_ledger_dump_is_needed(self, mod, tmp_path):
         """Run 4's orchestrator read the record and then dumped the ledger
@@ -2465,7 +2493,7 @@ class TestStep10DecisionCritic:
         g = mod.get_step_guidance(10, "pr", {"completed_steps": [], "ledger_status": "ok"}, {}, output_dir=str(tmp_path))
         assert "Checkout: unknown — verify `git rev-parse --abbrev-ref HEAD` and `git rev-parse HEAD` yourself" in self._prompt_block(g)
 
-    @pytest.mark.parametrize("reads, status, expected", VERIFICATION_SENTENCES[:2] + [
+    @pytest.mark.parametrize("reads, status, expected", VERIFICATION_SENTENCES + [
         (None, None, "not measured."),
     ])
     def test_prompt_carries_the_reconciliation_verification(self, mod, tmp_path, reads, status, expected):

@@ -25,6 +25,8 @@ _mod = importlib.util.module_from_spec(_spec)
 with pytest.MonkeyPatch.context() as mp:
     mp.setattr(sys, "path", sys.path.copy())
     _spec.loader.exec_module(_mod)
+    # The base modules own what the source no longer re-exports.
+    from analysis import run_payload, shell_reads
 
 iter_jsonl = _mod.iter_jsonl
 find_session_file = _mod.find_session_file
@@ -32,12 +34,12 @@ correlate_run_agents = _mod.correlate_run_agents
 analyze_orchestrator_steps = _mod.analyze_orchestrator_steps
 analyze_subagent = _mod.analyze_subagent
 enrich_run_transcript = _mod.enrich_run_transcript
-manifest_step_timeline = _mod._manifest_step_timeline
+manifest_step_timeline = run_payload._manifest_step_timeline
 result_state = _mod._result_state
 parse_builder_envelope = _mod.parse_builder_envelope
 safe_model = _mod._safe_model
 _termination = _mod._termination
-_bash_read_paths = _mod._bash_read_paths
+_bash_read_paths = shell_reads._bash_read_paths
 _entry_cwd = _mod._entry_cwd
 _analyze_entries = _mod._analyze_entries
 
@@ -349,16 +351,18 @@ class TestFindSessionFile:
 
 
 class TestSafeModel:
-    """The model sanitizer admits real Claude model ids and nothing else.
+    """The model sanitizer admits the two hosts' public model ids
+    (`claude-*`, `gpt-*`) and nothing else, because model names reach the
+    shared upload unchanged.
 
     It rejects rather than normalizes: a safe value is returned verbatim, so
     the bracketed context-window variant tag is preserved rather than stripped.
 
-    review_transcript.py:29 is ONE regex, so the params here are one per
+    `run_payload._SAFE_MODEL` is ONE regex, so the params here are one per
     distinct regex component rather than one per interesting-looking string:
     unbalanced and repeated brackets all fail the same optional-group anchor,
     non-str values all die on the same isinstance, and shell metacharacters
-    die on the same literal `claude-` prefix that any non-model string does.
+    die on the same literal family prefix that any non-model string does.
     """
 
     @pytest.mark.parametrize(
@@ -367,6 +371,7 @@ class TestSafeModel:
             "claude-sonnet-5",
             "claude-opus-5[1m]",
             "claude-" + "a" * 119 + "[1m]",
+            "gpt-5.6-terra",
         ],
     )
     def test_accepts_and_preserves_real_model_ids(self, value):
@@ -1361,7 +1366,7 @@ class TestAnalyzeSubagent:
                 "detector": "signature",
                 "tool": "Read",
                 "operation_class": "read",
-                "normalized_target": _mod._file_target(target, tmp_path),
+                "normalized_target": run_payload._file_target(target, tmp_path),
                 "recovered": False,
                 "recovery": "none",
             }
@@ -1507,10 +1512,46 @@ class TestAnalyzeSubagent:
             ("poll_outcome", False),
         ]
 
+    @pytest.mark.parametrize(
+        "content,structured,category,recovery",
+        [
+            pytest.param("Exit code 1", "Error: Exit code 1", "search_miss", "not_applicable",
+                         id="exit-line-alone"),
+            pytest.param("Exit code 1\n", "Error: Exit code 1\n", "search_miss", "not_applicable",
+                         id="exit-line-and-empty-output"),
+            pytest.param("Exit code 1\nzsh:1: no matches found: *.zzz", "Error: Exit code 1",
+                         "structured_failure", "none", id="output-after-the-exit-line"),
+            pytest.param("Exit code 2\n", "Error: Exit code 2\n", "structured_failure", "none",
+                         id="search-error"),
+            # The code from a structured field leaves the text free-form, so
+            # what the command printed is not known.
+            pytest.param("", {"exitCode": 1}, "structured_failure", "none", id="structured-exit-code"),
+        ],
+    )
+    def test_a_flagged_lone_search_that_printed_nothing_is_a_search_miss(
+        self, tmp_path, content, structured, category, recovery
+    ):
+        transcript = _write_jsonl(
+            tmp_path / "search.jsonl",
+            [
+                _assistant(_call("search", "Bash", command='rg -n "absent|gone" src')),
+                _result("search", content, is_error=True, structured=structured),
+            ],
+        )
+
+        [failure] = analyze_subagent(transcript, tmp_path, [])["tool_failures"]
+
+        assert (failure["category"], failure["recovered"], failure["recovery"]) == (
+            category, False, recovery,
+        )
+
     def test_search_miss_the_harness_interprets_is_not_a_failure(self, tmp_path):
-        """The harness records a grep/rg miss as a success carrying
-        `returnCodeInterpretation`, never as `is_error`, so a search that
-        found nothing needs no category of its own."""
+        """The harness records a lone grep/rg that found nothing as a
+        success carrying `returnCodeInterpretation`, not as `is_error`
+        (888 of 888 over 30 days of transcripts to 2026-12-20), so it is
+        no failure row at all. The `search_miss` path above, nothing
+        after the harness's `Exit code 1` line, keeps one rule for both
+        hosts but has not been seen to fire on Claude Code."""
         transcript = _write_jsonl(
             tmp_path / "grep-miss.jsonl",
             [
@@ -2310,8 +2351,41 @@ class TestAnalyzeSubagent:
         # A pipeline's exit status is its last stage's: without pipefail a
         # reader that failed before opening its file (`sed -n '[' a.php |
         # head` exits 0) is masked, so a piped reader is uncertain and not
-        # counted. `|&` is a pipeline separator like `|`.
-        ("cat src/a.py | head -5", []),
+        # counted. `|&` is a pipeline separator like `|`. The one exception
+        # is a short `cat`/`nl` pipe of one file into a line range, run as
+        # the call's only command, whose output (here "ok") does not begin
+        # with the reader's diagnostic; a redirect or `|&` that could hide
+        # or swallow that line, a second operand, a third stage, a stage
+        # that is not a line range, any other command in the call, or
+        # `cat -s`, whose squeezed blank lines shift the range off the
+        # file's own lines, leaves it uncounted.
+        ("cat src/a.py | head -5", ["src/a.py"]),
+        ("cat -s src/a.py | head -5", []),
+        # For `nl`, `-s` names the separator and squeezes nothing.
+        ("nl -s : src/a.py | head -5", ["src/a.py"]),
+        ("nl -ba src/a.py 2>/dev/null | sed -n '1,25p'", []),
+        ("nl -ba src/a.py |& sed -n '2,5p'", []),
+        ("cat src/a.py src/b.py | head -5", []),
+        ("cat src/a.py | head -5 | cat", []),
+        ("nl -ba src/a.py | sed -n '/x/p'", []),
+        ("cat src/a.py | head -5 && cat src/b.py | head -5", []),
+        ("cat src/a.py | head -5; cat src/b.py", ["src/b.py"]),
+        # "Only command" is decided on the raw string, before the tokenizer
+        # can drop or hide anything: a substitution in a reader option
+        # prints ahead of the diagnostic; a line the tokenizer cannot
+        # parse, a continuation, a mid-word `#`, a trailing comment and a
+        # trailing `;` all fail that gate, so none of these is counted.
+        ('nl -s "$(seq 3 >&2)" src/missing.py | head -5', []),
+        ('nl -s "`seq 3 >&2`" src/missing.py | head -5', []),
+        ("seq 3; : a\\ b\ncat src/missing.py | head -5", []),
+        ("seq 200000 \\\n; cat src/missing.py | head -5", []),
+        ("cat src/missing.py | head -5#; seq 200000", []),
+        ("cat src/a.py | head -5 # comment", []),
+        ("cat src/a.py | head -5;", []),
+        # A `$` after the pipe is a range's end, checked by the range parser;
+        # whitespace around a lone pipe is not another command.
+        ("nl -ba src/a.py | sed -n '10,$p'", ["src/a.py"]),
+        ("  cat src/a.py | head -5  ", ["src/a.py"]),
         ("cat src/a.py |& grep x", []),
         ("head -5 src/a.py", ["src/a.py"]),
         # `cd -` is unknown, like a variable.
@@ -2897,6 +2971,7 @@ class TestEnrichRunTranscript:
             "warnings": [],
             "orchestrator_usage_by_step": None,
             "orchestrator_usage_by_model": None,
+            "orchestrator_effort": None,
             "agent_usage": None,
             "usage": None,
             "tool_failures": None,
@@ -2951,6 +3026,7 @@ class TestEnrichRunTranscript:
             "warnings": [],
             "orchestrator_usage_by_step": None,
             "orchestrator_usage_by_model": None,
+            "orchestrator_effort": None,
             "agent_usage": None,
             "usage": None,
             "tool_failures": None,
@@ -3022,8 +3098,19 @@ class TestEnrichRunTranscript:
         assert result["usage"]["output_tokens"] == 5
         assert all(value is False for value in result["completeness"].values())
 
-    def test_open_ended_window_closes_when_first_post_start_record_is_human(
-        self, tmp_path
+    @pytest.mark.parametrize(
+        "ended_after_seconds",
+        [
+            # A run still open whose only record after its start is the next
+            # human prompt: nothing in the window says the session held it.
+            pytest.param(None, id="open-ended"),
+            # The reviewer's reproduction: a completed earlier turn, then a
+            # human turn after the run's end, and nothing of the run between.
+            pytest.param(1800, id="completed"),
+        ],
+    )
+    def test_a_window_with_no_entry_from_the_runs_start_is_unavailable(
+        self, tmp_path, ended_after_seconds
     ):
         sessions = tmp_path / "sessions"
         output_dir = tmp_path / "run"
@@ -3031,29 +3118,31 @@ class TestEnrichRunTranscript:
             _at(
                 {
                     "type": "user",
-                    "message": {"role": "user", "content": "review this"},
+                    "message": {"role": "user", "content": "earlier work"},
                 },
-                -2,
+                -3600,
             ),
-            _at(_assistant(usage=_usage(1, 2)), -1),
+            _at(_assistant(usage=_usage(5000, 100)), -3599),
             _at(
                 {
                     "type": "user",
                     "message": {"role": "user", "content": "unrelated task"},
                 },
-                1,
+                3600,
             ),
-            _at(_assistant(usage=_usage(100, 100)), 2),
+            _at(_assistant(usage=_usage(100, 100)), 3601),
         ]
-        _write_jsonl(sessions / "open-ended-buffered.jsonl", entries)
-        manifest = _manifest(
-            "open-ended-buffered", tmp_path, output_dir, started=[]
+        _write_jsonl(sessions / "no-run-entry.jsonl", entries)
+        manifest = _manifest("no-run-entry", tmp_path, output_dir, started=[])
+        manifest["run"]["ended_at"] = (
+            None
+            if ended_after_seconds is None
+            else (_TEST_TRANSCRIPT_START + timedelta(seconds=ended_after_seconds)).isoformat()
         )
-        manifest["run"]["ended_at"] = None
 
         result = enrich_run_transcript(manifest, sessions, set())
 
-        assert result["usage"]["output_tokens"] == 2
+        assert (result["available"], result["reason"]) == (False, "invalid_run_window")
 
     def test_open_ended_window_ignores_synthetic_user_records(self, tmp_path):
         sessions = tmp_path / "sessions"
@@ -3733,6 +3822,7 @@ class TestEnrichRunTranscript:
                 "patch_lines_read": None,
                 "in_scope_reads": None,
                 "termination": None,
+                "effort": None,
             }
         ]
         assert result["usage"]["output_tokens"] == 2
@@ -5156,21 +5246,6 @@ class TestBudgetAndEvidenceCounts:
         [entry] = result["agent_usage"]
         assert entry["patch_lines_read"] == 10
 
-    def test_a_shell_read_of_the_scoped_diff_counts_the_whole_file(self, tmp_path):
-        """The read detector's own convention for repository files: a
-        certified shell read of a path is a read of that file."""
-        patch = self._patch(tmp_path)
-        result = self._run_with_subagent(
-            tmp_path,
-            [
-                _assistant(_call("sh", "Bash", command=f"cat {patch}"), usage=_usage(1, 2)),
-                _result("sh"),
-            ],
-        )
-
-        [entry] = result["agent_usage"]
-        assert entry["patch_lines_read"] == 10
-
     def test_a_shell_read_through_the_home_directory_counts(self, tmp_path, monkeypatch):
         """Run directories live under $HOME (~/.pirategoat-tools), so `~/…`
         is a natural way to name a reviewer's patch; the detector returns
@@ -5190,6 +5265,74 @@ class TestBudgetAndEvidenceCounts:
 
         [entry] = result["agent_usage"]
         assert entry["patch_lines_read"] == 10
+
+    @pytest.mark.parametrize("command,expected", [
+        ("sed -n '10,20p' {patch}", 11),
+        ("sed -n '5p' {patch}", 1),
+        ("head -n 40 {patch}", 40),
+        ("head -40 {patch}", 40),
+        ("tail -n +91 {patch}", 10),                 # a 100-line patch
+        ("nl -ba {patch} | sed -n '1,25p'", 25),
+        ("cat {patch} | head -n 30", 30),
+        ("sed -n '10,20p' {patch} && sed -n '15,30p' {patch}", 21),
+        ("cat {patch}", 100),
+        ("sed -n '/^@@/p' {patch}", 100),            # not a line range: whole file, as before
+        ("sed -n '90,400p' {patch}", 11),            # clipped to the file
+    ])
+    def test_a_shell_read_of_the_patch_covers_the_lines_it_names(self, tmp_path, command, expected):
+        patch = self._patch(tmp_path, lines=100)
+        result = self._run_with_subagent(
+            tmp_path,
+            [
+                _assistant(_call("sh", "Bash", command=command.format(patch=patch)), usage=_usage(1, 2)),
+                _result("sh"),
+            ],
+        )
+
+        [entry] = result["agent_usage"]
+        assert entry["patch_lines_read"] == expected
+
+    @pytest.mark.parametrize("before, output, counted", [
+        ("", "     1\tline 0\n", True),
+        # Text shaped like a diagnostic past the start is the file's own.
+        ("", "     1\tline 0\n     2\tcat: x\n", True),
+        # What a first stage that failed prints, and all it prints: the
+        # pipe's exit status hides the failure, its diagnostic does not.
+        # The diagnostic is known by its start, whatever the message; the
+        # second space is macOS's for a file name that starts with one.
+        ("", "nl: {patch}: No such file or directory\n", False),
+        ("", "nl: {patch}: Not a directory\n", False),
+        ("", "nl:  {patch}: No such file or directory\n", False),
+        # A pipe that shares its call is not certified whatever the output:
+        # another command's output can come before the diagnostic and glue
+        # to it, or push it out of a persisted output's preview.
+        ("printf x; ", "xnl: {patch}: No such file or directory\n", False),
+        ("seq 200000; ", "1\n2\n3\n", False),
+        # No output to check: the reader's success stays unknown.
+        ("", None, False),
+    ])
+    def test_a_piped_read_counts_only_when_its_output_shows_the_reader_ran(
+        self, tmp_path, before, output, counted
+    ):
+        patch = self._patch(tmp_path)
+        content = None if output is None else output.format(patch=patch)
+        result = self._run_with_subagent(
+            tmp_path,
+            [
+                _assistant(
+                    _call("sh", "Bash", command=f"{before}nl -ba {patch} | sed -n '1,25p'"),
+                    usage=_usage(1, 2),
+                ),
+                _result("sh", content=content),
+            ],
+        )
+
+        [entry] = result["agent_usage"]
+        read = ["run/reviewers/security/scoped-diff.patch"] if counted else []
+        assert result["observed_reads"]["all"] == read
+        assert entry["repository_reads"] == len(read)
+        # `sed -n '1,25p'` clipped to the 10-line patch.
+        assert entry["patch_lines_read"] == (10 if counted else 0)
 
     def test_a_running_manifest_takes_the_scope_from_the_agent_start_event(self, tmp_path):
         """The step-11 usage snapshot measures a running manifest, which has
@@ -5983,7 +6126,7 @@ class TestScopeExemptRegistrySync:
             if config.get("domain") is None
             and config.get("dispatch_class") != "special"
         }
-        assert _mod._SCOPE_EXEMPT_REVIEWERS == expected
+        assert run_payload._SCOPE_EXEMPT_REVIEWERS == expected
 
 
 def _branched_tool_names(func, *variables: str) -> set[str]:
@@ -6293,3 +6436,63 @@ class TestTerminationOnAgentRows:
         assert [w for w in result["warnings"] if w["code"] == "synthesis_redispatch"] == [
             {"code": "synthesis_redispatch", "agent": "critic"}
         ]
+
+
+def _response_with(effort: str | None, thinking: object, message_id: str, output: int = 20) -> dict:
+    """An assistant response as Claude Code records one: the effort it ran at
+    on the entry itself, and the thinking tokens inside its usage."""
+    usage = _usage(1 if output else 0, output)
+    if thinking is not None:
+        usage["output_tokens_details"] = {"thinking_tokens": thinking}
+    entry = _assistant(usage=usage, message_id=message_id)
+    if effort is not None:
+        entry["effort"] = effort
+    return entry
+
+
+@pytest.mark.parametrize(
+    "responses,effort,reasoning",
+    [
+        pytest.param([("high", 10), ("high", 0), ("high", 5)], "high", 15, id="one-effort-and-every-count"),
+        pytest.param([("high", 10), ("high", None), ("high", 5)], "high", None, id="a-response-without-a-count"),
+        pytest.param([("high", 1), ("medium", 1)], "mixed", 2, id="two-efforts"),
+        pytest.param([(None, 1), (None, 1)], None, 2, id="no-effort-recorded"),
+        pytest.param([("High; rm -rf", 1)], None, 1, id="an-effort-that-is-not-a-safe-token"),
+        pytest.param([("high", 10), ("high", None, 0)], "high", 10,
+                     id="a-response-with-no-output-and-no-count-leaves-the-count-standing"),
+        pytest.param([("high", 10), ("high", 290, 0)], "high", None,
+                     id="a-count-above-no-output-is-missing-not-short"),
+        pytest.param([("high", 10), ("high", "7", 0)], "high", None,
+                     id="a-damaged-count-is-not-taken-for-no-count"),
+    ],
+)
+def test_an_agents_effort_and_reasoning_count_are_read_from_its_responses(tmp_path, responses, effort, reasoning):
+    """The effort is the one value its responses recorded, or `mixed`; the
+    reasoning count is a part of `output_tokens`, kept only when every
+    response carried a usable one (a response with no output and no count
+    carries 0), in the row and in the run's total alike."""
+    sessions = tmp_path / "sessions"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    dispatch = _call("reviewer", "Agent", prompt=_agent_prompt(tmp_path / "run"))
+    _write_jsonl(sessions / "effort.jsonl", [
+        {**_assistant(dispatch, usage={**_usage(1, 3), "output_tokens_details": {"thinking_tokens": 1}},
+                      message_id="main-1"), "effort": "high"},
+        _result("reviewer", structured={"agentId": "rev-1"}),
+    ])
+    _write_jsonl(sessions / "effort" / "subagents" / "agent-rev-1.jsonl", [
+        _response_with(value, thinking, f"m-{index}", *rest)
+        for index, (value, thinking, *rest) in enumerate(responses)
+    ])
+
+    payload = enrich_run_transcript(
+        _manifest("effort", repo, tmp_path / "run"), sessions, {"security-reviewer"}
+    )
+
+    [row] = payload["agent_usage"]
+    assert row["effort"] == effort
+    assert payload["orchestrator_effort"] == "high"
+    assert row["usage"]["output_tokens"] == sum((rest or [20])[0] for _, _, *rest in responses)
+    assert row["usage"].get("reasoning_output_tokens") == reasoning
+    assert payload["usage"].get("reasoning_output_tokens") == (None if reasoning is None else reasoning + 1)
+    assert ("reasoning_output_tokens" in payload["usage"]) is (reasoning is not None)

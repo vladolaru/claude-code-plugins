@@ -10,6 +10,9 @@ one of their kind:
 * `read_change_purpose()` is the one reader of the parsed change purpose.
 * `describe_reconciliation_verification()` is the one sentence the review
   record, the step-9 situation and the critic prompt all carry.
+* `recorded_model_tier()` is the one decision of whether a run records a
+  Claude model tier for an agent, shared by the `agent_start` event and
+  the dispatch section.
 
 `aggregate_file_review()` answers `build_assignment_manifest()`'s question
 over a different population; read that builder's DIVERGENCE NOTE before
@@ -18,6 +21,7 @@ reconciling the two unscoped/unassigned numbers. See test_telemetry.py.
 
 import json
 import os
+import re
 import sys
 from collections import Counter
 from typing import Any, Dict, List, Optional, Tuple
@@ -32,6 +36,7 @@ try:
         review_paths,
     )
     from .change_purpose import parse_change_purpose
+    from .pipeline_contract import HOST_CODEX
     from .run_paths import REVIEWERS_SUBDIR, artifact_path
     from .dependency_refresh import (
         EXIT_STATUSES,
@@ -69,6 +74,7 @@ except ImportError:
         review_paths,
     )
     from review.change_purpose import parse_change_purpose
+    from review.pipeline_contract import HOST_CODEX
     from review.run_paths import REVIEWERS_SUBDIR, artifact_path
     from review.dependency_refresh import (
         EXIT_STATUSES,
@@ -163,9 +169,13 @@ _USAGE_AVAILABILITY_STATES = frozenset({"complete", "partial", "missing"})
 # mean what they mean here — the same rule the metrics consumer
 # applies to run manifests via _SUPPORTED_MANIFEST_SCHEMA.
 _SUPPORTED_USAGE_SNAPSHOT_SCHEMA = 1
-# Mirrors the token-usage vocabulary the analysis package accumulates. The
+# Mirrors the token-usage vocabulary the analysis package accumulates
+# (`usage_maps._empty_usage()`), since this package cannot import it. The
 # two halves of a snapshot are summed over the same field set, so a map
-# missing any of them is not a usable measurement.
+# missing any of them is not a usable measurement. This, the reasoning
+# key's name and `_safe_usage_map`'s rule for its count are pinned to the
+# producer's by `test_usage_fields_extend_transcript_producer_fields` and
+# `test_manifest_sections_counts_reasoning_by_the_usage_maps_rule`.
 _USAGE_FIELDS = (
     "input_tokens",
     "cache_creation_input_tokens",
@@ -173,6 +183,38 @@ _USAGE_FIELDS = (
     "effective_input_tokens",
     "output_tokens",
 )
+# The optional sixth key (`usage_maps.REASONING_OUTPUT_TOKENS`): the part of
+# `output_tokens` spent reasoning, present only when every response summed
+# into the map carried a usable count; absent means a response's count is
+# missing, never 0.
+_REASONING_USAGE_FIELD = "reasoning_output_tokens"
+# Mirrors `run_payload._SAFE_TOKEN`, the grammar an effort token passes in
+# the analysis package: the manifest is the upload surface, so a snapshot
+# value outside it is not projected. Pinned by
+# `test_sanitizer_token_grammar_and_error_cap_match_the_transcript_producer`.
+_SAFE_TOKEN = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+# The one compound reason a usage snapshot records: `usage_snapshot.main()`'s
+# `capture_failed:<exception class name>` for a capture that raised outside
+# `measure_run`. A class name is a Python identifier, not a `_SAFE_TOKEN`
+# (`KeyError`), so it has a grammar of its own.
+_CAPTURE_FAILED_REASON = re.compile(r"^capture_failed:[A-Za-z_][A-Za-z0-9_]{0,63}$")
+
+
+def safe_usage_reason(value: Any) -> Optional[str]:
+    """Why a usage snapshot measured nothing, or None.
+
+    A reason is a code, never text: a `_SAFE_TOKEN` (`rollout_not_found`,
+    `manifest_unavailable` and the rest) or a `capture_failed:` reason.
+    Judged by grammar, not by a list of reasons, so a new reason a source
+    adds passes without a second copy here. Anything else read from a
+    snapshot is None: the manifest and the run's own notes are the upload
+    surface, and a free-form string would carry whatever it holds there.
+    """
+    if not isinstance(value, str):
+        return None
+    if _SAFE_TOKEN.fullmatch(value) or _CAPTURE_FAILED_REASON.fullmatch(value):
+        return value
+    return None
 
 
 def _read_json_path(path: str) -> Optional[dict]:
@@ -206,6 +248,10 @@ def describe_reconciliation_verification(state: dict) -> str:
     transcript read detector recognises the Read tool and literal
     cat/head/tail/wc/sed/grep/rg/nl/git-show commands and is not
     exhaustive.
+
+    An unmeasured count names the usage snapshot's `reason` when step 9
+    recorded one, and names nothing otherwise: the cause is not always a
+    missing transcript, and a state written before 1.130.0 has no reason.
     """
     verification = state.get("reconciliation_verification")
     if not isinstance(verification, dict):
@@ -218,7 +264,9 @@ def describe_reconciliation_verification(state: dict) -> str:
     reads = verification.get("repository_reads")
     status = verification.get("status")
     if status == "unmeasured" or not isinstance(reads, int):
-        return f"{verified_text}, repository reads unmeasured (no transcript)."
+        reason = verification.get("reason")
+        cause = f" ({reason})" if isinstance(reason, str) and reason else ""
+        return f"{verified_text}, repository reads unmeasured{cause}."
     observed = f"{verified_text}, {reads} repository read(s) observed for the reconciliator"
     if status == "unverified":
         return f"{observed} — UNVERIFIED ({RECONCILIATION_UNVERIFIED_CAVEAT})."
@@ -241,6 +289,19 @@ def read_change_purpose(output_dir: str) -> Optional[dict]:
 def safe_dispatch_string(value: Any) -> Optional[str]:
     """Return a dispatch scalar only when it is a string."""
     return value if isinstance(value, str) else None
+
+
+def recorded_model_tier(host: Any, tier: Any) -> Any:
+    """The model tier a run records for an agent: `tier`, or None on Codex.
+
+    Registry tiers (`sonnet`, `opus`, `haiku`, `inherit`) name Claude Code
+    models and never map to another host, so on a Codex run they would say
+    a reviewer ran on a model it never touched: a real Codex run recorded
+    14 sonnet and 4 opus reviewers while every one ran on a Codex model.
+    `host` is the run's recorded host; an unrecorded one (every run before
+    1.130.0) reads as Claude Code and keeps its tier.
+    """
+    return None if host == HOST_CODEX else tier
 
 
 def safe_dispatch_signal(value: Any) -> Optional[str]:
@@ -447,8 +508,14 @@ def planner_signals(plan: dict, name: str, agent: dict) -> List[str]:
     return [reason] if reason else []
 
 
-def build_dispatch_manifest(output_dir: str, final_info: dict) -> dict:
-    """Compare the deterministic plan with main-orchestrator adjustments."""
+def build_dispatch_manifest(
+    output_dir: str, final_info: dict, host: Optional[str] = None
+) -> dict:
+    """Compare the deterministic plan with main-orchestrator adjustments.
+
+    `host` is the run's recorded host; each agent's `model_tier` passes
+    through `recorded_model_tier()`.
+    """
     initial_info = inspect_dispatch_plan(output_dir, "dispatch_plan_initial")
 
     initial_available = initial_info["available"]
@@ -588,7 +655,7 @@ def build_dispatch_manifest(output_dir: str, final_info: dict) -> dict:
                 initial_plan, name, initial
             ),
             "configured_planner_checks": configured_planner_checks,
-            "model_tier": (
+            "model_tier": recorded_model_tier(host, (
                 safe_dispatch_string(initial.get("model_tier"))
                 or safe_dispatch_string(final.get("model_tier"))
                 # Repo-contributed reviewer entries carry their explicit
@@ -599,7 +666,7 @@ def build_dispatch_manifest(output_dir: str, final_info: dict) -> dict:
                 or safe_dispatch_string(initial.get("model"))
                 or safe_dispatch_string(final.get("model"))
                 or safe_dispatch_string(registry_agent.get("model_tier"))
-            ),
+            )),
             "declared_model": (
                 safe_dispatch_string(initial.get("declared_model"))
                 or safe_dispatch_string(final.get("declared_model"))
@@ -1334,6 +1401,11 @@ def _safe_usage_map(value: Any) -> Optional[Dict[str, int]]:
     All-or-nothing on purpose: a map missing a field or carrying a
     non-integer count cannot be summed or compared, and filling the hole
     with a zero would publish a fabricated measurement beside real ones.
+    That holds for the five counted keys; the reasoning count is optional
+    and kept when it is an integer count from 0 to `output_tokens`
+    (`usage_maps._reasoning_count`'s rule, mirrored), otherwise left
+    out, which marks the map's count missing; it never invalidates the
+    five.
     """
     if not isinstance(value, dict):
         return None
@@ -1343,7 +1415,20 @@ def _safe_usage_map(value: Any) -> Optional[Dict[str, int]]:
         if not isinstance(count, int) or isinstance(count, bool) or count < 0:
             return None
         usage[field] = count
+    reasoning = value.get(_REASONING_USAGE_FIELD)
+    if (
+        isinstance(reasoning, int)
+        and not isinstance(reasoning, bool)
+        and 0 <= reasoning <= usage["output_tokens"]
+    ):
+        usage[_REASONING_USAGE_FIELD] = reasoning
     return usage
+
+
+def _safe_effort(value: Any) -> Optional[str]:
+    """An effort token (`_SAFE_TOKEN`), or None: absent on a snapshot
+    written before efforts were recorded, or not recorded at all."""
+    return value if isinstance(value, str) and _SAFE_TOKEN.fullmatch(value) else None
 
 
 def build_usage_manifest(output_dir: str) -> Optional[dict]:
@@ -1352,10 +1437,9 @@ def build_usage_manifest(output_dir: str) -> Optional[dict]:
     None means the run never measured usage — the artifact is absent or
     unreadable, as on an older run, a run whose finalize never reached the
     capture, or one whose capture could not write. That is a different
-    fact from a snapshot that ran and found nothing to measure (a Codex
-    host writes no Claude-format transcripts at all), which carries
-    availability "missing" and projects as a section like any other
-    outcome.
+    fact from a snapshot that ran and found nothing to measure (no session
+    file of the run could be found or read), which carries availability
+    "missing" and projects as a section like any other outcome.
 
     The two halves keep separate availability labels because their
     warrants differ: every subagent transcript is closed when the snapshot
@@ -1370,6 +1454,15 @@ def build_usage_manifest(output_dir: str) -> Optional[dict]:
     field run is that ambiguity made concrete — a CLOSED window whose
     orchestrator half is still partial, from an unresolved tool call.
     Without the flag a reader cannot tell those two runs apart.
+
+    `reason` is the snapshot's own code for why nothing was measured
+    (`manifest_unavailable`, a transcript reason, and so on), None when the
+    snapshot measured something, predates the key, or records a string
+    that is not a reason code (`safe_usage_reason`).
+
+    `orchestrator_effort` and each row's `effort` are the reasoning effort
+    the session's responses ran at: one token, `mixed`, or None when none
+    recorded one or the snapshot predates the key.
     """
     data = read_artifact_file(output_dir, "usage_snapshot")
     if data is None:
@@ -1429,11 +1522,13 @@ def build_usage_manifest(output_dir: str) -> Optional[dict]:
                 "patch_lines": safe_nonnegative_int(row.get("patch_lines")),
                 "patch_lines_read": safe_nonnegative_int(row.get("patch_lines_read")),
                 "in_scope_reads": safe_nonnegative_int(row.get("in_scope_reads")),
+                "effort": _safe_effort(row.get("effort")),
             })
 
     counts = data.get("agents_measured")
     counts = counts if isinstance(counts, dict) else {}
     captured_at = data.get("captured_at")
+    reason = data.get("reason")
     window = data.get("window")
     window = window if isinstance(window, dict) else {}
 
@@ -1456,6 +1551,7 @@ def build_usage_manifest(output_dir: str) -> Optional[dict]:
             "subagents": state("subagents"),
             "orchestrator": state("orchestrator"),
         },
+        "reason": safe_usage_reason(reason),
         "agents_measured": {
             "measured": safe_nonnegative_int(counts.get("measured")),
             "expected": safe_nonnegative_int(counts.get("expected")),
@@ -1463,6 +1559,7 @@ def build_usage_manifest(output_dir: str) -> Optional[dict]:
         "subagent_totals": _safe_usage_map(data.get("subagent_totals")),
         "orchestrator_usage": _safe_usage_map(data.get("orchestrator_usage")),
         "orchestrator_usage_by_model": orchestrator_by_model,
+        "orchestrator_effort": _safe_effort(data.get("orchestrator_effort")),
         "usage_by_model": by_model,
         "by_agent": rows,
     }

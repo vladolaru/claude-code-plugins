@@ -161,7 +161,7 @@ def main() -> None:
     parser.add_argument(
         "--sessions-dir",
         default=str(codex_rollout.DEFAULT_SESSIONS_DIR),
-        help="Codex sessions root (default: ~/.codex/sessions)",
+        help="Codex sessions root (default: $CODEX_HOME/sessions, else ~/.codex/sessions)",
     )
     parser.add_argument(
         "--thread-id",

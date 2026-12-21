@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
+from typing import Mapping
 
 
 def _load_exact_path_module(name: str, path: Path, unavailable: str):
@@ -19,21 +21,56 @@ def _load_exact_path_module(name: str, path: Path, unavailable: str):
 
 
 @lru_cache(maxsize=None)
-def _transcript_contract():
-    """The adjacent transcript parser, loaded by exact path exactly once.
+def _session_source(host: str):
+    """The session source of `host` (`_SESSION_SOURCES`), loaded by exact
+    path once per process.
 
-    Lazy, unlike the contracts below: the parser is optional evidence, so
-    an unavailable one disables transcript metrics rather than the tool.
-    `measure.py` takes its enrichment entry point from here and `cohort.py`
-    the expected-exit categories, so both read one module object.
+    Lazy, unlike the contracts below: a source is optional evidence, so one
+    that cannot load disables transcript metrics for its own host's runs
+    (`measure.py` records `transcript_analysis_failed`), never the tool or
+    the other host's runs; a failed load is not cached and is retried on
+    the next run. Both sources import the host-neutral base modules
+    (`run_payload`, `shell_reads`, `usage_maps`) by name, directly or
+    through `run_payload`, so a process that measures runs of both hosts
+    builds every payload with one `run_payload` module, and each importer
+    refuses a base module loaded from another directory with an
+    ImportError (`_require_sibling`). So a shared base that cannot load
+    (`run_payload`, `shell_reads`) fails both sources, and every host's
+    runs read `transcript_analysis_failed`; only a source, or
+    `codex_rollout`, which the Codex source alone imports, fails one
+    host. `usage_maps` is the exception to the laziness: it is also
+    loaded eagerly below, so a `usage_maps.py` that cannot load fails the
+    tool.
+
+    By exact path, not an ambient `import review_transcript`, because a
+    long-lived process may already hold another checkout's or version's
+    module under that name: an incompatible one would disable transcript
+    metrics, a compatible stale one would measure with other semantics.
+    `measure.py` takes the entry point from here, so a cohort sweep loads
+    each source once, not once per run.
     """
+    module_name = _SESSION_SOURCES[host][0]
     return _load_exact_path_module(
-        "review_transcript",
-        Path(__file__).resolve().parents[1] / "review_transcript.py",
-        "review transcript parser unavailable",
+        module_name,
+        _ANALYSIS_DIR / f"{module_name}.py",
+        f"{host} session source unavailable",
     )
 
 
+def _codex_sessions_root(environ: Mapping[str, str]) -> Path:
+    """Where the Codex CLI keeps its rollouts: `$CODEX_HOME/sessions` when
+    `CODEX_HOME` is set and not empty, as the CLI resolves its home, else
+    `~/.codex/sessions`.
+
+    Mirrored deliberately by `codex_rollout.sessions_dir`, the session
+    tools' default, which cannot import this package;
+    `tests/analysis/test_review_run_metrics.py` pins the two together.
+    """
+    home = environ.get("CODEX_HOME")
+    return (Path(home) if home else Path.home() / ".codex") / "sessions"
+
+
+_ANALYSIS_DIR = Path(__file__).resolve().parents[1]
 _REVIEW_DIR = Path(__file__).resolve().parents[2] / "review"
 _TELEMETRY_CONTRACT = _load_exact_path_module(
     "review_telemetry_contract",
@@ -101,9 +138,37 @@ _PIPELINE_CONTRACT = _load_exact_path_module(
     _REVIEW_DIR / "pipeline_contract.py",
     "review pipeline contract unavailable",
 )
+# What a usage map is and how maps add: the stdlib-only base module the
+# session sources reach through `run_payload`. Loaded here eagerly and
+# alone, never `run_payload` itself, so any other base or a source that
+# cannot load still disables only transcript metrics (`_session_source`);
+# this one failing fails the tool, like the contracts above.
+_USAGE_MAPS_CONTRACT = _load_exact_path_module(
+    "usage_maps_contract",
+    _ANALYSIS_DIR / "usage_maps.py",
+    "usage maps contract unavailable",
+)
 FULL_SHA_RE = _GIT_PATHS_CONTRACT.FULL_SHA_RE
 DEFAULT_LOG_DIR = Path(_TELEMETRY_CONTRACT.LOG_DIR)
 DEFAULT_SESSIONS_ROOT = Path("~/.claude/projects").expanduser()
+# Read from the environment of the process that measures, which on the
+# Codex host is the one the CLI ran the pipeline's step in.
+DEFAULT_CODEX_SESSIONS_ROOT = _codex_sessions_root(os.environ)
+HOST_CLAUDE = _PIPELINE_CONTRACT.HOST_CLAUDE
+HOST_CODEX = _PIPELINE_CONTRACT.HOST_CODEX
+# How the report names each host; a host without a label is named by its
+# token (`render.format_table`).
+HOST_LABELS = {HOST_CLAUDE: "Claude Code", HOST_CODEX: "Codex"}
+# Each host's session source: the adjacent module that reads its session
+# files, and the entry point that returns a run's transcript payload.
+_SESSION_SOURCES = {
+    HOST_CLAUDE: ("review_transcript", "enrich_run_transcript"),
+    HOST_CODEX: ("review_rollout", "enrich_run_rollout"),
+}
+# The host of a (sanitized) run section, by the pipeline's own rule: a run
+# that recorded no host, or one this version does not know, is a Claude
+# Code run, as `pipeline_contract._host` reads a run's config.
+_run_host = _PIPELINE_CONTRACT._host
 DEFAULT_REGISTRY = _REVIEW_DIR / "agent_registry.json"
 SHARED_LAYOUT_PREFIX = _TELEMETRY_SHARE_CONTRACT.LAYOUT_PREFIX
 
@@ -117,13 +182,14 @@ _agent_name_from_review_stem = (
 )
 _derive_reviewer_name = _REVIEWER_NAMES_CONTRACT.derive_reviewer_name
 
-_USAGE_FIELDS = (
-    "input_tokens",
-    "cache_creation_input_tokens",
-    "cache_read_input_tokens",
-    "effective_input_tokens",
-    "output_tokens",
-)
+# The usage vocabulary, read rather than restated (`usage_maps.py`'s
+# docstring is the rule): the five counted keys every usage map carries,
+# the optional sixth, the one validity rule of its count, and the one sum,
+# which `usage._sum_usage` applies to stored maps.
+_USAGE_FIELDS = tuple(_USAGE_MAPS_CONTRACT._empty_usage())
+_REASONING_USAGE_FIELD = _USAGE_MAPS_CONTRACT.REASONING_OUTPUT_TOKENS
+_reasoning_count = _USAGE_MAPS_CONTRACT._reasoning_count
+_sum_usage_maps = _USAGE_MAPS_CONTRACT._sum_usage
 _CHANGED_FILES_FIELD = _MANIFEST_SECTIONS_CONTRACT.CHANGED_FILES
 _REVIEWABLE_FILES_FIELD = _MANIFEST_SECTIONS_CONTRACT.REVIEWABLE_FILES
 _ASSIGNED_FILES_BY_AGENT_FIELD = (
@@ -237,6 +303,8 @@ _FIXED_WARNING_CODES = {
     "synthesis_dispatch_before_marker",
     "agent_api_error",
     "synthesis_redispatch",
+    "agent_forked_context",
+    "agent_nested_subagent_unmeasured",
 }
 _SUMMARY_FIELDS = (
     "total_duration_ms",
@@ -324,8 +392,8 @@ _ANSI_ESCAPE_RE = re.compile(
 
 
 def _parse_time(value: object) -> datetime | None:
-    # Keep byte-for-byte aligned with review_transcript._aware_timestamp —
-    # the standalone transcript parser cannot import this package, so the
+    # Keep byte-for-byte aligned with run_payload._aware_timestamp —
+    # the standalone transcript readers cannot import this package, so the
     # two bodies are mirrored deliberately. A divergence makes the same
     # boundary timestamp valid evidence in one module and a gap in the other.
     if not isinstance(value, str) or not value:

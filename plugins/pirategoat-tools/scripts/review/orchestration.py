@@ -892,6 +892,9 @@ def _usage_summary(output_dir):
         # still partial is the other story — damaged transcript evidence —
         # and a consumer cannot tell them apart without this.
         "window_closed": section["window"]["closed"],
+        # Why nothing was measured, in the snapshot's own word; None when
+        # it measured something. pirategoat-bot ignores this block.
+        "reason": section["reason"],
     }
 
 
@@ -973,6 +976,11 @@ def _reconciliation_verification(output_dir, read):
     Measure the reconciliator's own transcript through stdout mode so step 9
     cannot replace or reproject the durable usage snapshot. Missing evidence
     stays unmeasured; measured zero reads is unverified, never a save gate.
+    An unmeasured count carries the candidate snapshot's `reason` (None
+    when the snapshot gave none, gave one that is not a reason code
+    (`manifest_sections.safe_usage_reason`), or could not be read), so the
+    step-9 note can say why; the state reaches the review record, the
+    critic's prompt and the manifest's `outcome`.
     """
     verified = None
     if read.status == critic_adjustments.FINDINGS_READ_OK:
@@ -989,6 +997,7 @@ def _reconciliation_verification(output_dir, read):
         timeout=USAGE_SNAPSHOT_TIMEOUT,
     )
     reads = None
+    snapshot = None
     if ok and stdout:
         try:
             snapshot = json.loads(stdout)
@@ -999,10 +1008,14 @@ def _reconciliation_verification(output_dir, read):
             if isinstance(row, dict) and row.get("agent") == synthesis_lifecycle.RECONCILIATOR:
                 reads = manifest_sections.safe_nonnegative_int(row.get("repository_reads"))
     status = "unmeasured" if reads is None else "unverified" if reads == 0 else "verified"
+    reason = manifest_sections.safe_usage_reason(
+        snapshot.get("reason") if isinstance(snapshot, dict) else None
+    )
     return {
         "verified_concern_count": verified,
         "repository_reads": reads,
         "status": status,
+        "reason": reason if status == "unmeasured" else None,
     }
 
 
@@ -2315,9 +2328,9 @@ def _orchestrate_step_11(mode, config, state, context, output_dir):
     # subagent transcript is closed by now, so their usage is completely
     # measurable; the orchestrator is measuring its own still-open session
     # and says so. A failed or absent capture is silent for the same reason
-    # hygiene "unknown" is: a Codex host writes no Claude-format transcripts
-    # at all, and so does every run older than this feature, so a
-    # legacy-normal absence must never spend the `status` field.
+    # hygiene "unknown" is: every run older than this feature has no
+    # snapshot, and a run whose session files are gone has nothing to
+    # measure, so a legacy-normal absence must never spend the `status` field.
     usage_summary = _capture_usage_snapshot(output_dir)
 
     # The audience-facing report is the terminal handoff, not a best-effort

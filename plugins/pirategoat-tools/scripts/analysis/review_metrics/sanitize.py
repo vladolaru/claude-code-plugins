@@ -47,6 +47,7 @@ from .contracts import (
     _SUPPORTED_MANIFEST_SCHEMA,
     _SUPPORTED_MANIFEST_STATUSES,
     _SYNTHESIS_ROW_KEYS,
+    _REASONING_USAGE_FIELD,
     _USAGE_FIELDS,
     _USAGE_SNAPSHOT_AVAILABILITY_STATES,
     _UNASSIGNED_REVIEWABLE_FILES_FIELD,
@@ -55,6 +56,7 @@ from .contracts import (
     _agent_name_from_review_stem,
     _derive_reviewer_name,
     _parse_time,
+    _reasoning_count,
 )
 
 
@@ -114,6 +116,11 @@ def _safe_usage_snapshot_map(value: object) -> dict[str, int] | None:
     checks read identically today, but nothing pins them to stay that
     way if one changes without the other, so this is a floor, not a
     guarantee of exact parity.
+
+    The five counted keys are required; the reasoning count is kept when
+    the producer's rule (`usage_maps._reasoning_count`, through
+    `contracts`) finds it usable, and otherwise left out, which marks the
+    map's count missing.
     """
     if not isinstance(value, dict):
         return None
@@ -123,6 +130,9 @@ def _safe_usage_snapshot_map(value: object) -> dict[str, int] | None:
         if not isinstance(count, int) or isinstance(count, bool) or count < 0:
             return None
         usage[field] = count
+    reasoning = _reasoning_count(value.get(_REASONING_USAGE_FIELD), usage["output_tokens"])
+    if reasoning is not None:
+        usage[_REASONING_USAGE_FIELD] = reasoning
     return usage
 
 
@@ -146,12 +156,20 @@ def _safe_string(value: object) -> str | None:
     return value if len(value) <= 4096 else None
 
 
-# Mirrors review_transcript.py's producer-side token grammar and API-error
+# Mirrors run_payload.py's producer-side token grammar and API-error
 # cap exactly: a stop reason or an API error kind is a short lowercase
 # identifier the harness writes, never reclassified here either, and the
-# error list is already bounded at the producer.
+# error list is already bounded at the producer. The run's host and the
+# usage snapshot's reason (manifest `usage.reason` and step 9's
+# `reconciliation_verification.reason`) are held to the same grammar, which
+# drops the `capture_failed:<Type>` reason a crashed capture records.
 _SAFE_TOKEN = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 _MAX_API_ERRORS = 20
+
+
+def _safe_token(value: object) -> str | None:
+    """`value` when it is a `_SAFE_TOKEN`, else None (absent included)."""
+    return value if isinstance(value, str) and _SAFE_TOKEN.fullmatch(value) else None
 
 
 def _sanitize_termination(value: object) -> dict[str, Any] | None:
@@ -177,13 +195,12 @@ def _sanitize_termination(value: object) -> dict[str, Any] | None:
         kind = item.get("kind")
         errors.append({
             "status": status if isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599 else None,
-            "kind": kind if isinstance(kind, str) and _SAFE_TOKEN.fullmatch(kind) else None,
+            "kind": _safe_token(kind),
         })
-    last = value.get("last_stop_reason")
     return {
         "stop_reasons": reasons,
         "api_errors": errors,
-        "last_stop_reason": last if isinstance(last, str) and _SAFE_TOKEN.fullmatch(last) else None,
+        "last_stop_reason": _safe_token(value.get("last_stop_reason")),
     }
 
 
@@ -325,6 +342,9 @@ def _sanitize_run(value: object) -> dict[str, Any]:
             "ended_at",
         ),
     )
+    # Since 1.130.0; None (absent on every earlier manifest) reads as
+    # Claude Code.
+    result["host"] = _safe_token(value.get("host"))
     git_raw = value.get("git") if isinstance(value.get("git"), dict) else {}
     git = _safe_scalar_map(git_raw, ("requested_range", "base_sha", "head_sha"))
     git["base_fetch"] = _sanitize_base_fetch(git_raw.get("base_fetch"))
@@ -550,9 +570,13 @@ def _strict_lifecycle_event(
         return result
 
     scope = value.get("scope")
+    model_tier = value.get("model_tier")
     if (
         not _bounded_event_string(value.get("domain"))
-        or not _bounded_event_string(value.get("model_tier"))
+        # The key is required; None since 1.130.0: a Codex run records no
+        # Claude tier.
+        or "model_tier" not in value
+        or (model_tier is not None and not _bounded_event_string(model_tier))
         or not isinstance(scope, dict)
         or _nonnegative_exact_int(scope.get("files")) is None
         or _nonnegative_exact_int(scope.get("lines")) is None
@@ -574,7 +598,7 @@ def _strict_lifecycle_event(
         "timestamp": value["timestamp"],
         "agent": value["agent"],
         "domain": value["domain"],
-        "model_tier": value["model_tier"],
+        "model_tier": model_tier,
         "scope": {
             "files": scope["files"],
             "lines": scope["lines"],
@@ -1299,7 +1323,7 @@ def _sanitize_usage_snapshot(value: object) -> dict[str, Any] | None:
 
     None means the run never captured a snapshot — absent, unreadable, or
     the wrong shape. That is different from a captured snapshot that found
-    nothing to measure (a Codex host writes no Claude-format transcripts),
+    nothing to measure (no session file of the run could be found or read),
     which carries per-half `availability` of "missing" and survives as a
     section like any other outcome. Mirrors
     `manifest_sections.build_usage_manifest`'s own field-by-field
@@ -1320,13 +1344,19 @@ def _sanitize_usage_snapshot(value: object) -> dict[str, Any] | None:
 
     PII: `captured_at` and the two window timestamps are ISO instants;
     `window.closed` and the two `availability` states are fixed
-    three/two-value enums; `agents_measured` and every usage map are plain
+    three/two-value enums; `reason`, `orchestrator_effort` and each row's
+    `effort` are a `_SAFE_TOKEN` or None;
+    `agents_measured` and every usage map are plain
     non-negative integers (token counts); `usage_by_model` keys are
     dispatched model identifiers and `orchestrator_usage_by_model` keys
     the model identifiers the orchestrator's responses report (both a
-    fixed, non-personal vocabulary); and
+    fixed, non-personal vocabulary, which this function does not re-check:
+    every session source admits only names `run_payload._SAFE_MODEL`
+    accepts, the public `claude-*` and `gpt-*` families, so a private
+    deployment alias never reaches these keys); and
     `by_agent` rows carry only a reviewer-agent name, a model identifier,
-    a usage map, and non-negative tool-call and repository-read counts.
+    an effort token, a usage map, and non-negative tool-call and
+    repository-read counts.
     None of this is user-authored or personally identifying text.
     """
     if not isinstance(value, dict):
@@ -1393,6 +1423,8 @@ def _sanitize_usage_snapshot(value: object) -> dict[str, Any] | None:
                 "patch_lines": _nonnegative_int(row.get("patch_lines")),
                 "patch_lines_read": _nonnegative_int(row.get("patch_lines_read")),
                 "in_scope_reads": _nonnegative_int(row.get("in_scope_reads")),
+                # Absent on a manifest written before efforts were recorded.
+                "effort": _safe_token(row.get("effort")),
             })
 
     captured_at = value.get("captured_at")
@@ -1407,6 +1439,7 @@ def _sanitize_usage_snapshot(value: object) -> dict[str, Any] | None:
             "subagents": availability_state("subagents"),
             "orchestrator": availability_state("orchestrator"),
         },
+        "reason": _safe_token(value.get("reason")),
         "agents_measured": {
             "measured": _nonnegative_exact_int(counts.get("measured")),
             "expected": _nonnegative_exact_int(counts.get("expected")),
@@ -1416,6 +1449,7 @@ def _sanitize_usage_snapshot(value: object) -> dict[str, Any] | None:
             value.get("orchestrator_usage")
         ),
         "orchestrator_usage_by_model": orchestrator_by_model,
+        "orchestrator_effort": _safe_token(value.get("orchestrator_effort")),
         "usage_by_model": by_model,
         "by_agent": rows,
     }
@@ -1740,6 +1774,7 @@ def _sanitize_reconciliation_verification(value: object) -> dict[str, Any] | Non
         "status": status if isinstance(status, str) and status in _RECONCILIATION_VERIFICATION_STATUSES else None,
         "repository_reads": _nonnegative_int(value.get("repository_reads")),
         "verified_concern_count": _nonnegative_int(value.get("verified_concern_count")),
+        "reason": _safe_token(value.get("reason")),
     }
 
 

@@ -11,16 +11,20 @@ from pathlib import Path
 from typing import Any
 
 from .contracts import (
+    DEFAULT_CODEX_SESSIONS_ROOT,
     DEFAULT_REGISTRY,
+    HOST_CODEX,
     _AVAILABILITY_FAMILIES,
     _CRITIC_VERDICTS,
     _HAS_REVIEWABLE_FILES,
+    _SESSION_SOURCES,
     _SYNTHESIS_DECISION_CRITIC,
     _SYNTHESIS_RECONCILIATOR,
     _TRANSCRIPT_FAMILIES,
     _OBSERVED_READS_SCHEMA,
     _parse_time,
-    _transcript_contract,
+    _run_host,
+    _session_source,
 )
 from .sanitize import (
     _exact_statistic,
@@ -28,6 +32,7 @@ from .sanitize import (
     _nonnegative_int,
     _safe_scalar_map,
     _safe_string,
+    _safe_token,
     _safe_wall_time_ms,
     _sanitize_manifest,
     _sanitize_termination,
@@ -45,16 +50,14 @@ _SYNTHESIS_AGENT_NAMES = frozenset({
 })
 
 
-def _load_transcript_module():
-    # Always load the adjacent parser by exact path, like the telemetry and
-    # dispatch-status contracts. An ambient `import review_transcript`
-    # would pick up whatever another checkout or version already put on
-    # sys.path/sys.modules in a long-lived process — an incompatible module
-    # disables transcript metrics; a compatible stale one silently measures
-    # with different semantics. `contracts._transcript_contract` caches the
-    # module, so a cohort sweep pays the exact-path execution once, not
-    # once per run, and cohort.py reads the same object.
-    return _transcript_contract().enrich_run_transcript
+def _enrichment_for(host: str):
+    """The entry point of `host`'s session source
+    (`enrich_run_transcript` or `enrich_run_rollout`), each called as
+    `enrich(measured, sessions_root, recognized_agents)`."""
+    # How the source is loaded, and why by exact path, is
+    # `contracts._session_source`'s docstring. A load that fails raises
+    # here, inside `measure_run`'s `transcript_analysis_failed` guard.
+    return getattr(_session_source(host), _SESSION_SOURCES[host][1])
 
 
 @lru_cache(maxsize=None)
@@ -94,6 +97,7 @@ def _unavailable_transcript(reason: str) -> dict[str, Any]:
         "warnings": [],
         "orchestrator_usage_by_step": None,
         "orchestrator_usage_by_model": None,
+        "orchestrator_effort": None,
         "agent_usage": None,
         "usage": None,
         "tool_failures": None,
@@ -164,6 +168,7 @@ def _sanitize_agent_usage(value: object) -> list[dict[str, Any]] | None:
             for name in ("patch_lines", "patch_lines_read", "in_scope_reads"):
                 safe[name] = _nonnegative_exact_int(item.get(name))
             safe["termination"] = _sanitize_termination(item.get("termination"))
+            safe["effort"] = _safe_token(item.get("effort"))
         else:
             safe["usage"] = None
             safe["tool_calls"] = None
@@ -171,6 +176,7 @@ def _sanitize_agent_usage(value: object) -> list[dict[str, Any]] | None:
             for name in ("patch_lines", "patch_lines_read", "in_scope_reads"):
                 safe[name] = None
             safe["termination"] = None
+            safe["effort"] = None
         result.append(safe)
     return result
 
@@ -535,6 +541,7 @@ def _sanitize_transcript(value: object) -> dict[str, Any]:
         "orchestrator_usage_by_model": _sanitize_usage_map(
             value.get("orchestrator_usage_by_model")
         ),
+        "orchestrator_effort": _safe_token(value.get("orchestrator_effort")),
         "agent_usage": _sanitize_agent_usage(value.get("agent_usage")),
         "usage": _safe_usage(value.get("usage")),
         "tool_failures": _sanitize_tool_failures(value.get("tool_failures")),
@@ -1198,7 +1205,7 @@ def _budget_utilization(measured: dict[str, Any]) -> dict[str, Any] | None:
     manifest's projected agent-start lifecycle (`agent_start`'s existing
     telemetry key — see telemetry.py:139/364-388), and `tool_calls` from
     the transcript enrichment's per-agent usage rows (already counted by
-    `review_transcript.py`'s `_analyze_entries`). Neither fact needed a
+    `run_payload.py`'s `analyze_calls`). Neither fact needed a
     new transport; this function is the first thing to read them
     together.
 
@@ -1212,7 +1219,7 @@ def _budget_utilization(measured: dict[str, Any]) -> dict[str, Any] | None:
     First-VALID-occurrence-wins per agent name, same rule as
     `_budget_target_by_agent` and for the same reason: `agent_usage` is
     keyed per CORRELATED DISPATCH, not per agent identity —
-    `review_transcript.py`'s own correlation comment says retries remain
+    `run_payload.py`'s own correlation comment says retries remain
     visible as separate entries — so a retried agent can appear twice
     with two different `tool_calls` counts. Without a dedup here, that
     agent would emit two rows and double-weight `median_pct`/`min_pct`/
@@ -1332,10 +1339,25 @@ def measure_run(
     registry_path: str | Path = DEFAULT_REGISTRY,
     *,
     include_transcripts: bool = True,
+    codex_sessions_root: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Create one concise measured-run view without mutating the manifest."""
+    """Create one concise measured-run view without mutating the manifest.
+
+    The transcript family comes from the session source of the run's host
+    (`contracts._run_host` of the sanitized `run` section): a Codex run is
+    read from its rollouts under `codex_sessions_root`
+    (`contracts.DEFAULT_CODEX_SESSIONS_ROOT` when None), every other run
+    from its Claude Code transcripts under `sessions_root`. A manifest
+    from before `run.host` existed is read as Claude Code; a caller that
+    knows better from the run's own config says so in the manifest it
+    passes (`usage_snapshot._measurement_view`). The view carries that host
+    as `host` (`claude` or `codex`), the one the cohort groups it under.
+    """
     duplicate_conflict = _is_duplicate_conflict(manifest)
     measured = _sanitize_manifest(copy.deepcopy(manifest))
+    # The host the run is measured and summarised as; `run.host` keeps what
+    # the manifest recorded, None included.
+    measured["host"] = _run_host(measured.get("run"))
     measured["wall_time_ms"] = _wall_time(measured)
     lifecycle = _lifecycle_summary(measured)
     measured["lifecycle"] = lifecycle
@@ -1370,9 +1392,17 @@ def measure_run(
             transcript = _unavailable_transcript("registry_unavailable")
             warnings.append("registry_unavailable")
         else:
+            host = measured["host"]
+            root = sessions_root
+            if host == HOST_CODEX:
+                root = (
+                    DEFAULT_CODEX_SESSIONS_ROOT
+                    if codex_sessions_root is None
+                    else codex_sessions_root
+                )
             try:
-                enrich = _load_transcript_module()
-                transcript = enrich(measured, Path(sessions_root).expanduser(), recognized)
+                enrich = _enrichment_for(host)
+                transcript = enrich(measured, Path(root).expanduser(), recognized)
             except Exception:
                 transcript = _unavailable_transcript("transcript_analysis_failed")
 

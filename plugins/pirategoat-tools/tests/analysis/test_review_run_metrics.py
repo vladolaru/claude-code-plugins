@@ -13,10 +13,24 @@ from pathlib import Path
 
 import pytest
 
+from analysis import codex_rollout
 from analysis import review_metrics as _mod
 from analysis.review_metrics import cli, contracts, load, measure, render, sanitize
+# Many tests name their aggregate `cohort`; the module gets its own name.
+from analysis.review_metrics import cohort as cohort_module
 from helpers.pipeline_process import init_bare_repo
 from review import pipeline_contract, run_paths, telemetry_share
+
+# Imported by name, the way the sources import it: its dataclasses need
+# the module registered in sys.modules. The module's own sys.path inserts
+# are undone afterwards.
+with pytest.MonkeyPatch.context() as mp:
+    mp.setattr(sys, "path", sys.path.copy())
+    from analysis import run_payload
+
+# A table opens with its host heading and a blank line; its column header
+# is the line after them.
+_TABLE_HEADER = 2
 
 TESTS_DIR = Path(__file__).resolve().parent.parent
 PLUGIN_ROOT = TESTS_DIR.parent
@@ -240,57 +254,82 @@ def test_metrics_uses_canonical_telemetry_contract():
 
 def test_usage_fields_extend_transcript_producer_fields():
     """The consumer's usage vocabulary is the transcript producer's plus the
-    derived effective_input_tokens — the relationship is encoded nowhere in
-    code (the standalone transcript module cannot import this package), so
-    this guard is what keeps the two field sets from drifting."""
+    derived effective_input_tokens: the Claude source reads its own field
+    list, so this guard keeps the two from drifting. `manifest_sections`,
+    which cannot import the analysis package, mirrors the counted keys and
+    the reasoning key's name, both `usage_maps.py`'s (which `contracts`
+    loads)."""
     spec = importlib.util.spec_from_file_location(
         "review_transcript_for_usage_fields",
         PLUGIN_ROOT / "scripts" / "analysis" / "review_transcript.py",
     )
     transcript = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(transcript)
+    manifest_sections = contracts._MANIFEST_SECTIONS_CONTRACT
 
     assert set(contracts._USAGE_FIELDS) == set(transcript._USAGE_FIELDS) | {
         "effective_input_tokens"
     }
+    assert manifest_sections._USAGE_FIELDS == contracts._USAGE_FIELDS
+    assert manifest_sections._REASONING_USAGE_FIELD == contracts._REASONING_USAGE_FIELD
+
+
+@pytest.mark.parametrize(
+    "reasoning",
+    [0, 3, 5, 6, -1, True, 2.0, "3", None],
+    ids=["zero", "a-part", "the-whole", "above-the-output", "negative", "bool",
+         "float", "string", "absent"],
+)
+def test_manifest_sections_counts_reasoning_by_the_usage_maps_rule(reasoning):
+    """`manifest_sections` also mirrors the one validity rule of the
+    reasoning count, `usage_maps.py`'s, pinned here behaviour for
+    behaviour."""
+    usage = {field: 1 for field in contracts._USAGE_FIELDS} | {"output_tokens": 5}
+    if reasoning is not None:
+        usage[contracts._REASONING_USAGE_FIELD] = reasoning
+
+    assert contracts._MANIFEST_SECTIONS_CONTRACT._safe_usage_map(usage).get(
+        contracts._REASONING_USAGE_FIELD
+    ) == contracts._reasoning_count(reasoning, 5)
 
 
 def test_sanitizer_token_grammar_and_error_cap_match_the_transcript_producer():
-    """sanitize.py repeats review_transcript.py's _SAFE_TOKEN pattern and
-    _MAX_API_ERRORS cap rather than importing them (the standalone
-    transcript module cannot import this package). Nothing else pins the
-    two copies together, so a producer-side change could drift silently
-    past the sanitizer that is supposed to mirror it."""
-    spec = importlib.util.spec_from_file_location(
-        "review_transcript_for_termination_grammar",
-        PLUGIN_ROOT / "scripts" / "analysis" / "review_transcript.py",
-    )
-    transcript = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(transcript)
+    """sanitize.py repeats run_payload.py's _SAFE_TOKEN pattern and
+    _MAX_API_ERRORS cap rather than importing them (the sanitizer must
+    still work when run_payload.py cannot load, which fails only transcript
+    metrics). Nothing else pins the two copies together, so a producer-side
+    change could drift silently past the sanitizer that is supposed to
+    mirror it. `manifest_sections` repeats the grammar for the efforts it
+    projects, pinned here too."""
+    assert sanitize._SAFE_TOKEN.pattern == run_payload._SAFE_TOKEN.pattern
+    assert sanitize._MAX_API_ERRORS == run_payload._MAX_API_ERRORS
+    assert contracts._MANIFEST_SECTIONS_CONTRACT._SAFE_TOKEN.pattern == run_payload._SAFE_TOKEN.pattern
 
-    assert sanitize._SAFE_TOKEN.pattern == transcript._SAFE_TOKEN.pattern
-    assert sanitize._MAX_API_ERRORS == transcript._MAX_API_ERRORS
+
+# Every module that writes a warning code into the transcript payload: the
+# shared assembly and each session source.
+_TRANSCRIPT_READER_MODULES = ("review_transcript.py", "run_payload.py", "review_rollout.py")
 
 
 def test_warning_allowlist_covers_transcript_emitted_codes():
-    """Every warning code review_transcript.py can emit must survive
+    """Every warning code the transcript readers can emit must survive
     sanitization — a dropped code erases the diagnostic while the affected
     metric families still degrade, leaving unexplained partial reports."""
-    source = (
-        PLUGIN_ROOT / "scripts" / "analysis" / "review_transcript.py"
-    ).read_text()
-    emitted = {
-        value.value
-        for node in ast.walk(ast.parse(source))
-        if isinstance(node, ast.Dict)
-        for key, value in zip(node.keys, node.values)
-        if isinstance(key, ast.Constant)
-        and key.value == "code"
-        and isinstance(value, ast.Constant)
-        and isinstance(value.value, str)
-    }
+    emitted = set()
+    for module in _TRANSCRIPT_READER_MODULES:
+        source = (PLUGIN_ROOT / "scripts" / "analysis" / module).read_text()
+        emitted |= {
+            value.value
+            for node in ast.walk(ast.parse(source))
+            if isinstance(node, ast.Dict)
+            for key, value in zip(node.keys, node.values)
+            if isinstance(key, ast.Constant)
+            and key.value == "code"
+            and isinstance(value, ast.Constant)
+            and isinstance(value.value, str)
+        }
 
-    assert emitted, "expected review_transcript.py to emit warning codes"
+    assert emitted, "expected the transcript readers to emit warning codes"
     warnings = [{"code": code} for code in sorted(emitted)]
     assert set(sanitize._sanitize_warnings(warnings)) == emitted
 
@@ -1150,7 +1189,7 @@ def _measure_fake_transcript(monkeypatch, tmp_path: Path, transcript: dict) -> d
     def enrich(_manifest, _sessions_root, _recognized_agents):
         return copy.deepcopy(transcript)
 
-    monkeypatch.setattr(measure, "_load_transcript_module", lambda: enrich)
+    monkeypatch.setattr(measure, "_enrichment_for", lambda _host: enrich)
     return measure_run(
         _manifest(session_id="session-1"),
         tmp_path,
@@ -1988,6 +2027,22 @@ class TestLoadRuns:
         assert "PRIVATE TOOL BODY" not in serialized
         assert "snapshot" not in serialized
 
+    @pytest.mark.parametrize(
+        "recorded, host",
+        [("codex", "codex"), ("", None), ("/private/host", None)],
+        ids=["codex", "unrecorded", "not-a-token"],
+    )
+    def test_a_legacy_log_keeps_the_host_its_start_recorded(self, tmp_path, recorded, host):
+        """Without its sidecar, a Codex run is still measured from its
+        rollouts: the start event's host is the only record of it."""
+        events = _legacy_events()
+        events[0]["pipeline"]["host"] = recorded
+        _write_jsonl(tmp_path / "legacy.jsonl", events)
+
+        [run] = load_runs(tmp_path)
+
+        assert run["run"]["host"] == host
+
     def test_concatenated_legacy_runs_reduce_to_the_first_segment(
         self, tmp_path
     ):
@@ -2427,6 +2482,36 @@ class TestLoadRuns:
         assert measured["lifecycle"]["incomplete_identities"] == [
             "security-reviewer"
         ]
+
+    @pytest.mark.parametrize(
+        "finalized, lifecycle",
+        [(True, "complete"), (False, "partial")],
+        ids=["settled", "running-overlay"],
+    )
+    def test_a_codex_run_without_model_tiers_keeps_its_lifecycle(
+        self, tmp_path, finalized, lifecycle
+    ):
+        """A Codex run records no Claude tier, so its starts carry a null
+        `model_tier`; the strict lifecycle reader, on the settled manifest
+        and on the running JSONL overlay alike, must still accept them."""
+        telemetry_module = _load_telemetry_module()
+        output_dir = tmp_path / "output"
+        log_dir = tmp_path / "logs"
+        output_dir.mkdir()
+        telemetry = telemetry_module.ReviewTelemetry(
+            str(output_dir), log_dir=str(log_dir)
+        )
+        telemetry.start(run_id="codex-run", repo_path="/safe/repo", host="codex")
+        telemetry.log_agent_start(
+            "code-reviewer", model_tier="sonnet", scope_paths=["src/a.py"]
+        )
+        if finalized:
+            telemetry.finalize(step=11, phase="OUTPUT", title="Present Results")
+
+        [run] = load_runs(log_dir)
+        measured = measure_run(run, tmp_path, include_transcripts=False)
+
+        assert measured["metric_availability"]["lifecycle"] == lifecycle
 
     def test_agent_set_mismatch_sidecar_remains_authoritative_and_partial(
         self, tmp_path
@@ -2946,7 +3031,7 @@ class TestMeasureRun:
             observed["recognized"] = recognized
             return _complete_empty_transcript()
 
-        monkeypatch.setattr(measure, "_load_transcript_module", lambda: enrich)
+        monkeypatch.setattr(measure, "_enrichment_for", lambda _host: enrich)
 
         measure_run(_manifest(), tmp_path, registry_path=registry)
 
@@ -4415,6 +4500,24 @@ class TestLifecycleMeasurement:
         assert measured["metric_availability"]["lifecycle"] == "missing"
         assert measured["lifecycle"] is None
 
+    def test_a_start_with_no_model_tier_key_is_rejected_not_a_crash(
+        self, tmp_path
+    ):
+        """A null tier is a Codex run; an absent key is damaged evidence,
+        and strict validation must return None for it, never raise."""
+        start = _agent_start()
+        del start["model_tier"]
+        manifest = _manifest()
+        manifest["agents"] = {
+            "started": [start],
+            "completed": [],
+            "incomplete": ["code-reviewer"],
+        }
+
+        measured = measure_run(manifest, tmp_path, include_transcripts=False)
+
+        assert measured["metric_availability"]["lifecycle"] == "missing"
+
     def test_running_lifecycle_accepts_current_unmatched_multiset(
         self, tmp_path
     ):
@@ -4892,30 +4995,307 @@ class TestInlineDiffLines:
             [measure_run(_manifest("run-1"), Path("/nonexistent"),
                          include_transcripts=False)],
             {},
-        ).splitlines()[0]
+        ).splitlines()[_TABLE_HEADER]
         assert header.split("|")[6].strip() == "Inline diff lines"
 
 
-class TestTranscriptFamilyAvailability:
-    def test_transcript_parser_loads_adjacent_module_despite_sys_modules(self):
-        """In a long-lived process another checkout or version may already
-        occupy sys.modules['review_transcript'] — the loader must bypass it
-        and read the exact adjacent file, or transcript metrics silently
-        run with foreign semantics."""
-        foreign = types.ModuleType("review_transcript")
-        foreign.enrich_run_transcript = lambda *args, **kwargs: "FOREIGN"
-        original = sys.modules.get("review_transcript")
-        sys.modules["review_transcript"] = foreign
-        try:
-            enrich = measure._load_transcript_module()
-        finally:
-            if original is None:
-                sys.modules.pop("review_transcript", None)
-            else:
-                sys.modules["review_transcript"] = original
+class TestSourceByHost:
+    """Each run is measured by its own host's session source."""
 
-        assert enrich is not foreign.enrich_run_transcript
-        assert callable(enrich)
+    @pytest.mark.parametrize(
+        "host, module, entry_point",
+        [
+            ("claude", "review_transcript", "enrich_run_transcript"),
+            ("codex", "review_rollout", "enrich_run_rollout"),
+        ],
+    )
+    def test_each_source_loads_its_adjacent_module_despite_sys_modules(
+        self, monkeypatch, host, module, entry_point
+    ):
+        """In a long-lived process another checkout or version may already
+        occupy sys.modules under the source's name — the loader must bypass
+        it and read the exact adjacent file, or transcript metrics silently
+        run with foreign semantics."""
+        foreign = types.ModuleType(module)
+        setattr(foreign, entry_point, lambda *args, **kwargs: "FOREIGN")
+        monkeypatch.setitem(sys.modules, module, foreign)
+
+        enrich = measure._enrichment_for(host)
+
+        assert enrich is not getattr(foreign, entry_point)
+        assert enrich.__name__ == entry_point
+
+    def test_both_sources_share_one_base_module(self):
+        """A process that measures runs of both hosts (the cohort tool)
+        builds every payload with one `run_payload`, whose dataclasses the
+        two sources exchange."""
+        claude = contracts._session_source("claude")
+        codex = contracts._session_source("codex")
+
+        assert claude.Dispatch is codex.Dispatch
+        assert claude.assemble_run_payload is codex.assemble_run_payload
+
+    @pytest.mark.parametrize(
+        "host, source",
+        [
+            pytest.param("codex", "codex", id="codex"),
+            pytest.param("claude", "claude", id="claude"),
+            # Every manifest before 1.130.0.
+            pytest.param(None, "claude", id="unrecorded"),
+            # The pipeline reads any other host as Claude Code
+            # (`pipeline_contract._host`), and so does the measurement.
+            pytest.param("other", "claude", id="unknown-token"),
+        ],
+    )
+    def test_the_runs_host_chooses_the_source_and_its_sessions_root(
+        self, monkeypatch, tmp_path, host, source
+    ):
+        registry = tmp_path / "registry.json"
+        registry.write_text(json.dumps({"agents": {"code-reviewer": {}}}))
+        calls = []
+
+        def enrichment_for(chosen):
+            def enrich(_manifest, sessions_root, _recognized):
+                calls.append((chosen, sessions_root))
+                return _complete_empty_transcript()
+            return enrich
+
+        monkeypatch.setattr(measure, "_enrichment_for", enrichment_for)
+        manifest = _manifest(session_id="session-1")
+        manifest["run"]["host"] = host
+
+        measure_run(
+            manifest, tmp_path / "claude-root", registry_path=registry,
+            codex_sessions_root=tmp_path / "codex-root",
+        )
+
+        assert calls == [(source, tmp_path / f"{source}-root")]
+
+    def test_a_source_that_cannot_load_disables_only_its_hosts_runs(
+        self, monkeypatch, tmp_path
+    ):
+        registry = tmp_path / "registry.json"
+        registry.write_text(json.dumps({"agents": {"code-reviewer": {}}}))
+
+        def enrichment_for(host):
+            if host == "codex":
+                raise ImportError("run_payload was loaded from elsewhere")
+            return lambda *_args: _complete_empty_transcript()
+
+        monkeypatch.setattr(measure, "_enrichment_for", enrichment_for)
+        codex_manifest = _manifest("codex-run", session_id="session-1")
+        codex_manifest["run"]["host"] = "codex"
+
+        codex = measure_run(codex_manifest, tmp_path, registry_path=registry)
+        claude = measure_run(_manifest(session_id="session-1"), tmp_path, registry_path=registry)
+
+        assert codex["transcript"]["reason"] == "transcript_analysis_failed"
+        assert claude["transcript"]["available"] is True
+
+    def test_the_cli_passes_the_codex_sessions_root_to_codex_runs(
+        self, monkeypatch, tmp_path
+    ):
+        log_dir = tmp_path / "logs"
+        codex_manifest = _manifest("codex-run", session_id="session-1")
+        codex_manifest["run"]["host"] = "codex"
+        _write_manifest(log_dir / "codex.manifest.json", codex_manifest)
+        calls = []
+
+        def enrichment_for(host):
+            def enrich(_manifest, sessions_root, _recognized):
+                calls.append((host, sessions_root))
+                return _complete_empty_transcript()
+            return enrich
+
+        monkeypatch.setattr(measure, "_enrichment_for", enrichment_for)
+
+        result = main([
+            "--log-dir", str(log_dir),
+            "--sessions-root", str(tmp_path / "claude-root"),
+            "--codex-sessions-root", str(tmp_path / "codex-root"),
+            "--last", "1", "--format", "json", "--output", str(tmp_path / "report.json"),
+        ])
+
+        assert result == 0
+        assert calls == [("codex", tmp_path / "codex-root")]
+
+    @pytest.mark.parametrize(
+        "environ, expected",
+        [
+            pytest.param({}, Path.home() / ".codex" / "sessions", id="unset"),
+            pytest.param({"CODEX_HOME": ""}, Path.home() / ".codex" / "sessions", id="empty"),
+            pytest.param({"CODEX_HOME": "/elsewhere/codex"}, Path("/elsewhere/codex/sessions"), id="set"),
+        ],
+    )
+    def test_the_codex_sessions_root_follows_codex_home_like_the_rollout_reader(
+        self, environ, expected
+    ):
+        """Codex keeps its sessions under `$CODEX_HOME` when it is set and
+        not empty, else `~/.codex`; the measurement's default and the
+        session tools' (`codex_rollout`) must agree."""
+        assert contracts._codex_sessions_root(environ) == expected
+        assert codex_rollout.sessions_dir(environ) == expected
+
+
+def _integers(value: object) -> list[int]:
+    """Every integer in a JSON value, booleans excluded."""
+    if isinstance(value, bool):
+        return []
+    if isinstance(value, int):
+        return [value]
+    if isinstance(value, dict):
+        return [item for child in value.values() for item in _integers(child)]
+    if isinstance(value, list):
+        return [item for child in value for item in _integers(child)]
+    return []
+
+
+class TestCohortPerHost:
+    """A selection is summarised per host: the hosts' models, token
+    accounting and tools differ, so a total across them measures nothing."""
+
+    # Tokens per run, distinct per host so a cross-host sum stands out.
+    TOKENS = {"claude": 100, "codex": 7}
+
+    def _report(self, monkeypatch, directory, hosts, report_format="json"):
+        log_dir = directory / "logs"
+        for index, host in enumerate(hosts):
+            manifest = _manifest(
+                f"run-{index}",
+                started_at=f"2026-07-19T10:0{index}:00+00:00",
+                ended_at=f"2026-07-19T10:0{index}:30+00:00",
+                session_id="session-1",
+            )
+            manifest["run"]["host"] = host
+            _write_manifest(log_dir / f"run-{index}.manifest.json", manifest)
+
+        def enrichment_for(host):
+            def enrich(*_args):
+                transcript = _complete_empty_transcript()
+                transcript["usage"] = _usage(self.TOKENS[host])
+                return transcript
+            return enrich
+
+        monkeypatch.setattr(measure, "_enrichment_for", enrichment_for)
+        output = directory / f"report.{report_format}"
+        assert main([
+            "--log-dir", str(log_dir),
+            "--last", str(len(hosts)),
+            "--format", report_format,
+            "--output", str(output),
+        ]) == 0
+        return output.read_text(encoding="utf-8")
+
+    def test_a_selection_of_both_hosts_has_one_cohort_per_host(
+        self, monkeypatch, tmp_path
+    ):
+        hosts = ["claude", "codex", None, "codex", "claude"]
+
+        report = json.loads(self._report(monkeypatch, tmp_path, hosts))
+
+        by_host = report["cohorts_by_host"]
+        assert report["aggregate"] is None
+        assert {host: cohort["runs"] for host, cohort in by_host.items()} == {
+            "claude": 3,
+            "codex": 2,
+        }
+        assert sorted(run["host"] for run in report["runs"]) == [
+            "claude", "claude", "claude", "codex", "codex",
+        ]
+        assert by_host["claude"]["usage"]["complete_totals"] == _usage(300)
+        assert by_host["codex"]["usage"]["complete_totals"] == _usage(14)
+        cross_host_sums = {
+            by_host["claude"]["usage"]["complete_totals"][field]
+            + by_host["codex"]["usage"]["complete_totals"][field]
+            for field in contracts._USAGE_FIELDS
+        } | {
+            by_host["claude"]["wall_time"]["total_ms"]
+            + by_host["codex"]["wall_time"]["total_ms"]
+        }
+        assert not cross_host_sums & set(_integers(report))
+
+    def test_a_selection_of_one_host_reports_one_top_level_cohort(
+        self, monkeypatch, tmp_path
+    ):
+        """Runs that recorded no host (every manifest before 1.130.0) are
+        Claude Code runs, so they join the recorded ones in one cohort."""
+        hosts = ["claude", None, "claude", None, "claude"]
+
+        report = json.loads(self._report(monkeypatch, tmp_path, hosts))
+
+        assert set(report) == {"schema", "runs", "aggregate"}
+        assert {run["host"] for run in report["runs"]} == {"claude"}
+        assert report["aggregate"] == json.loads(
+            json.dumps(aggregate_cohort(report["runs"]))
+        )
+        assert report["aggregate"]["usage"]["complete_totals"] == _usage(500)
+
+    def test_the_table_names_each_host_above_its_own_selection(
+        self, monkeypatch, tmp_path
+    ):
+        """Every table says which host it measured, a selection of one
+        host included; several hosts print one such table each."""
+        def table(name, hosts):
+            return self._report(monkeypatch, tmp_path / name, hosts, "table")
+
+        claude = table("claude", ["claude", None, "claude"])
+        codex = table("codex", ["codex", "codex"])
+
+        assert claude.startswith("## Claude Code\n\n| Run ID")
+        assert codex.startswith("## Codex\n\n| Run ID")
+        first, second = table(
+            "mixed", ["claude", "codex", None, "codex", "claude"]
+        ).split("\n## ")
+        assert first.startswith("## Claude Code\n\n| Run ID") and "Runs: 3;" in first
+        assert second.startswith("Codex\n\n| Run ID") and "Runs: 2;" in second
+
+    def test_one_cohort_refuses_the_counted_runs_of_two_hosts(self, monkeypatch, tmp_path):
+        """No total adds one host's runs to another's, through the package
+        API too; a conflict row is not counted, so its host does not count."""
+        mixed = json.loads(self._report(monkeypatch, tmp_path / "mixed", ["claude", "codex"]))["runs"]
+        single = json.loads(self._report(monkeypatch, tmp_path / "single", ["claude"]))["runs"]
+        conflict = {
+            "status": "duplicate_run_id_conflict",
+            "warnings": ["duplicate_run_id_conflict"],
+            "host": "codex",
+        }
+
+        with pytest.raises(ValueError, match="aggregate_by_host"):
+            _mod.aggregate_cohort(mixed)
+        assert _mod.aggregate_cohort(single + [conflict])["runs"] == 1
+        assert _mod.aggregate_by_host(mixed)[0] is None
+
+    def test_a_conflict_between_codex_manifests_stays_a_codex_row(self, tmp_path):
+        """A conflict row measures neither host, so it never makes a
+        selection mixed, and it reads as the host its manifests agree on."""
+        log_dir = tmp_path / "logs"
+        for name, run_id, mode in (
+            ("first", "shared-id", "pr"),
+            ("second", "shared-id", "full"),
+            ("other", "other-id", "pr"),
+        ):
+            manifest = _manifest(run_id)
+            manifest["run"]["host"] = "codex"
+            manifest["run"]["mode"] = mode
+            _write_manifest(log_dir / f"{name}.manifest.json", manifest)
+        output = tmp_path / "report.json"
+
+        assert main([
+            "--log-dir", str(log_dir), "--last", "2", "--no-transcripts",
+            "--format", "json", "--output", str(output),
+        ]) == 0
+
+        report = json.loads(output.read_text(encoding="utf-8"))
+        conflicts = [
+            run for run in report["runs"]
+            if "duplicate_run_id_conflict" in run["warnings"]
+        ]
+        assert set(report) == {"schema", "runs", "aggregate"}
+        assert report["aggregate"]["runs"] == 1
+        assert [run["host"] for run in conflicts] == ["codex"]
+
+
+class TestTranscriptFamilyAvailability:
 
     FAMILIES = (
         "usage",
@@ -6544,7 +6924,7 @@ class TestBudgetUtilization:
         def enrich(_manifest, _sessions_root, _recognized_agents):
             return copy.deepcopy(transcript)
 
-        monkeypatch.setattr(measure, "_load_transcript_module", lambda: enrich)
+        monkeypatch.setattr(measure, "_enrichment_for", lambda _host: enrich)
         return measure_run(manifest, tmp_path, registry_path=registry)
 
     def test_reports_per_agent_utilization_and_run_level_median_range(
@@ -6726,7 +7106,7 @@ class TestBudgetUtilizationRendering:
 
         header, _, measured_row, unmeasured_row = format_table(
             [measured, unmeasured], {"runs": 2, "transcript_runs": 0}
-        ).splitlines()[:4]
+        ).splitlines()[_TABLE_HEADER:_TABLE_HEADER + 4]
         budget_column = [cell.strip() for cell in header.split("|")].index("Budget util")
 
         assert measured_row.split("|")[budget_column].strip() == "median 40% (12–78%)"
@@ -7251,6 +7631,25 @@ class TestAggregateCohort:
         }
         assert cohort["observed_reads"]["exhaustive"] is False
 
+    @pytest.mark.parametrize("category", ["poll_outcome", "search_miss"])
+    @pytest.mark.parametrize("transcript_state,total_key", [
+        ("complete", "total"), ("partial", "partial_observed_total"),
+    ])
+    def test_an_expected_exit_is_listed_but_not_counted(self, category, transcript_state, total_key):
+        failure = {"category": category, "recovered": False, "recovery": "not_applicable", "actor": "code-reviewer"}
+        run = _measured_run(
+            "only-expected-exit",
+            transcript_state=transcript_state,
+            completeness={"tool_failures": False} if transcript_state == "partial" else None,
+            failures=[failure],
+        )
+
+        cohort = aggregate_cohort([run])
+
+        assert cohort["tool_failures"][total_key] == 0
+        if transcript_state == "complete":
+            assert (cohort["tool_failures"]["recovered"], cohort["tool_failures"]["by_category"]) == (0, {category: 1})
+
     def test_non_scope_comparable_reads_do_not_inflate_reviewer_totals(self):
         complete = _measured_run(
             "complete-synthesis",
@@ -7371,7 +7770,7 @@ class TestFormattingAndCli:
         )
 
         assert measured["metric_availability"]["usage"] == "missing"
-        lines = format_table([measured], aggregate_cohort([measured])).splitlines()
+        lines = format_table([measured], aggregate_cohort([measured])).splitlines()[_TABLE_HEADER:]
         headers = [cell.strip() for cell in lines[0].strip("|").split("|")]
         cells = [cell.strip() for cell in lines[2].strip("|").split("|")]
         assert dict(zip(headers, cells))["Eff In/Out (all actors)"] == "—"
@@ -8168,8 +8567,8 @@ class TestSynthesisDispatchLag:
 
         monkeypatch.setattr(
             measure,
-            "_load_transcript_module",
-            lambda: lambda *_args: copy.deepcopy(transcript),
+            "_enrichment_for",
+            lambda _host: lambda *_args: copy.deepcopy(transcript),
         )
         manifest = _synthesis_manifest("run-1", row, session_id="session-1")
         return measure_run(manifest, tmp_path, registry_path=registry)
@@ -8257,7 +8656,7 @@ class TestSynthesisAgentsRendering:
             [measure_run(_manifest("run-1"), Path("/nonexistent"),
                          include_transcripts=False)],
             {},
-        ).splitlines()[0].split("|")[9].strip() == "Recon/Critic"
+        ).splitlines()[_TABLE_HEADER].split("|")[9].strip() == "Recon/Critic"
 
     def test_unmeasured_run_renders_as_absent(self):
         measured = measure_run(
@@ -8376,23 +8775,26 @@ def _usage_snapshot_payload(**overrides) -> dict:
             "closed": True,
         },
         "availability": {"subagents": "complete", "orchestrator": "complete"},
+        "reason": None,
         "agents_measured": {"measured": 3, "expected": 3},
         "subagent_totals": dict(_USAGE_SNAPSHOT_FIELD_MAP),
         "orchestrator_usage": dict(_USAGE_SNAPSHOT_FIELD_MAP),
         "orchestrator_usage_by_model": {
             "claude-opus-5": dict(_USAGE_SNAPSHOT_FIELD_MAP),
         },
+        "orchestrator_effort": "high",
         "usage_by_model": {"claude-opus-5[1m]": dict(_USAGE_SNAPSHOT_FIELD_MAP)},
         "by_agent": [
             {
                 "agent": "security-reviewer",
                 "model": "claude-opus-5[1m]",
-                "usage": _usage(2),
+                "usage": {**_usage(2), "reasoning_output_tokens": 3},
                 "tool_calls": 12,
                 "repository_reads": 4,
                 "patch_lines": 120,
                 "patch_lines_read": 120,
                 "in_scope_reads": 3,
+                "effort": "high",
             },
             {
                 "agent": contracts._SYNTHESIS_RECONCILIATOR,
@@ -8403,6 +8805,7 @@ def _usage_snapshot_payload(**overrides) -> dict:
                 "patch_lines": None,
                 "patch_lines_read": None,
                 "in_scope_reads": None,
+                "effort": "mixed",
             },
             {
                 "agent": contracts._SYNTHESIS_DECISION_CRITIC,
@@ -8413,6 +8816,7 @@ def _usage_snapshot_payload(**overrides) -> dict:
                 "patch_lines": None,
                 "patch_lines_read": None,
                 "in_scope_reads": None,
+                "effort": None,
             },
         ],
     }
@@ -9098,8 +9502,8 @@ class TestUsageSnapshotSanitize:
     two/three-value enums; `agents_measured` and every usage map are
     plain non-negative token-count integers; `usage_by_model` keys are
     dispatched model identifiers; `by_agent` rows carry only a
-    reviewer-agent name, a model identifier, and a usage map. None of
-    this is user-authored or personally identifying text.
+    reviewer-agent name, a model identifier, an effort token, and a usage
+    map. None of this is user-authored or personally identifying text.
     """
 
     def test_a_well_formed_payload_survives_field_for_field(self):
@@ -9181,6 +9585,59 @@ class TestUsageSnapshotSanitize:
 
         assert sanitized["usage"] is not None
         assert sanitized["usage"]["by_agent"] == []
+
+
+class TestHostAndReasonTokens:
+    """`run.host`, `usage.reason` and step 9's `reason` (since 1.130.0) are
+    short lowercase tokens the pipeline writes. Anything else reads as None,
+    including the `capture_failed:<Type>` reason a crashed capture records
+    (dropped before 1.130.0 too, when no reason was kept at all), and so does
+    a manifest written before the keys existed."""
+
+    @staticmethod
+    def _place(manifest, field, value):
+        if field == "usage.reason":
+            manifest["availability"]["usage"] = True
+            manifest["usage"] = _usage_snapshot_payload()
+            target = manifest["usage"]
+        elif field == "reconciliation_verification.reason":
+            target = manifest["outcome"]["reconciliation_verification"] = {
+                "status": "unmeasured", "repository_reads": None,
+                "verified_concern_count": 2,
+            }
+        else:
+            target = manifest["run"]
+        key = field.rsplit(".", 1)[1]
+        target.pop(key, None)
+        if value is not None:
+            target[key] = value
+
+    @staticmethod
+    def _read(sanitized, field):
+        if field == "usage.reason":
+            return sanitized["usage"]["reason"]
+        if field == "reconciliation_verification.reason":
+            return sanitized["outcome"]["reconciliation_verification"]["reason"]
+        return sanitized["run"]["host"]
+
+    @pytest.mark.parametrize(
+        "value, kept",
+        [("rollout_not_found", "rollout_not_found"),
+         ("capture_failed:ValueError", None),
+         (None, None)],
+        ids=["token", "not-a-token", "absent"],
+    )
+    @pytest.mark.parametrize(
+        "field",
+        ["run.host", "usage.reason", "reconciliation_verification.reason"],
+    )
+    def test_only_a_token_survives(self, field, value, kept):
+        manifest = _manifest("run-1")
+        self._place(manifest, field, value)
+
+        sanitized = sanitize._sanitize_manifest(manifest)
+
+        assert self._read(sanitized, field) == kept
 
 
 class TestUsageShares:
@@ -9931,6 +10388,7 @@ class TestOutcomeReconciliationVerification:
         })
         assert outcome["reconciliation_verification"] == {
             "status": "unverified", "repository_reads": 0, "verified_concern_count": 7,
+            "reason": None,
         }
 
     def test_unknown_status_and_bad_counts_read_as_missing_values(self):
@@ -9939,6 +10397,7 @@ class TestOutcomeReconciliationVerification:
         })
         assert outcome["reconciliation_verification"] == {
             "status": None, "repository_reads": None, "verified_concern_count": None,
+            "reason": None,
         }
 
     @pytest.mark.parametrize(
@@ -9955,4 +10414,5 @@ class TestOutcomeReconciliationVerification:
         })
         assert outcome["reconciliation_verification"] == {
             "status": None, "repository_reads": 0, "verified_concern_count": 0,
+            "reason": None,
         }

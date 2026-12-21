@@ -181,7 +181,7 @@ The accounting gate requires a merged check to contain each source check's metho
 
 ### 21. The review-record renderer lives in `orchestration.py`; the read detector has two operand parsers
 
-`assemble_review_record`, `_render_run_notes`, `_render_record_verdict_line`, `_render_verify_items` and their helpers (~220 lines) sit beside the step seams; `review_markdown.py` is the renderer the record's body already shares. `review_transcript.py`'s read detector keeps `_file_operands` and `_pattern_then_files` as two operand walks with per-tool option tables.
+`assemble_review_record`, `_render_run_notes`, `_render_record_verdict_line`, `_render_verify_items` and their helpers (~220 lines) sit beside the step seams; `review_markdown.py` is the renderer the record's body already shares. `shell_reads.py`'s read detector keeps `_file_operands` and `_pattern_then_files` as two operand walks with per-tool option tables.
 
 **Evidence:** simplify pass D7.
 **Deferred because:** each is a module move or a table-driven rewrite with its own test-map and import-graph consequences.
@@ -301,7 +301,7 @@ Reconciliation is two acts and one of them is invisible: a single extended-think
 
 ### 38. The read detector takes a process-substitution token as a file path
 
-`sed -n '1,40p;140,200p' <(git show <sha>:client/reports/fees/index.tsx)` in patterns-reviewer's transcript (PR #12089) put `(git` into `observed_reads.all`. `sed` routes through `_pattern_then_files()` and then `_literal_path_tokens()` (`scripts/analysis/review_transcript.py` ~1634–1640); `_file_operands()` is only the fallback, so the fix belongs in the literal-token walk: a token opening with `<(` or `>(` is a process substitution, not an operand, and everything up to its closing parenthesis belongs to the inner command. One more instance of the two-operand-walk shape recorded in entry 21.
+`sed -n '1,40p;140,200p' <(git show <sha>:client/reports/fees/index.tsx)` in patterns-reviewer's transcript (PR #12089) put `(git` into `observed_reads.all`. `sed` routes through `_pattern_then_files()` and then `_literal_path_tokens()` (`scripts/analysis/shell_reads.py`); `_file_operands()` is only the fallback, so the fix belongs in the literal-token walk: a token opening with `<(` or `>(` is a process substitution, not an operand, and everything up to its closing parenthesis belongs to the inner command. One more instance of the two-operand-walk shape recorded in entry 21.
 
 **Evidence:** `.claude/docs/analysis/2026-09-11-claude-two-pr-review-runs-audit.md` § F11 and the critic-pass correction naming the right function.
 **Deferred because:** one bogus path in one run, filtered out of in-scope comparisons because it matches no repository file; the detector's operand walks are already queued for a table-driven rewrite in entry 21.
@@ -323,13 +323,13 @@ Changelog fragments (`scope.py` `CHANGELOG_FRAGMENT_PATTERN`, ~728) belong to th
 **Deferred because:** it needs a misconfigured repo config, and the right fix is a config-validation decision that belongs with `docs/repo-reviewers.md`.
 **Do when:** the next change to `review_config._normalize_applies_to` or to how `plan_dispatch` builds repo-reviewer rows.
 
-### 41. `review_transcript.py` decides repository boundaries three ways
+### 41. `review_transcript.py` and `run_payload.py` decide repository boundaries three ways
 
-`_entry_cwd` routes containment through `containment.contains` (`scripts/containment.py`), but the same module still decides boundaries inline with `Path.relative_to`: in session-file discovery (`find_session_file`, around line 426) and in `_normalize_repo_path` (around line 1517). Moving both onto `containment.py` would give the module one convention. `_normalize_repo_path` is the observed-reads core, so this is a refactor with its own test surface, not a ride-along. The drift-guard test in `test_containment_contract.py` catches only `commonpath`, `is_relative_to`, or `commonprefix`, so `relative_to` slips past it today.
+`_entry_cwd` routes containment through `containment.contains` (`scripts/containment.py`, by way of `run_payload._repo_relative_cwd`), but the readers still decide boundaries inline with `Path.relative_to`: in session-file discovery (`review_transcript.find_session_file`) and in `run_payload._normalize_repo_path`. Moving both onto `containment.py` would give the readers one convention. `_normalize_repo_path` is the observed-reads core, so this is a refactor with its own test surface, not a ride-along. The drift-guard test in `test_containment_contract.py` catches only `commonpath`, `is_relative_to`, or `commonprefix`, so `relative_to` slips past it today.
 
 **Evidence:** the 1.119.7 termination-accounting fix pass, item 4 (`_entry_cwd`'s docstring correction) at `scripts/analysis/review_transcript.py:2081-2103`, against `find_session_file` (~426) and `_normalize_repo_path` (~1517).
 **Deferred because:** `_normalize_repo_path` is the read detector's core function; moving it onto containment is a refactor with its own test surface, not a docs-only fix.
-**Do when:** the next time `review_transcript.py`'s boundary logic is touched, or `test_containment_contract.py`'s drift guard is extended to catch `relative_to`.
+**Do when:** the next time the boundary logic of `review_transcript.py` or `run_payload.py` is touched, or `test_containment_contract.py`'s drift guard is extended to catch `relative_to`.
 
 ### 43. The cohort table does not aggregate `reconciliation_verification`
 
@@ -445,11 +445,11 @@ It recurred on the first 1.122.0 dev run (WooCommerce PR 68544, run `eeae`, 2026
 **Deferred because:** 1.122.0 already changes every reviewer's input and its PR 68482 comparison must stay attributable; the budget also feeds the `Budget util` telemetry column, the claimable-queue "spend the budget" paragraph and the save receipt's target echo, which move with it.
 **Do when:** the release after 1.122.0, with 1.122.0's field run as the baseline: drop the target, the ceiling and the "at N calls" lines, keep tool calls as telemetry only, and bound wall-clock time with a dispatch timeout.
 
-### 59. Patch-read coverage credits metadata and partial shell reads as the whole patch
+### 59. Patch-read coverage credits metadata and unrecognised shell reads as the whole patch
 
-`review_transcript._patch_lines_read()` turns any successful recognized shell access to `scoped-diff.patch` into coverage of every line, including `head -n 1`, `sed -n '1p'`, and `wc -l`; a Read response that was partial also receives its requested range. The metric therefore cannot establish complete content delivery. A direct synthetic 100-line reproduction credits all 100 lines for each of those three shell commands. Keep file access distinct from delivered content: bounded readers need intervals, metadata commands credit no content, and unsupported or truncated delivery needs an unknown state. This concerns the delivered patch, independently of item 51's withheld-file queue.
+`run_payload._patch_lines_read()` counts the line range of the bounded shell readers `shell_reads._bash_read_line_ranges` recognises (`sed -n` line ranges, `head -n N`, `head -N`, `tail -n +A`, since 1.130.0), but every other successful recognized shell access to `scoped-diff.patch` still covers every line: `wc -l`, which delivers no content, and any range form it does not recognise. A direct synthetic 100-line reproduction credited all 100 lines to `head -n 1`, `sed -n '1p'` and `wc -l` before 1.130.0, and still does for `wc -l`. A Read response that was partial also receives its requested range. In the other direction, a short `cat`/`nl` pipe is certified only when it is its call's only command, so one that shares its call is not counted (59 of 189 short piped reads on three real Codex runs); certifying it needs each command's own output, which neither host records. The metric therefore cannot establish complete content delivery. Keep file access distinct from delivered content: metadata commands credit no content, and unsupported or truncated delivery needs an unknown state. This concerns the delivered patch, independently of item 51's withheld-file queue.
 
-**Evidence:** October 5 shared-telemetry audit, `.claude/docs/analysis/2026-10-05-codex-telemetry-audit/audit-1.122.0.md` section 1; `scripts/analysis/review_transcript.py:_patch_lines_read`. Among 196 measurable reviewer rows in complete 1.122.0 subagent snapshots, 19 reported incomplete patch reads; the reproduction establishes the opposite overcounting risk without claiming those commands occurred in the shared runs.
+**Evidence:** October 5 shared-telemetry audit, `.claude/docs/analysis/2026-10-05-codex-telemetry-audit/audit-1.122.0.md` section 1; `scripts/analysis/run_payload.py:_patch_lines_read`. Among 196 measurable reviewer rows in complete 1.122.0 subagent snapshots, 19 reported incomplete patch reads; the reproduction establishes the opposite overcounting risk without claiming those commands occurred in the shared runs.
 **Deferred because:** the task was an audit; changing measurement semantics needs focused detector fixtures and an explicit unknown-coverage contract.
 **Do when:** before using patch-read percentages to validate delivery, gate reviewer output, or tune diff caps.
 
@@ -511,7 +511,6 @@ An earlier form of this entry proposed splitting a plan across several Stage Att
 **Deferred because:** no subagent has compacted in a live run, so there is nothing to measure and no failure to design against.
 **Do when:** a subagent's transcript shows a compaction, or a run leaves something changed that its own tester had made.
 
-
 ### 67. A PR review with no git range carries on through planning and dispatch
 
 When the PR head cannot be checked out at step 2 (for example a merged PR whose head branch was deleted, so `gh pr checkout` fails), step 3 still records a context with `git.git_range: null`, and the pipeline goes on: step 5 finds no range, writes no dispatch plan and leaves `dispatch_plan_summary` empty, and step 6 runs with nothing to dispatch. Nothing tells the orchestrator that the run cannot review anything; it has to notice on its own, abandon the run and start another after fetching the head some other way. A PR-mode run with no range should stop at step 3 with a clear error naming the cause and the way out (for a merged PR, fetch `refs/pull/<n>/head`), instead of producing a run that looks like a review of nothing. With the 1.126.0 early exit, this path matters more: a run with no plan is deliberately treated as an ordinary review and never abstains, so the empty run continues instead of stopping.
@@ -527,3 +526,139 @@ Since 1.127.1 the dead-code reviewer is an always-run reviewer, and its step-5 l
 **Evidence:** `/code-review` of PR #45 on 2026-12-06 raised it. In 116 retained runs before the move the orchestrator skipped the reviewer in 39 of the 91 where its domain had files, 24 times worded as "additive, nothing removed". `LOW_SIGNAL_DISPATCH_SIGNALS` holds `SIGNAL_ALWAYS` so that quick mode can skip the simplification reviewer, which is why the count was left alone.
 **Deferred because:** neither fix is right without a run that shows the skip still happens. Printing a reason on some changes says its absence is a reason to skip, which is the inference that produced the old skips, and the low-signal set also drives quick mode's exclusions.
 **Do when:** a field run on 1.127.1 or later shows the orchestrator skipping the dead-code reviewer on a change with production files, or the step-5 summary's wording is next revised.
+
+### 69. `docs/codex-cli-reference.md` describes Codex 0.116
+
+The repository's Codex CLI reference is dated to Codex 0.116.0 and 0.117.0, about sixty releases behind the CLI the pipeline now runs on. Among what it gets wrong: it presents `-c key=value` as the way to set effort and instructions (deprecated), lists `spawn_agents_on_csv`, `send_input` and `close_agent` as the subagent tools (the current tools are `spawn_agent`, `send_message`, `followup_task`, `interrupt_agent`, `list_agents` and an optional `wait_agent`), calls hooks experimental, shell-only and limited to five events (now stable, with 14 events, on Windows too), describes `[profiles.<name>]` tables (`-p` now layers `$CODEX_HOME/<name>.config.toml`), and documents `codex mcp-server`, which was removed.
+
+**Evidence:** a survey of CLI 0.179.0 (its `--help`, `codex debug models`, its documentation and source) on 2026-12-20 listed 22 stale statements in the file besides its version line.
+**Deferred because:** it is a reference for the whole repository and a job of its own; the Codex measurement work only needed the rollout format, which `codex_rollout.py` documents.
+**Do when:** before the next change that relies on a Codex CLI fact from the reference, or the next Codex-host feature.
+
+### 70. Instruction text names Claude Code tools and reaches Codex agents unchanged
+
+Several instructions name a Claude Code tool: `reviewer-protocol.md` ("Read the implementation with the Read tool"), `critic.py` ("using the Read tool"), bootstrap's `READ_LINE_NUMBER_WARNING` ("the Read tool numbers the lines") and its "with the Write tool" line, `agent/output.py` ("display line number from the Read tool"), step 10's adjudication briefing ("Probe the claims with `git grep`/`Read`") and `tests-reviewer-protocol.md` (`WebSearch`). The Codex adapter generator rewrites only the command files, and these texts are built at run time, so a Codex reviewer, reconciliator or critic is told to use a tool it does not have. They also break this plugin's own rule that reviewer instructions name outcomes, not tools. Item 50 is the same problem in the bootstrap stub, and item 14 the same wording in the reconciliator's definition.
+
+**Evidence:** a survey of the plugin on the Codex host on 2026-12-20 (1.128.0); all seven sites still read so on 2026-12-21.
+**Deferred because:** rewording what every reviewer reads needs field runs on both hosts to show it changes nothing on Claude Code, and the Codex measurement work was scoped to measuring.
+**Do when:** the next change to any of these texts, together with item 50, or a Codex run whose agent tries to call a tool it does not have.
+
+### 71. Briefing sizes and reviewer call budgets are calibrated on Claude Code
+
+The briefing-size limits and the `Read <file> offset=N limit=M` chunking in `agent/bootstrap.py` are measured against Claude Code's Read tool, and the tool-call target and ceiling `compute_review_budget()` sets were calibrated on Claude Code calls. Both apply unchanged to Codex reviewers, which read every file through the shell, where a command's output is cut at 65,536 bytes. Codex runs are measured since 1.130.0, so `tool_calls` and the patch-read counts now exist to calibrate against. Item 50 is the bootstrap stub's read-the-briefing reason, which goes to Codex reviewers unchanged; item 58 is the call budget's scaling with diff size, on both hosts.
+
+**Evidence:** the 2026-12-20 survey of the plugin on the Codex host; `codex_rollout.commands()`'s docstring for the cut (2,024 outputs at exactly 65,536 bytes in the two months to 2026-12-20).
+**Deferred because:** a calibration needs Codex runs measured on 1.130.0 or later, and none existed when the measurement shipped.
+**Do when:** three or more Codex runs measured on 1.130.0 or later exist, or with item 58.
+
+### 72. The session pointer is never written for a Codex subagent
+
+The hook writes `sessions/<session id>/plugin-root` under the session id it reads from `CLAUDE_CODE_SESSION_ID` or the hook event, and `run_paths.current_session_id()` and the agents' setup lines read it by `CLAUDE_CODE_SESSION_ID`. On Claude Code every subagent shares its parent's session id, so one pointer serves them all. On Codex each subagent is a thread with its own id, and no pointer exists for it. Codex reviewers find the plugin through the absolute bootstrap path the step-6 briefing hands them, so nothing has failed; without that path, their fallback would find no pointer and then search `~/.claude`, where it can find the Claude Code install of another version. The canonical commands also pass `${CLAUDE_SESSION_ID}` while the hook and `run_paths` read `CLAUDE_CODE_SESSION_ID`, two spellings of one id.
+
+**Evidence:** on the three Codex runs of 2026-12-20 a pointer existed for each orchestrator thread and none for any subagent thread.
+**Deferred because:** no run has failed for it, and a host-aware session id touches the hook, `run_paths`, bootstrap and the agent definitions at once.
+**Do when:** a Codex reviewer's bootstrap path is missing from its briefing, or the next change to the pointer or to `current_session_id()`.
+
+### 73. `steps[].duration_since_prev_ms` is not a per-step time
+
+The manifest's step rows carry `duration_since_prev_ms`, which reads like the time a step took, but it is the time since the previous event of any kind, reviewer lifecycle events included. So a step that follows a wait reads as short: on one Codex run of 2026-12-20, step 8 records 5,894 ms while 197 seconds separate the step-7 and step-8 calls. It is so on both hosts.
+
+**Evidence:** `ReviewTelemetry._duration_since_prev()` in `telemetry.py`, which measures from the log's last line whatever its event; the step timings of six runs of 2026-12-18 and 2026-12-20, three per host.
+**Deferred because:** no measure in this plugin reads it as a step's duration today.
+**Do when:** a report or cohort statistic needs per-step wall time, or the step event is next changed.
+
+### 74. `plugin_commit` is null on Codex runs and on installed releases
+
+The manifest's `run.plugin_commit` is the build identity, the one field that tells two builds of one version apart (a dev-wrapper run from a release run), and `pipeline.py` says it resolves for ordinary installs. It was null on every run from an installed plugin copy, on both hosts, and on a Codex run of an unreleased build, which Codex also runs from a copy in its plugin cache. It resolved on a Claude Code run through the dev wrapper. So on Codex no field tells which build of a version ran; the cause on installed copies was not investigated.
+
+**Evidence:** six runs, three per host, of 2026-12-18 and 2026-12-20, all null; on 2026-12-21 one Claude Code dev-wrapper run recorded its commit and two Codex runs of the same build recorded none (the build was identified by comparing the cached copy's files with the commit).
+**Deferred because:** found while surveying the Codex host; outside the measurement work and unrelated to the host.
+**Do when:** a cohort comparison needs to tell two builds of one version apart, or the next change to `_detect_plugin_commit()`.
+
+### 75. Codex runs at most 10 subagents at once, and step 6 spawns every reviewer together
+
+Codex states a limit of 10 subagents running at once, and the step-6 briefing on Codex tells the orchestrator to spawn every reviewer in one go. Runs with more reviewers have still finished whole: the host refuses the spawn past the limit ("agent thread limit reached") and the orchestrator asks again under the same task name once a child has finished. It does so on its own; the briefing does not say what to do when a spawn is refused.
+
+**Evidence:** Codex CLI 0.179.0, asked directly on 2026-12-20; the three Codex runs of 2026-12-20 dispatched 18, 5 and 15 reviewers and got 18, 5 and 15 outputs; 3 of 99 spawn requests in that day's rollouts were refused by the host. On 2026-12-21 two runs of 20 and 18 reviewers had 2 and 1 spawns refused, each taken on the second request, and every reviewer returned an output.
+**Deferred because:** no reviewer has been lost to it.
+**Do when:** a Codex run with more than 10 reviewers loses one, or the step-6 Codex briefing is next changed.
+
+### 76. A model per reviewer can be chosen on Codex, and is not
+
+`spawn_agent` takes a `model`, and `list_agent_models` lists the models and efforts available, so on Codex each reviewer could run on a model chosen for it, as the registry's `model_tier` does on Claude Code. Today every Codex child runs on the orchestrator's model: Claude tiers never map to another host, so a Codex run records no tier, and the spawn passes only `reasoning_effort`.
+
+**Evidence:** Codex CLI 0.179.0, asked directly on 2026-12-20; `pipeline_contract.py`'s spawn instruction. Two measured Codex runs of 2026-12-21 (20 and 18 reviewers, every agent on the session's model): the reviewers took 81% of the uncached input in both, 73% and 66% of the cached input, and 72% and 75% of the output; the orchestrator took 9% to 25% and the two synthesis agents 7% to 12%. The agents Claude Code runs on its `sonnet` tier (15 and 14 reviewers plus the reconciliator) took 51% to 63% of each run, depending on the kind of token.
+**Deferred because:** choosing models is a cost and quality decision with its own field runs, and a Codex model table would be a second registry vocabulary.
+**Do when:** someone wants to tier them; the share of the cost is now measured.
+
+### 83. The model-name gate admits only `claude-` and `gpt-` names
+
+`run_payload._SAFE_MODEL` admits a model name only when it starts with `claude-` or `gpt-`, because model names reach the opt-in shared upload unchanged and this grammar is what keeps a private deployment or gateway alias out of it. The cost: a run on another provider's model, a Claude Code gateway alias included, has no by-model usage and no model on its dispatches, and a hidden `codex-*` model in the Codex model cache would be dropped. This was decided while building the Codex measurement and is recorded here for the maintainer's review.
+
+**Evidence:** all nine models the Codex model picker listed on 2026-12-20 are `gpt-` names; the grammar's comment in `run_payload.py`.
+**Deferred because:** widening the gate is a privacy decision, not a formatting one, and is the maintainer's.
+**Do when:** the maintainer rules on it, or a run on a model outside both families is measured.
+
+### 84. The shared-upload consent text has no version
+
+`telemetry_share.CONSENT_DISCLOSURE` names what the shared upload carries, and it changes when the upload gains fields, but the consent a user gave is stored without the text or a version of it (`user_settings.py`). Someone who opted in earlier keeps uploading the new fields without being shown the new text. Storing a version or a hash of the disclosure with the consent, and asking again when it changes, is the shape of a fix. Item 22 is the other half: the disclosure is kept in step with the manifest by hand.
+
+**Evidence:** in 1.130.0 the upload gained the host, the two `reason` codes, the effort of each agent and the orchestrator, and the reasoning counts, and the disclosure was extended to name them (2026-12-20).
+**Deferred because:** it changes the consent flow on every machine, and it was found late in the Codex measurement work, whose scope was measuring.
+**Do when:** the next change to the disclosure, or before the upload gains a field a user might object to.
+
+### 86. On Codex any later successful patch recovers any earlier failed one
+
+A failure is recovered by a later success with the same name, operation and target (`run_payload.analyze_calls`). The Codex source makes each `FileChange` item an `apply_patch` call with no input, so its target is `none` and any later successful patch, on any file, marks an earlier failed patch recovered. On Claude Code an `Edit` targets the file it names, so only a later edit of the same file recovers it. Giving a patch a target from the files its `changes` name is the shape of a fix; one patch can touch several files, so the call record needs a rule for that first.
+
+**Evidence:** patches failed 0 times in 5,005 `FileChange` items at CLI 0.174 and later (2026-12-21), so no recorded recovery is wrong today; found in the 2026-12-21 review of the Codex measurement, beside the MCP case, which was fixed.
+**Deferred because:** a file target for a multi-file patch needs a change to the call record, outside that review's findings.
+**Do when:** a Codex patch failure appears in a run's failure rows, or the call record next gains a target kind.
+
+### 88. A command that only quotes the run allocator ends a run's window
+
+A run's window closes, after the run's end, at the command that allocates the next run (`run_payload._allocates_run`), recognized by a text match of `run_paths.py` followed by `allocate` or `allocate-pr-test`. A command that only quotes that invocation, such as a search for it or a commit message naming it, matches too, so the window ends there and the usage after it in the same human turn is not counted. Telling a quoted mention from an invocation needs the shell's quoting read correctly.
+
+**Evidence:** 5 commands in all local Claude Code transcripts and Codex rollouts on 2026-12-21 (3 searches, 2 commit messages), against 350 real allocations the text match recognizes (346 Claude Code, 4 Codex).
+**Deferred because:** three attempts in the 1.130.0 review rounds to read the shell quoting (shell words, command substitutions and scripts handed to a shell, single-quote masking) each lost a real invocation form, and a missed allocation folds the next run into this one with its usage marked complete, which is worse than the cut this limit causes.
+**Do when:** a run's window is seen cut by such a command in a real measurement, or a shell parser becomes available to the analysis tools.
+
+### 89. Whether a session's usage was measured is decided in two layers
+
+The Codex source decides it first (`review_rollout._usage_measured`: a usable usage record, or complete entries with no sign of a response) and turns "not measured" into an unavailable run or an unmeasured agent row before the shared assembly sees the session. The assembly (`run_payload.py`) then applies its own rule to what remains, `usage_valid and not usage_observed`, which is the only rule a Claude Code session meets. So the two hosts give different payload shapes for "no usage", and a Codex subagent that ran no response is "measured, its zeros are true" to the source and still gets `agent_transcript_usage_missing` and unmeasured reads from the assembly.
+
+**Evidence:** the `/simplify` pass on PR #49, 2026-12-21; `tests/analysis/test_review_rollout.py` pins both readings of one fixture (a child turn with no response) in two tests.
+**Deferred because:** one state carried by `SessionFacts` and mapped once by the assembly would change measured results on both hosts (a Codex subagent that ran nothing would read complete), which needs a ruling and field runs, not a clean-up pass.
+**Do when:** the next change to either rule, or a real run shows a row the two rules read differently.
+
+### 90. The run window and the Codex turn boundaries are each worked out more than once
+
+Three mechanisms that state one rule each are implemented in several places. The run window (opens at the human turn before the run's start, closes at the first one after its end or at the next allocation) is cut once per source, in `review_transcript._bounded_jsonl_entries` and `review_rollout._window_bounds`, with two documented differences between them. "Where a Codex turn starts and ends" is answered by four readers in `codex_rollout.py` (`own_turns`, `uncovered_output`, `turn_efforts`, `contexts_in_force`), which can disagree on an end entry that carries another turn's id, and `review_rollout.py` asks them one entry at a time. The exemptions for a thread still being written (`_slice`'s half-written last line, `_usage_short`'s open last turn) exist on Codex only and differ between the orchestrator and a child. A smaller case of the same kind: when a session's last ending is not a safe token, `termination.last_stop_reason` is None on Codex and the last safe one on Claude Code.
+
+**Evidence:** the `/simplify` pass on PR #49, 2026-12-21. The costs are not runtime: every pass over a rollout's entries is under 10 ms on a run of 20 subagents.
+**Deferred because:** one window cut in `run_payload.py` and one `turn_spans()` reader would change results in the edge cases where the copies differ today, and the window rules went through three review rounds in 1.130.0.
+**Do when:** the next change to a window or turn rule, or a third host.
+
+### 91. The safe-token pattern has three copies
+
+`_SAFE_TOKEN`, the gate on which strings a manifest or an upload may carry, is written in `scripts/analysis/run_payload.py`, in `scripts/analysis/review_metrics/sanitize.py` and, since 1.130.0, in `scripts/review/manifest_sections.py`, which also has `_safe_effort`, the same check under another name. A test holds the copies equal.
+
+**Evidence:** the `/simplify` pass on PR #49, 2026-12-21.
+**Deferred because:** one standard-library module under `scripts/review/` read by all three is possible within the import layering, but it becomes an eager load for the review pipeline's telemetry and for the metrics tool, where today no copy of the pattern can fail anything; that trade needs deciding, not slipping into a clean-up.
+**Do when:** the pattern next changes, or a fourth reader needs it.
+
+### 92. Four functions of `review_transcript.py` are called only by tests
+
+`correlate_run_agents`, `analyze_subagent` and `analyze_orchestrator_steps`, and `iter_jsonl` which serves them, have no production caller since the Claude Code source became `ClaudeRunSource`; the tests that call them exercise the reader through entry points nothing else uses.
+
+**Evidence:** the `/simplify` pass on PR #49, 2026-12-21 (reference count over the syntax tree, confirmed by grep). The functions predate 1.130.0.
+**Deferred because:** removing them means moving their tests onto `ClaudeRunSource`, a rewrite of a large part of `tests/analysis/test_review_transcript.py`.
+**Do when:** that test file is next reworked, or one of the four needs changing.
+
+### 95. Orchestrator usage is stored and shared as `partial` on every run, for one missed response
+
+The usage snapshot is captured at step 11's second pass, while the orchestrator's session is still open, and the orchestrator half is labelled `complete` only when the run's window is closed (`usage_snapshot._measurement_view`). So every stored manifest and every shared one reads `orchestrator: partial`, and the label says nothing about how much is missing. What is missing from the run itself is one response, the one that issues the step 12 call. The rest of what a later re-measurement adds comes after the run's recorded end: the closing message that presents the review and, in a chained `/pr-review-and-test`, the hand-off to the test run, because the settled window runs to the next human turn or the next run's allocation. Nothing re-measures or uploads again after the session ends, so the shared figure stays the capture-time one. Capturing at step 12 and ending the orchestrator's window at the run's recorded end is the shape of a fix; it changes what a run's orchestrator usage means for the re-measurement, and it needs the response that issues the step 12 call to be on disk when that call runs, which has not been checked.
+
+**Evidence:** none of 245 stored manifests reads `orchestrator: complete` (213 `partial`, 3 `missing`, 29 with no usage section), 2026-12-21. On four Claude Code runs of 2026-12-18 and 2026-12-21 the capture came 8 to 11 seconds before the run's recorded end and missed one response inside it, 180K to 270K tokens with about 1K of output, 2.4% to 3.1% of the orchestrator's total; re-measured after the session settled, eleven December runs gained 5% to 13% of all orchestrator tokens and 4% to 8% of output. Codex runs were not broken down this way.
+**Deferred because:** the label is true and the figure is a lower bound within about 3% of the run's own total, and a fix moves the end of the orchestrator's window, which is a ruling on what the run covers.
+**Do when:** shared orchestrator figures are compared across runs or hosts closely enough for 3% to matter, or the usage capture is next changed.

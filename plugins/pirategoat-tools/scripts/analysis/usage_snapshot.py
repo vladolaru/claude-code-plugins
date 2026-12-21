@@ -10,8 +10,9 @@ transcripts and correlate them again — if they still exist.
 This CLI closes that gap by capturing the same measurement AT FINALIZE and
 writing it into the run's pipeline-state area. It is a thin
 projection over the existing correlation machinery
-(``review_metrics.measure.measure_run`` over ``review_transcript.py``), not
-a second implementation of it.
+(``review_metrics.measure.measure_run`` over the run's host's session
+source: ``review_transcript.py`` on Claude Code, ``review_rollout.py`` on
+Codex), not a second implementation of it.
 
 Two facts shape the output, and both are structural rather than defensive:
 
@@ -22,13 +23,12 @@ Two facts shape the output, and both are structural rather than defensive:
   partial by construction and is labelled so; only a re-run over a settled
   manifest can upgrade it.
 
-On a host that writes no Claude-format transcripts at all (Codex) there is
-nothing to correlate. That produces ``missing`` with null payloads — a
-RECORDED absence, which is a different fact from an older run that never
-attempted the capture and therefore has no artifact at all. This gap is
-KNOWN and UNSOLVED: no re-run of this CLI can measure a host that never
-wrote a Claude-format transcript in the first place, and nothing here
-pretends otherwise.
+The same two facts hold on Codex, where the subagents are child threads
+whose rollouts are closed by finalize. A run whose sessions cannot be
+found or read produces ``missing`` with null payloads and the source's
+``reason`` — a RECORDED absence, which is a different fact from an older
+run that never attempted the capture and therefore has no artifact at
+all.
 
 Re-running over a settled manifest is what upgrades a partial orchestrator
 half — but two more facts make that upgrade honest rather than merely
@@ -81,6 +81,7 @@ CLI update owns.
 
 Usage:
     python3 usage_snapshot.py --output-dir <run dir> [--sessions-root <root>]
+        [--codex-sessions-root <root>]
 """
 
 from __future__ import annotations
@@ -97,6 +98,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from review_metrics.contracts import (  # noqa: E402
+    DEFAULT_CODEX_SESSIONS_ROOT,
     DEFAULT_REGISTRY,
     DEFAULT_SESSIONS_ROOT,
     _ATOMIC_IO_CONTRACT,
@@ -104,13 +106,12 @@ from review_metrics.contracts import (  # noqa: E402
     _TELEMETRY_CONTRACT,
 )
 from review_metrics.measure import measure_run  # noqa: E402
-from review_metrics.usage import _add_usage, _empty_usage  # noqa: E402
+from review_metrics.usage import _sum_usage  # noqa: E402
 from review.run_paths import artifact_path  # noqa: E402
 
 
 SNAPSHOT_FILENAME = artifact_path("", "usage_snapshot").name
 SNAPSHOT_SCHEMA = 1
-RUN_CONFIG_FILENAME = artifact_path("", "run_config").name
 
 # Warning codes that speak about SUBAGENT evidence specifically. The
 # enrichment's own `completeness.agent_data` cannot be used for the subagent
@@ -160,6 +161,10 @@ _SUBAGENT_EVIDENCE_WARNINGS = frozenset({
     "agent_transcript_parse_gap",
     "agent_transcript_time_gap",
     "agent_transcript_usage_missing",
+    # A subagent spawned children of its own, whose usage no row holds
+    # (`SessionFacts.unmeasured_subagents`, which also makes the payload's
+    # agent data incomplete).
+    "agent_nested_subagent_unmeasured",
 })
 
 
@@ -189,10 +194,12 @@ def _manifest_path(output_dir: Path) -> Path | None:
     return Path(raw) if isinstance(raw, str) and raw else None
 
 
-def _config_session_id(output_dir: Path) -> str | None:
-    config = _read_json(artifact_path(output_dir, "run_config"))
-    value = config.get("session_id") if isinstance(config, dict) else None
-    return value if isinstance(value, str) and value else None
+# The run facts the run's own config also records, for a manifest that
+# lacks them: the session id, which the manifest records only when the
+# pipeline knew it at start() (on some entry paths it is nothing), and the
+# host, which manifests before 1.130.0 never record (a Codex run made
+# before then is known as one only by its config).
+_CONFIG_FALLBACK_FIELDS = ("session_id", "host")
 
 
 def _measurement_view(
@@ -208,6 +215,11 @@ def _measurement_view(
     measurement to whatever ran before it. Capture time is the honest upper
     bound for a snapshot taken now, so it stands in for the missing end.
 
+    A ``run`` field of ``_CONFIG_FALLBACK_FIELDS`` the manifest lacks is
+    taken from the run's own config (the ``run_config`` artifact), so a
+    Codex run whose manifest predates ``run.host`` is still measured from
+    its rollouts.
+
     The substitution is confined to this view; the manifest on disk is never
     touched, and the closed/open distinction is carried into the artifact so
     a reader can see which window the numbers cover.
@@ -217,28 +229,22 @@ def _measurement_view(
     if not isinstance(run, dict):
         run = {}
         view["run"] = run
-    if not isinstance(run.get("session_id"), str) or not run["session_id"]:
-        # Fall back to the run's own config — the manifest records whatever
-        # the pipeline knew at start(), which on some entry paths is nothing.
-        fallback = _config_session_id(output_dir)
-        if fallback is not None:
-            run["session_id"] = fallback
+    config = None
+    for field in _CONFIG_FALLBACK_FIELDS:
+        if isinstance(run.get(field), str) and run[field]:
+            continue
+        if config is None:
+            config = _read_json(artifact_path(output_dir, "run_config"))
+            config = config if isinstance(config, dict) else {}
+        fallback = config.get(field)
+        if isinstance(fallback, str) and fallback:
+            run[field] = fallback
     window_closed = isinstance(run.get("ended_at"), str) and bool(
         run["ended_at"]
     )
     if not window_closed:
         run["ended_at"] = captured_at
     return view, window_closed
-
-
-def _sum_usage(values) -> dict[str, int] | None:
-    total = _empty_usage()
-    observed = False
-    for value in values:
-        if not _add_usage(total, value):
-            return None
-        observed = True
-    return total if observed else None
 
 
 def _unmeasured(captured_at: str, reason: str, window: dict) -> dict:
@@ -255,6 +261,7 @@ def _unmeasured(captured_at: str, reason: str, window: dict) -> dict:
         "usage_by_model": None,
         "orchestrator_usage": None,
         "orchestrator_usage_by_model": None,
+        "orchestrator_effort": None,
     }
 
 
@@ -325,11 +332,16 @@ def _build_snapshot(
     # cannot be the bucket key either. Pricing correctness wins: the
     # per-agent rows below keep the dispatched model beside each total, so
     # a reader who suspects a fallback can still cross-check one agent.
-    by_model: dict[str, dict[str, int]] = {}
+    rows_by_model: dict[str, list[dict]] = {}
     for row in usable:
         model = row.get("model")
         key = model if isinstance(model, str) and model else "unknown"
-        _add_usage(by_model.setdefault(key, _empty_usage()), row["usage"])
+        rows_by_model.setdefault(key, []).append(row["usage"])
+    by_model = {
+        key: usage
+        for key, usages in rows_by_model.items()
+        if (usage := _sum_usage(usages)) is not None
+    }
 
     correlation = transcript.get("correlation")
     correlation = correlation if isinstance(correlation, dict) else {}
@@ -386,6 +398,10 @@ def _build_snapshot(
                 "in_scope_reads": _MANIFEST_SECTIONS_CONTRACT.safe_nonnegative_int(
                     row.get("in_scope_reads")
                 ),
+                # The effort the agent's responses ran at (a token, `mixed`,
+                # or None when none recorded one); the transcript sanitizer
+                # already held it to the token grammar.
+                "effort": row.get("effort"),
             }
             for row in usable
         ],
@@ -393,6 +409,7 @@ def _build_snapshot(
         "usage_by_model": by_model or None,
         "orchestrator_usage": orchestrator_usage,
         "orchestrator_usage_by_model": orchestrator_by_model,
+        "orchestrator_effort": transcript.get("orchestrator_effort"),
     }
 
 
@@ -442,7 +459,9 @@ def _is_downgrade(existing: object, candidate: object) -> bool:
     )
 
 
-def _capture(output_dir: Path, sessions_root: Path, registry: Path) -> dict:
+def _capture(
+    output_dir: Path, sessions_root: Path, registry: Path, codex_sessions_root: Path
+) -> dict:
     """Measure the run, degrading to a recorded absence rather than raising."""
     captured_at = _now()
     window = {"started_at": None, "ended_at": captured_at, "closed": False}
@@ -459,7 +478,9 @@ def _capture(output_dir: Path, sessions_root: Path, registry: Path) -> dict:
         "closed": window_closed,
     }
     try:
-        measured_run = measure_run(view, sessions_root, registry)
+        measured_run = measure_run(
+            view, sessions_root, registry, codex_sessions_root=codex_sessions_root
+        )
     except Exception:
         # measure_run already contains its own failures; anything escaping it
         # is an unknown defect, and a defect must not cost the run its
@@ -473,7 +494,16 @@ def _parser() -> argparse.ArgumentParser:
         description="Capture one review run's token usage into its run dir."
     )
     parser.add_argument("--output-dir", required=True)
-    parser.add_argument("--sessions-root", default=str(DEFAULT_SESSIONS_ROOT))
+    parser.add_argument(
+        "--sessions-root", default=str(DEFAULT_SESSIONS_ROOT),
+        help="Claude Code transcripts, for a run on Claude Code",
+    )
+    # The pipeline passes neither root, so on Codex this default is what
+    # step 9 and step 11 read: `$CODEX_HOME/sessions`, else ~/.codex/sessions.
+    parser.add_argument(
+        "--codex-sessions-root", default=str(DEFAULT_CODEX_SESSIONS_ROOT),
+        help="Codex rollouts, for a run on Codex",
+    )
     parser.add_argument("--registry", default=str(DEFAULT_REGISTRY))
     parser.add_argument(
         "--stdout", action="store_true",
@@ -491,6 +521,7 @@ def main(argv: list[str] | None = None) -> int:
             output_dir,
             Path(args.sessions_root).expanduser(),
             Path(args.registry).expanduser(),
+            Path(args.codex_sessions_root).expanduser(),
         )
     except Exception as error:  # pragma: no cover - defence in depth
         candidate = _unmeasured(
