@@ -16,9 +16,11 @@ try:
         SCRIPTS_DIR,
         _STEP_MAP,
         _codex_agent_instruction,
+        _codex_spawn_instruction,
         _codex_task_name,
         _host,
         _stop_operation,
+        agent_effort,
     )
     from .dispatch_status import (
         ORPHANED_FILES_KEY,
@@ -33,7 +35,7 @@ try:
         LEDGER_MOVES, STAND_BATCH_RULE, quick_mode_skips_critic,
     )
     from .review_document import RECOMMENDATION_PRIORITIES
-    from .run_paths import artifact_path, scratch_dir
+    from .run_paths import artifact_path, run_tag, scratch_dir
     from .telemetry_share import CONSENT_DISCLOSURE, REMOTE_REPO
     from .verdict_rules import PUBLISHED_NOT_APPLICABLE, VALID_SEVERITIES
     from .protocol_sections import empirical_probe_rules
@@ -50,9 +52,11 @@ except ImportError:
         SCRIPTS_DIR,
         _STEP_MAP,
         _codex_agent_instruction,
+        _codex_spawn_instruction,
         _codex_task_name,
         _host,
         _stop_operation,
+        agent_effort,
     )
     from review.dispatch_status import (
         ORPHANED_FILES_KEY,
@@ -67,7 +71,7 @@ except ImportError:
         LEDGER_MOVES, STAND_BATCH_RULE, quick_mode_skips_critic,
     )
     from review.review_document import RECOMMENDATION_PRIORITIES
-    from review.run_paths import artifact_path, scratch_dir
+    from review.run_paths import artifact_path, run_tag, scratch_dir
     from review.telemetry_share import CONSENT_DISCLOSURE, REMOTE_REPO
     from review.verdict_rules import PUBLISHED_NOT_APPLICABLE, VALID_SEVERITIES
     from review.protocol_sections import empirical_probe_rules
@@ -1155,6 +1159,16 @@ def _step_5_dispatch_plan(mode, state, context, config, output_dir):
     }
 
 
+def _codex_run_tag(output_dir):
+    """Return the run tag Codex task names carry, or "" with no output dir.
+
+    Steps 6, 8 and 10 must derive the same tag, or step 8 targets tasks
+    step 6 never spawned. A briefing rendered without an output directory
+    (only a placeholder to show) falls back to the bare agent name.
+    """
+    return run_tag(output_dir) if output_dir else ""
+
+
 # ---------------------------------------------------------------------------
 # Step 6: Dispatch Agents
 # ---------------------------------------------------------------------------
@@ -1193,6 +1207,7 @@ def _step_6_dispatch_agents(mode, state, context, config, output_dir):
             situation.append("No adjustments: the planner's plan is dispatched as computed.")
 
     codex_host = _host(config) == HOST_CODEX
+    tag = _codex_run_tag(output_dir)
     if codex_host:
         actions = [
             "Dispatch ALL eligible reviewers in parallel with multiple `spawn_agent` calls.",
@@ -1262,11 +1277,15 @@ def _step_6_dispatch_agents(mode, state, context, config, output_dir):
                     )
                 if codex_host:
                     actions.append(
-                        f"- Call `spawn_agent` with task name "
-                        f"`{_codex_task_name(name)}` and no Claude model override. "
-                        "The task name is this reviewer instance's identity; the "
-                        "shared adapter definition remains below, and the bootstrap "
-                        "`--instance-name` argument carries the same identity."
+                        "- Apply no Claude model override. The task name below is this "
+                        "reviewer instance's identity; the shared adapter definition "
+                        "remains below, and the bootstrap `--instance-name` argument "
+                        "carries the same identity."
+                    )
+                    actions.append(
+                        "- " + _codex_spawn_instruction(
+                            _codex_task_name(name, tag), agent_effort(agent_type)
+                        )
                     )
                     actions.append(
                         f"- {_codex_agent_instruction(agent_type)} Then run the exact "
@@ -1283,7 +1302,9 @@ def _step_6_dispatch_agents(mode, state, context, config, output_dir):
                 actions.append(f"**{name}:**")
                 if codex_host:
                     actions.append(
-                        f"- Call `spawn_agent` with task name `{_codex_task_name(name)}`."
+                        "- " + _codex_spawn_instruction(
+                            _codex_task_name(name, tag), agent_effort(agent_type)
+                        )
                     )
                     actions.append(
                         f"- {_codex_agent_instruction(agent_type)} Then run the exact "
@@ -1627,16 +1648,20 @@ def _step_8_reconcile(mode, state, context, config, output_dir):
         "A reviewer completion notification arriving from now on needs no action.",
         "",
     ]
+    tag = _codex_run_tag(output_dir)
     if _host(config) == HOST_CODEX and dispatched:
         actions.extend([
             "Codex task targets:",
-            ", ".join(f"`{_codex_task_name(name)}`" for name in dispatched),
+            ", ".join(f"`{_codex_task_name(name, tag)}`" for name in dispatched),
             "",
         ])
     if _host(config) == HOST_CODEX:
         actions.extend([
-            "**2. Call `spawn_agent` with task name `review_reconciliator` "
-            "for `review-reconciliator`.**",
+            "**2. Spawn `review-reconciliator`.**",
+            "- " + _codex_spawn_instruction(
+                _codex_task_name("review-reconciliator", tag),
+                agent_effort("review-reconciliator"),
+            ),
             f"- {_codex_agent_instruction('review-reconciliator')}",
             "- Then provide exactly this prompt:",
         ])
@@ -2158,10 +2183,15 @@ def _step_10_decision_critic(mode, state, context, config, output_dir):
     )
     findings_path = _artifact_display(od, "review_findings_json")
 
-    if _host(config) == HOST_CODEX:
+    codex_host = _host(config) == HOST_CODEX
+    tag = _codex_run_tag(output_dir)
+    if codex_host:
         actions.append(
-            "Call `spawn_agent` with task name `decision_reviewer` for "
-            "`decision-reviewer` to stress-test the review conclusions."
+            "Spawn `decision-reviewer` to stress-test the review conclusions. "
+            + _codex_spawn_instruction(
+                _codex_task_name("decision-reviewer", tag),
+                agent_effort("decision-reviewer"),
+            )
         )
         actions.append(
             _codex_agent_instruction("decision-reviewer")
@@ -2263,14 +2293,28 @@ def _step_10_decision_critic(mode, state, context, config, output_dir):
         "reports it as a degradation, and a stand-in would hide exactly "
         "that."
     )
+    # On Codex a plain message starts no turn, and a second spawn under
+    # the first attempt's task name is refused.
+    if codex_host:
+        send_how = (
+            " with `followup_task` to "
+            f"`{_codex_task_name('decision-reviewer', tag)}` (a plain "
+            "message starts no turn on Codex)"
+        )
+        redispatch_how = (
+            " and spawn arguments under task name "
+            f"`{_codex_task_name('decision-reviewer', tag, 2)}`"
+        )
+    else:
+        send_how = redispatch_how = ""
     actions.append(
         "If the critic terminated with an API error (a safeguard refusal "
         "or an invalid_request) after it started and before its verdict "
-        "file exists: send it one message, `Continue from where you "
+        f"file exists: send it one message{send_how}, `Continue from where you "
         "stopped and save your verdict through critic.py --save`, and "
         "wait again; do not read its draft files, since restating them "
         "makes you a co-author of the proposal you adjudicate next. If it "
-        "cannot be resumed, dispatch it once more with the same prompt, "
+        f"cannot be resumed, dispatch it once more with the same prompt{redispatch_how}, "
         "once. Either way, note the retry in your step-11 report's run "
         "notes with the error text, since telemetry cannot see it yet."
     )

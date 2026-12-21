@@ -5,6 +5,14 @@ All notable changes to the pirategoat-tools plugin will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.128.1] - 2026-12-20
+
+### Fixed
+
+- On Codex, reviewers, the reconciliator and the critic now start with a clean context instead of a copy of the orchestrator's conversation.
+- On Codex, a second review in the same thread and a retried critic can now be dispatched: task names are unique per run and attempt.
+- On Codex, reviewers, the reconciliator and the critic now run at the effort their definitions set, as on Claude Code.
+
 ## [1.128.0] - 2026-12-20
 
 ### Added

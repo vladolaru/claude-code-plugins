@@ -37,18 +37,55 @@ def _agent_definition_path(agent_name):
     return AGENTS_DIR / f"{agent_name}.md"
 
 
-def _codex_task_name(agent_name):
-    """Map a reviewer name to Codex's lowercase task-name contract."""
+def _codex_task_name(agent_name, run_tag="", attempt=1):
+    """Map a reviewer name to Codex's lowercase task-name contract.
+
+    Codex refuses a second spawn under a task name already used in the same
+    thread, so a name must be unique per run and per attempt. With
+    `run_tag` (the run's tag from `run_paths.run_tag()`, such as
+    `20261220t141858z_2d29`, passed as a plain string) the name gains
+    `_<run_tag>`, and `_<attempt>` when
+    `attempt > 1`; without a tag it is the bare agent name and `attempt` is
+    ignored. The 64-character limit covers the whole name: an agent part
+    too long for the room left is shortened and suffixed with a digest of
+    its full form, while the tag and attempt suffix are kept intact.
+    """
     normalized = re.sub(r"[^a-z0-9_]", "_", str(agent_name).lower())
     if not normalized:
         normalized = "reviewer"
     if normalized[0] not in "abcdefghijklmnopqrstuvwxyz":
         normalized = f"reviewer_{normalized}"
-    if len(normalized) > 64:
+    suffix = ""
+    if run_tag:
+        suffix = f"_{run_tag}" + (f"_{attempt}" if attempt > 1 else "")
+    room = 64 - len(suffix)
+    if len(normalized) > room:
         digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
-        prefix_length = 64 - len(digest) - 1
+        prefix_length = room - len(digest) - 1
         normalized = f"{normalized[:prefix_length]}_{digest}"
-    return normalized
+    return f"{normalized}{suffix}"
+
+
+def codex_task_attempt(segment, agent_name, run_tag):
+    """Return the attempt a Codex task name stands for, or None.
+
+    1 for the bare agent name or the name tagged with `run_tag`; `n` for
+    the tagged name followed by `_<n>` with `n >= 2`; None for anything
+    else (another agent, another run, `_1`, a zero-padded number). The bare
+    name is accepted because runs before task names carried the run tag
+    (the three real runs of 20 December 2026) spawned under it. Every
+    candidate is computed forward with `_codex_task_name()`; the agent name
+    is never parsed back out of `segment`, so shortened long names and
+    agent names that share a prefix match only themselves.
+    """
+    if segment in (_codex_task_name(agent_name), _codex_task_name(agent_name, run_tag)):
+        return 1
+    match = re.search(r"_(\d+)\Z", segment)
+    if match and run_tag:
+        attempt = int(match.group(1))
+        if attempt >= 2 and segment == _codex_task_name(agent_name, run_tag, attempt):
+            return attempt
+    return None
 
 
 def _codex_agent_instruction(agent_name):
@@ -58,6 +95,73 @@ def _codex_agent_instruction(agent_name):
         "completely. Treat its YAML frontmatter as Claude Code packaging "
         "metadata, do not translate its model or tool labels, and follow the "
         "Markdown reviewer instructions."
+    )
+
+
+# The `reasoning_effort` values every model Codex lists accepts (nine of
+# nine, Codex 0.179.0, 20 December 2026); a value a model does not support
+# fails the spawn, so `agent_effort()` passes on nothing outside this set.
+CODEX_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+def agent_effort(agent_name):
+    """Return the `effort` an agent's definition sets, or None.
+
+    Reads the `effort:` line of the YAML frontmatter in
+    `agents/<agent_name>.md`. None when the file or the key is missing, or
+    the value is not one of `CODEX_EFFORTS`. None means the spawn leaves out
+    `reasoning_effort`, so the Codex subagent inherits the orchestrator's
+    effort, as an agent without `effort` does on Claude Code; passing a
+    value outside the set would fail the spawn instead.
+
+    The value is read as written, with no YAML parsing: a quoted value or
+    one followed by a comment is not in the set and reads as None. The
+    suite holds every definition to the bare form
+    (`test_every_agent_definition_uses_an_effort_codex_accepts`), so a
+    definition whose effort would silently not reach Codex fails there.
+    """
+    try:
+        text = _agent_definition_path(agent_name).read_text(encoding="utf-8")
+    except OSError:
+        return None
+    if not text.startswith("---"):
+        return None
+    end = text.find("\n---", 3)
+    if end == -1:
+        return None
+    for line in text[3:end].splitlines():
+        key, separator, value = line.partition(":")
+        if separator and key.strip() == "effort":
+            value = value.strip()
+            return value if value in CODEX_EFFORTS else None
+    return None
+
+
+def _codex_spawn_instruction(task_name, effort=None):
+    """Return the one sentence that tells the orchestrator how to spawn on Codex.
+
+    `fork_turns` is `none` because Codex forks by default: a subagent
+    spawned without it starts with a copy of the orchestrator's whole
+    conversation, while a reviewer must start clean, as it does on Claude
+    Code. `agent_type` is not passed because Codex refuses a spawn whose
+    `agent_type` is not a role registered on that machine, and the plugin
+    registers none; the subagent reads its definition file instead. With
+    `effort` (from `agent_effort()`) the spawn names `reasoning_effort`;
+    without it the clause is left out and the subagent inherits the
+    orchestrator's effort.
+    """
+    if effort:
+        arguments = (
+            f"task name `{task_name}`, `fork_turns` set to `none` and "
+            f"`reasoning_effort` set to `{effort}`"
+        )
+    else:
+        arguments = f"task name `{task_name}` and `fork_turns` set to `none`"
+    return (
+        f"Call `spawn_agent` with {arguments}. Do not pass `agent_type`. "
+        "The subagent starts with nothing but your message, so the message "
+        "must carry the instruction to read its definition and the whole "
+        "fenced text that follows."
     )
 
 

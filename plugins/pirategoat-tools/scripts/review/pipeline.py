@@ -95,10 +95,13 @@ try:
         _STEP_MAP,
         _agent_definition_path,
         _codex_agent_instruction,
+        _codex_spawn_instruction,
         _codex_task_name,
         _git_output,
         _host,
         _stop_operation,
+        agent_effort,
+        codex_task_attempt,
     )
     from .dispatch_status import (
         DISPATCHED_STATUSES,
@@ -174,10 +177,13 @@ except ImportError:
         _STEP_MAP,
         _agent_definition_path,
         _codex_agent_instruction,
+        _codex_spawn_instruction,
         _codex_task_name,
         _git_output,
         _host,
         _stop_operation,
+        agent_effort,
+        codex_task_attempt,
     )
     from review.dispatch_status import (
         DISPATCHED_STATUSES,
