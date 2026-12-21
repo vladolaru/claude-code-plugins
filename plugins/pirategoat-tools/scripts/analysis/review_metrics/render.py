@@ -252,11 +252,16 @@ def format_table(
 ) -> str:
     """Render a compact, missing-aware cohort table.
 
-    With `cohorts_by_host` (a selection of several hosts,
-    `cohort.aggregate_by_host`) each host prints, under a heading that
-    names it, exactly the table a selection of its runs alone prints.
+    Every table opens with a heading that names the host it measured, so
+    a table read on its own says what it holds. With `cohorts_by_host` (a
+    selection of several hosts, `cohort.aggregate_by_host`) each host
+    prints exactly the table a selection of its runs alone prints. Only an
+    empty selection, which has no host, prints no heading.
     """
     if cohorts_by_host is None:
+        # One host: `runs_by_host` puts every row in its one group.
+        cohorts_by_host = {host: aggregate for host in runs_by_host(runs)}
+    if not cohorts_by_host:
         return _cohort_table(runs, aggregate)
     return "\n".join(
         f"## {_table_cell(HOST_LABELS.get(host, host))}\n\n"

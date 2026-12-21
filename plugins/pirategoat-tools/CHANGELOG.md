@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A file read through a short pipe run by itself (`nl file | sed -n ...`, `cat file | head`) now counts as a read when the command's output shows the reader did not fail.
 - A shell `grep` or `rg` that finds nothing is no longer counted as a tool failure; it is listed as a search miss, which shows on Codex runs, where every search goes through the shell.
 - `review_run_metrics.py` summarises Claude Code and Codex runs separately when a selection holds both.
+- Every `review_run_metrics.py` table now opens with a heading that names the host it measured.
 
 ### Fixed
 

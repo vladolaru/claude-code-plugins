@@ -21,6 +21,10 @@ from analysis.review_metrics import cohort as cohort_module
 from helpers.pipeline_process import init_bare_repo
 from review import pipeline_contract, run_paths, telemetry_share
 
+# A table opens with its host heading and a blank line; its column header
+# is the line after them.
+_TABLE_HEADER = 2
+
 TESTS_DIR = Path(__file__).resolve().parent.parent
 PLUGIN_ROOT = TESTS_DIR.parent
 TELEMETRY_SCRIPT_PATH = PLUGIN_ROOT / "scripts" / "review" / "telemetry.py"
@@ -4984,7 +4988,7 @@ class TestInlineDiffLines:
             [measure_run(_manifest("run-1"), Path("/nonexistent"),
                          include_transcripts=False)],
             {},
-        ).splitlines()[0]
+        ).splitlines()[_TABLE_HEADER]
         assert header.split("|")[6].strip() == "Inline diff lines"
 
 
@@ -5246,27 +5250,24 @@ class TestCohortPerHost:
         )
         assert report["aggregate"]["usage"]["complete_totals"] == _usage(500)
 
-    def test_the_table_prints_each_host_as_its_own_selection(
+    def test_the_table_names_each_host_above_its_own_selection(
         self, monkeypatch, tmp_path
     ):
-        def selection(name, hosts):
-            directory = tmp_path / name
-            rows = json.loads(self._report(monkeypatch, directory, hosts))["runs"]
-            table = self._report(monkeypatch, directory, hosts, "table")
-            return rows, table
+        """Every table says which host it measured, a selection of one
+        host included; several hosts print one such table each."""
+        def table(name, hosts):
+            return self._report(monkeypatch, tmp_path / name, hosts, "table")
 
-        def block(rows, host):
-            runs = [run for run in rows if run["host"] == host]
-            return format_table(runs, aggregate_cohort(runs))
+        claude = table("claude", ["claude", None, "claude"])
+        codex = table("codex", ["codex", "codex"])
 
-        rows, table = selection("mixed", ["claude", "codex", "claude", "codex"])
-        assert table == (
-            "## Claude Code\n\n" + block(rows, "claude")
-            + "\n## Codex\n\n" + block(rows, "codex")
-        )
-
-        rows, table = selection("single", ["claude", None, "claude"])
-        assert table == format_table(rows, aggregate_cohort(rows))
+        assert claude.startswith("## Claude Code\n\n| Run ID")
+        assert codex.startswith("## Codex\n\n| Run ID")
+        first, second = table(
+            "mixed", ["claude", "codex", None, "codex", "claude"]
+        ).split("\n## ")
+        assert first.startswith("## Claude Code\n\n| Run ID") and "Runs: 3;" in first
+        assert second.startswith("Codex\n\n| Run ID") and "Runs: 2;" in second
 
     def test_one_cohort_refuses_the_counted_runs_of_two_hosts(self, monkeypatch, tmp_path):
         """No total adds one host's runs to another's, through the package
@@ -7125,7 +7126,7 @@ class TestBudgetUtilizationRendering:
 
         header, _, measured_row, unmeasured_row = format_table(
             [measured, unmeasured], {"runs": 2, "transcript_runs": 0}
-        ).splitlines()[:4]
+        ).splitlines()[_TABLE_HEADER:_TABLE_HEADER + 4]
         budget_column = [cell.strip() for cell in header.split("|")].index("Budget util")
 
         assert measured_row.split("|")[budget_column].strip() == "median 40% (12–78%)"
@@ -7789,7 +7790,7 @@ class TestFormattingAndCli:
         )
 
         assert measured["metric_availability"]["usage"] == "missing"
-        lines = format_table([measured], aggregate_cohort([measured])).splitlines()
+        lines = format_table([measured], aggregate_cohort([measured])).splitlines()[_TABLE_HEADER:]
         headers = [cell.strip() for cell in lines[0].strip("|").split("|")]
         cells = [cell.strip() for cell in lines[2].strip("|").split("|")]
         assert dict(zip(headers, cells))["Eff In/Out (all actors)"] == "—"
@@ -8675,7 +8676,7 @@ class TestSynthesisAgentsRendering:
             [measure_run(_manifest("run-1"), Path("/nonexistent"),
                          include_transcripts=False)],
             {},
-        ).splitlines()[0].split("|")[9].strip() == "Recon/Critic"
+        ).splitlines()[_TABLE_HEADER].split("|")[9].strip() == "Recon/Critic"
 
     def test_unmeasured_run_renders_as_absent(self):
         measured = measure_run(

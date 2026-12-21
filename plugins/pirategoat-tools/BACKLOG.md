@@ -624,14 +624,6 @@ The Claude Code source counts a streamed response once, by its last record, beca
 **Deferred because:** three local runs, and reading run directories ties the cohort tool to directories that retention deletes.
 **Do when:** those runs are wanted in a Codex cohort, or more Codex runs from before 1.129.0 turn up.
 
-### 81. A table for a Codex-only selection names no host
-
-`review_run_metrics.py` prints a selection of one host exactly as it did before hosts were told apart: no heading and no host column. A selection of both hosts prints one block per host under a heading, but a Codex-only table cannot be told from a Claude Code one by reading it; only the JSON rows carry `host`.
-
-**Evidence:** `render.format_table()` prints the host headings only for a selection of several hosts (2026-12-21).
-**Deferred because:** keeping the single-host output unchanged was deliberate, so that the release changes nothing in a Claude Code report (40 recent runs checked).
-**Do when:** a Codex-only table is first shared or pasted, or the table's header is next revised.
-
 ### 82. A conflict row's `run.host` holds the derived host while an ordinary row keeps what its manifest recorded
 
 For a duplicate-run-id conflict, `load._duplicate_conflict()` records `run.host` as the host derived from the conflicting manifests (`contracts._run_host`) when they agree, so for manifests that recorded none it writes `claude`. An ordinary row's `run.host` keeps what its manifest recorded, None included, and carries the derived host in the row's own `host`. So `run.host` means "recorded" on one row and "derived" on another. Recording the derived host only in the row's `host`, as for every other row, would give the key one meaning.
