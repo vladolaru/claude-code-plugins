@@ -1077,8 +1077,7 @@ def _script(command) -> str:
     For a shell (`bash`, `sh`, `zsh`, by file name) given a script, the
     script: the word after the first single-dash option word that carries
     `c` (`-c`, `-lc`, `-ic`) among the option words that follow the
-    shell, the same reading `run_payload._shell_script` gives a script
-    handed to a shell. Every local rollout on 2026-12-21 records one of
+    shell. Every local rollout on 2026-12-21 records one of
     two shapes: `[shell, "-lc", script]` (342,621 commands) and
     `[shell, "-c", script]` (151). Any other argv is shell-quoted and
     joined, a bare string is taken as is (older fixtures), and anything

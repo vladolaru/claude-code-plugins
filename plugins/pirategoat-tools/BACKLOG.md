@@ -679,3 +679,11 @@ Since 1.129.0 a Codex run records no Claude model tier, so `review_metrics/sanit
 **Evidence:** the Claude Code producer records a string tier on every `agent_start` (`bootstrap.py` passes the registry tier, falling back to `""`, through `manifest_sections.recorded_model_tier`, which returns None only on Codex), so no Claude Code manifest carries a null tier (2026-12-21).
 **Deferred because:** the input cannot occur, and the fix is plumbing the host through validation and the overlay for it; raised in the 2026-12-21 review of the Codex measurement.
 **Do when:** a second producer of `agent_start` events appears, or lifecycle validation next gains a host-dependent rule.
+
+### 88. A command that only quotes the run allocator ends a run's window
+
+A run's window closes, after the run's end, at the command that allocates the next run (`run_payload._allocates_run`), recognized by a text match of `run_paths.py` followed by `allocate` or `allocate-pr-test`. A command that only quotes that invocation, such as a search for it or a commit message naming it, matches too, so the window ends there and the usage after it in the same human turn is not counted. Telling a quoted mention from an invocation needs the shell's quoting read correctly.
+
+**Evidence:** 5 commands in all local Claude Code transcripts and Codex rollouts on 2026-12-21 (3 searches, 2 commit messages), against 350 real allocations the text match recognizes (346 Claude Code, 4 Codex).
+**Deferred because:** three attempts in the 1.129.0 review rounds to read the shell quoting (shell words, command substitutions and scripts handed to a shell, single-quote masking) each lost a real invocation form, and a missed allocation folds the next run into this one with its usage marked complete, which is worse than the cut this limit causes.
+**Do when:** a run's window is seen cut by such a command in a real measurement, or a shell parser becomes available to the analysis tools.

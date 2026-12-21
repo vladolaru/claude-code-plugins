@@ -577,140 +577,26 @@ def _run_settled(manifest: dict[str, Any]) -> bool:
 # (`_allocates_run`). Its parser has three: `allocate` (a review),
 # `allocate-pr-test` (a `/pr-test` run) and `latest`, which only finds an
 # existing directory and so allocates nothing.
-_ALLOCATOR = "run_paths.py"
-_ALLOCATE_SUBCOMMANDS = frozenset({"allocate", "allocate-pr-test"})
-# The text match `_allocates_run` keeps for a command it cannot tokenize.
 _RUN_ALLOCATION = re.compile(r"run_paths\.py[\"']?\s+allocate(?:-pr-test)?(?![\w-])")
-# How deep `_shell_words` reads scripts nested in one word.
-_MAX_SUBSTITUTION_DEPTH = 4
-# Shells, by file name, whose `-c` option takes a script (`bash -lc '...'`).
-_SHELLS = frozenset({"bash", "sh", "zsh"})
-
-
-def _shell_script(words: list[str], index: int) -> int | None:
-    """Where the script a shell at `words[index]` is given with `-c` sits:
-    the word after the first single-dash option word that carries `c`
-    (`-c`, `-lc`, `-ic`) among the option words that follow the shell;
-    None when there is none. `codex_rollout._script` reads a Codex
-    command's argv the same way; that module imports nothing from this
-    one, so the definition is stated in both."""
-    for position in range(index + 1, len(words)):
-        option = words[position]
-        if not option.startswith("-"):
-            return None
-        if not option.startswith("--") and "c" in option[1:]:
-            return position + 1 if position + 1 < len(words) else None
-    return None
-
-
-def _literal_substitutions_masked(command: str) -> str:
-    """`command` with each `$(` inside a single-quoted span written `$[`,
-    so the tokens it yields hold `$(` only where the shell runs one.
-
-    Single quotes keep everything literal; double quotes do not, so a
-    `$(` inside double quotes stays a substitution. A backslash outside
-    single quotes escapes the next character. The length is unchanged, so
-    a masked token and the token of the unmasked command line up."""
-    masked = list(command)
-    quote = None
-    index = 0
-    while index < len(command):
-        char = command[index]
-        if quote == "'":
-            if char == "'":
-                quote = None
-            elif command.startswith("$(", index):
-                masked[index + 1] = "["
-        elif char == "\\":
-            index += 1
-        elif quote == '"':
-            if char == '"':
-                quote = None
-        elif char in "'\"":
-            quote = char
-        index += 1
-    return "".join(masked)
-
-
-def _tokens(command: str) -> list[str] | None:
-    """`command`'s tokens as `_is_search_miss` reads them, or None."""
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-    lexer.commenters = ""
-    try:
-        return list(lexer)
-    except ValueError:
-        return None
-
-
-def _shell_words(command: str, depth: int = 0) -> list[str] | None:
-    """The command's shell words, or None when `shlex` cannot read it.
-
-    Tokenized as `_is_search_miss` tokenizes, `shlex` in POSIX mode with
-    `punctuation_chars=True` and no comment character, so an unquoted
-    `$(` splits off and the substitution's words are words of their own.
-    Two kinds of script stay inside one quoted word and are read again,
-    their words following that word, up to `_MAX_SUBSTITUTION_DEPTH`
-    levels: the text after a `$(` in a word that the shell runs, one not
-    inside single quotes (`"$(python3 ...)"`, but not
-    `'OUTPUT_DIR=$(python3 ...)'`; `_literal_substitutions_masked`), and
-    the script a shell named by file name in `_SHELLS` is given with its
-    `-c` option (`bash -lc 'python3 ...'`, `_shell_script`). Nothing more
-    general is read (`eval`, `ssh`, `docker exec`). A nested text that
-    cannot be read adds nothing."""
-    tokens = _tokens(command)
-    if tokens is None or depth >= _MAX_SUBSTITUTION_DEPTH:
-        return tokens
-    # Only characters inside single quotes differ, so the two token lists
-    # line up one to one.
-    masked = _tokens(_literal_substitutions_masked(command))
-    scripts = {
-        _shell_script(tokens, index)
-        for index, token in enumerate(tokens)
-        if os.path.basename(token) in _SHELLS
-    }
-    words: list[str] = []
-    for index, token in enumerate(tokens):
-        words.append(token)
-        if index in scripts:
-            words.extend(_shell_words(token, depth + 1) or [])
-        substitution = masked[index].find("$(")
-        if substitution != -1:
-            words.extend(_shell_words(token[substitution + 2:], depth + 1) or [])
-    return words
 
 
 def _allocates_run(command: object) -> bool:
     """Whether a shell command allocates a pirategoat run directory.
 
-    One rule for both sources: among the command's shell words
-    (`_shell_words`), a word whose file name is `run_paths.py` is followed
-    at once by the word `allocate` or `allocate-pr-test`. Every form the
-    commands and skills document matches, the usual one inside a command
-    substitution (`OUTPUT_DIR=$(python3 .../run_paths.py allocate ...)`);
-    a quoted mention (`rg 'run_paths.py allocate' README.md`) is one word
-    and does not, so searching for the allocator never closes a window,
-    while a script handed to a shell (`bash -lc 'python3 .../run_paths.py
-    allocate-pr-test ...'`) is read as words and does.
-    A command `shlex` cannot read keeps the text match (`_RUN_ALLOCATION`):
-    a window cut too early loses less than one that swallows the next run.
+    One rule for both sources, a text match (`_RUN_ALLOCATION`):
+    `run_paths.py`, an optional closing quote, white space, then
+    `allocate` or `allocate-pr-test` as a whole word. It recognizes every
+    allocation the commands and skills document and every one in the
+    local Claude Code transcripts and Codex rollouts, in a command
+    substitution, double-quoted, or in a script handed to `bash -lc`.
 
-    Limits, not built for:
-    - A here-document body is read as words of the command, so an
-      allocation written in one, run or not, counts.
-    - A backslash-escaped quote inside an ANSI-C string (`$'it\\'s'`) can
-      put the single-quote reading out of step, as it does for
-      `_is_search_miss`.
-    - A backtick substitution is not read.
+    Known limit: a command that only quotes the allocator's invocation,
+    such as a search for it or a commit message naming it, also ends the
+    window, so the usage after it in the same human turn is not counted.
+    Five commands in all local history did so on 2026-12-21, three
+    searches and two commit messages (BACKLOG 88).
     """
-    if not isinstance(command, str):
-        return False
-    words = _shell_words(command)
-    if words is None:
-        return _RUN_ALLOCATION.search(command) is not None
-    return any(
-        os.path.basename(word) == _ALLOCATOR and following in _ALLOCATE_SUBCOMMANDS
-        for word, following in zip(words, words[1:])
-    )
+    return isinstance(command, str) and _RUN_ALLOCATION.search(command) is not None
 
 
 # A session whose responses recorded more than one effort.

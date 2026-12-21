@@ -27,7 +27,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A run whose usage could not be measured now says why in the manifest and in the step 9 note.
 - The Codex session tools now total a thread's tokens from its per-response records, which no longer undercounts a compacted thread.
 - The Codex session tools look for rollouts under `$CODEX_HOME/sessions` when `CODEX_HOME` is set, as the Codex CLI does.
-- A command that only mentions the run allocator, such as a search for its name, no longer ends the measured window of the review that ran before it.
 
 ## [1.128.1] - 2026-12-20
 

@@ -356,41 +356,31 @@ def _documented_allocations() -> list[str]:
     ]
 
 
-def test_every_documented_allocation_allocates_a_run():
-    documented = _documented_allocations()
+_DOCUMENTED = _documented_allocations()
 
+
+def test_the_documented_allocations_cover_both_subcommands():
     # The review commands' `allocate` and the /pr-test skill's `allocate-pr-test`.
-    assert len(documented) >= 9
+    assert len(_DOCUMENTED) >= 9
     assert {"allocate", "allocate-pr-test"} <= {
-        word for line in documented for word in line.replace('"', " ").split()
+        word for line in _DOCUMENTED for word in line.replace('"', " ").split()
     }
-    assert [line for line in documented if not run_payload._allocates_run(line)] == []
 
 
 @pytest.mark.parametrize(
     "command,allocates",
     [
-        # A substitution inside double quotes is one word to the tokenizer.
-        pytest.param('OUTPUT_DIR="$(python3 /p/scripts/review/run_paths.py allocate --kind pr --target 7)"', True,
-                     id="quoted-substitution"),
-        pytest.param('cd /repo && OUTPUT_DIR=$(python3 /p/run_paths.py allocate --kind branch) && echo "$OUTPUT_DIR"',
-                     True, id="inside-a-compound-command"),
-        # The reviewer's reproduction: a search for the allocator after the run.
-        pytest.param("rg 'run_paths.py allocate' README.md", False, id="quoted-mention"),
-        pytest.param('grep -n "run_paths.py allocate-pr-test" docs/x.md', False, id="double-quoted-mention"),
-        pytest.param("python3 /p/run_paths.py latest --kind pr", False, id="the-subcommand-that-allocates-nothing"),
-        # A script handed to a shell is read as words, as a substitution is.
-        pytest.param("bash -lc 'python3 /plugin/run_paths.py allocate-pr-test --target 123'", True,
+        *(pytest.param(line, True, id=f"documented-{index}") for index, line in enumerate(_DOCUMENTED)),
+        # The reviewer's form: the allocator's path quoted inside a quoted substitution.
+        pytest.param('OUTPUT_DIR="$(python3 "$PLUGIN_ROOT/scripts/review/run_paths.py" allocate-pr-test '
+                     '--repo-root /repo --target 123)"', True, id="quoted-path-in-a-quoted-substitution"),
+        pytest.param("bash -lc 'python3 /plugin/run_paths.py allocate --kind pr --target 7'", True,
                      id="script-of-a-shell"),
-        pytest.param("""bash -c 'rg "run_paths.py allocate" README.md'""", False, id="quoted-mention-in-a-shell-script"),
-        # Single quotes keep a `$(` literal: the shell searches for this text.
-        pytest.param("""rg -F 'OUTPUT_DIR=$(python3 "/plugin/run_paths.py" "allocate")' docs/""", False,
-                     id="substitution-inside-single-quotes"),
-        pytest.param("python3 /p/run_paths.py allocated", False, id="a-longer-word"),
-        # Unbalanced quote: unreadable, so the text match stands.
-        pytest.param("python3 /p/run_paths.py allocate --target 'oops", True, id="untokenizable"),
-        pytest.param("echo 'unclosed mention of run_paths.py", False, id="untokenizable-without-the-pattern"),
+        pytest.param("python3 /p/run_paths.py allocate --kind branch --target b", True, id="allocate"),
+        pytest.param("python3 /p/run_paths.py allocate-pr-test --target 7", True, id="allocate-pr-test"),
+        pytest.param("python3 /p/run_paths.py latest --kind pr --target 7", False, id="latest"),
+        pytest.param("git status", False, id="no-allocator"),
     ],
 )
-def test_a_command_allocates_a_run_by_its_shell_words(command, allocates):
+def test_a_command_allocates_a_run_by_its_text(command, allocates):
     assert run_payload._allocates_run(command) is allocates
