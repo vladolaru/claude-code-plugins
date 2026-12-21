@@ -474,6 +474,10 @@ def _end_turn_1_with_an_error_after(*lines):
         # is written when it ends, after the capture read the file.
         pytest.param(_lines()[:-1] + [_reasoning("2026-12-20T10:20:00.000Z"), _exec_call("2026-12-20T10:20:00.200Z")],
                      {"status": "running", "ended_at": None}, False, 2, id="orchestrator-response-in-flight"),
+        # Once the run has settled no response of it is in flight: a rollout
+        # that stops mid-response was cut off.
+        pytest.param(_lines()[:-1] + [_reasoning("2026-12-20T10:20:00.000Z"), _exec_call("2026-12-20T10:20:00.200Z")],
+                     {}, True, 2, id="settled-run-stops-mid-response"),
         # The allocating response's reasoning is inside this run's window; its
         # record lies past the cut, with the next run.
         pytest.param(_lines() + _LAST_RESPONSE + _ALLOCATING_CALL + [_ALLOCATING_RECORD] + _ALLOCATING_COMMANDS,
@@ -545,9 +549,12 @@ def _spawn(task_name, thread_id, timestamp, started=True):
 
 def _orchestrator(spawns, lines=None):
     """An orchestrator thread (`_lines()` by default) with the spawn lines
-    inside the run's turn, before the turn ends."""
+    inside the run's turn, before its last usage record: a spawning
+    response writes its `spawn_agent` calls and then its record, so the
+    calls are model output that record covers."""
     lines = _lines() if lines is None else lines
-    return lines[:-1] + spawns + lines[-1:]
+    last_record = max(index for index, line in enumerate(lines) if '"token_usage_record"' in line)
+    return lines[:last_record] + spawns + lines[last_record:]
 
 
 def _child_turn(turn_id, minute, responses=1, body=(), end="task_complete", error=None):

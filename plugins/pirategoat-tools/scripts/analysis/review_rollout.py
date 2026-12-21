@@ -178,10 +178,12 @@ every run whose window holds its start.
   lies past its cut (the allocating response's reasoning) is covered. A
   child whose entries stop mid-response was cut off and is flagged. The
   orchestrator's response in flight at capture time (its last turn still
-  open at the end of the rollout, the response running the step-9 or
-  step-11 capture) has no usage record yet and is not counted. A later
-  measurement of the same run, by the cohort tool, finds its record and
-  counts it.
+  open at the end of the rollout while the run is not settled, the
+  response running the step-9 or step-11 capture) has no usage record
+  yet and is not counted. A later measurement of the same run, by the
+  cohort tool, finds its record and counts it; once the run has settled
+  no response of it is in flight, so a rollout that stops mid-response
+  is flagged.
 - Effort: the `effort` of each `turn_context` in the entries the usage
   is read from (`codex_rollout.turn_efforts()`), the orchestrator's
   window or a child's entries up to its end, so the effort and the usage
@@ -457,15 +459,18 @@ def _usage_short(
 
 
 def _slice(
-    entries: list[dict[str, Any] | None], start: int, end: int, settled: bool
+    entries: list[dict[str, Any] | None], start: int, end: int, still_written: bool
 ) -> tuple[list[dict[str, Any]], bool, bool]:
     """The entries `[start, end)` of a thread, and whether they held a
-    damaged line or an entry with no usable timestamp. A damaged last line
-    of the thread is a gap only once the run is settled (this module's
-    docstring, "What is counted")."""
+    damaged line or an entry with no usable timestamp.
+
+    A damaged last line of the thread is forgiven only while the thread
+    is `still_written`, because then it is the line being written: while
+    the run is not settled (this module's docstring, "What is
+    counted")."""
     last = len(entries) - 1
     parse_gap = any(
-        entries[index] is None and (settled or index != last)
+        entries[index] is None and (not still_written or index != last)
         for index in range(start, end)
     )
     bounded = [entry for entry in entries[start:end] if entry is not None]
@@ -644,9 +649,13 @@ class CodexRunSource:
         entries = list(codex_rollout.iter_own_entries(thread.path))
         self.multi_agent_version = codex_rollout.multi_agent_version(entries)
         start, end = _window_bounds(entries, window)
-        self._entries, self._parse_gap, self._time_gap = _slice(entries, start, end, self._settled)
-        # The response running a capture at step 9 or 11 has no record yet.
-        self._usage_short = _usage_short(entries, start, end, in_flight_exempt=True)
+        # While the run is not settled the rollout is still being written,
+        # and its last response may be the one running a step-9 or step-11
+        # capture, which has no record yet. Once settled, neither holds.
+        self._entries, self._parse_gap, self._time_gap = _slice(
+            entries, start, end, still_written=not self._settled
+        )
+        self._usage_short = _usage_short(entries, start, end, in_flight_exempt=not self._settled)
 
     def _candidates(self, recognized: set[str]) -> list[str]:
         """The agents a child may be: the recognized ones, and the
@@ -757,7 +766,7 @@ class CodexRunSource:
             return "missing"
         self._read_threads.add(thread_id)
         end = _child_end(entries, self._window[1])
-        bounded, parse_gap, time_gap = _slice(entries, 0, end, self._settled)
+        bounded, parse_gap, time_gap = _slice(entries, 0, end, still_written=not self._settled)
         if child.forked_from_id is not None:
             self._warn({"code": "agent_forked_context", "agent": dispatch.agent})
         # Never exempt: a child's entries stopping mid-response were cut off.
