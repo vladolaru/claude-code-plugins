@@ -46,9 +46,8 @@ def _session_source(host: str):
     long-lived process may already hold another checkout's or version's
     module under that name: an incompatible one would disable transcript
     metrics, a compatible stale one would measure with other semantics.
-    `measure.py` takes the entry point from here and `cohort.py` a run's
-    expected-exit categories, so each reads the same module object, and a
-    cohort sweep loads each source once, not once per run.
+    `measure.py` takes the entry point from here, so a cohort sweep loads
+    each source once, not once per run.
     """
     module_name = _SESSION_SOURCES[host][0]
     return _load_exact_path_module(
