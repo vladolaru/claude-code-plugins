@@ -87,7 +87,7 @@ Where the hosts differ:
 | A subagent's entries | Its transcript inside the run window | Its own entries (a forked child's copy of its parent's history is skipped), up to the first of its turns that started after `run.ended_at`. A child whose history is not `paginated`, or a fork that does not record where its own entries start, is an unmeasured row (`agent_transcript_missing`) |
 | Effort | `effort` on each assistant record | `effort` on each `turn_context` |
 | Command output | The tool result's text | `aggregated_output`; none at or above 65,536 bytes, where the host cut it |
-| Other tools | `Read`, `Write`, `Edit` and the rest under their own names | `apply_patch`, MCP and web-search items as calls with no input, reported as `Other` in a failure row |
+| Other tools | `Read`, `Write`, `Edit` and the rest under their own names | `apply_patch`, MCP and web-search items as calls with no input, reported as `Other` in a failure row; an MCP item is named `mcp__<server>__<tool>`, as on Claude Code, so a later success recovers a failure only on the same tool |
 | Warning codes of its own | None | `agent_forked_context` (the child started with the orchestrator's history; it is still measured from its own entries) and `agent_nested_subagent_unmeasured` (the child spawned children whose rollouts are not read, so the subagent half reads `partial`) |
 
 How each host's usage record becomes a usage map:

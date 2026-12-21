@@ -363,6 +363,32 @@ def test_each_tool_item_is_a_call_and_a_failed_one_a_failure_row(tmp_path):
 
 
 @pytest.mark.parametrize(
+    "later,recovered",
+    [
+        pytest.param({"server": "linear", "tool": "get_issue"}, True, id="same-tool"),
+        pytest.param({"server": "linear", "tool": "list_issues"}, False, id="another-tool-on-the-same-server"),
+        pytest.param({"server": "github", "tool": "get_issue"}, False, id="the-same-tool-name-on-another-server"),
+    ],
+)
+def test_a_later_mcp_call_recovers_a_failure_only_on_the_same_tool(tmp_path, later, recovered):
+    """As on Claude Code, where an MCP call's name carries its server and
+    tool, which reach no payload."""
+    lines = _lines()[:-1] + [
+        item_line("McpToolCall", timestamp="2026-12-20T10:20:00.000Z", status="failed",
+                  server="linear", tool="get_issue", result={"content": [], "isError": True}),
+        item_line("McpToolCall", timestamp="2026-12-20T10:20:01.000Z", status="completed",
+                  result={"content": []}, **later),
+        event_line("task_complete", timestamp="2026-12-20T10:29:00.000Z", turn_id="turn-1"),
+    ]
+
+    payload = _measure(tmp_path, lines)
+
+    [failure] = payload["tool_failures"]
+    assert (failure["tool"], failure["recovered"]) == ("Other", recovered)
+    assert "linear" not in json.dumps(payload)
+
+
+@pytest.mark.parametrize(
     "change,code,responses",
     [
         pytest.param(lambda lines: lines + [_record("resp-bad", "2026-12-20T10:28:00.000Z", input_tokens=10)],

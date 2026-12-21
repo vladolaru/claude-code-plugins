@@ -175,9 +175,11 @@ every run whose window holds its start.
   `run_payload._is_poll_outcome` recognises it, or `search_miss` when
   `run_payload._is_search_miss` does on the item's output; none
   unresolved), its repository-relative directory and its output. Each other tool item
-  (`apply_patch`, `mcp`, `web_search`) is a call under that name with an
-  empty input, reported as `Other` in a failure row, as an MCP call is on
-  Claude Code. Calls are in the order their items completed, which is
+  (`apply_patch`, `mcp__<server>__<tool>`, `web_search`) is a call under
+  that name with an empty input, reported as `Other` in a failure row, as
+  an MCP call is on Claude Code; the name is what a later success must
+  share to recover a failure (`run_payload`'s call record), so one MCP
+  tool never recovers another's failure. Calls are in the order their items completed, which is
   the order they were issued except for commands that ran side by side.
   A child's calls are read the same way.
 - Not counted: a spawn or other collaboration call (`spawn_agent`,

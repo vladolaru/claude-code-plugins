@@ -805,7 +805,7 @@ def test_other_tool_items(tmp_path):
         [
             meta_line(),
             item_line("FileChange", status="failed", changes={"/w/a.py": {"type": "update"}}),
-            item_line("McpToolCall", status="completed", result={"content": []}),
+            item_line("McpToolCall", status="completed", server="linear", tool="get_issue", result={"content": []}),
             item_line("McpToolCall", status="completed", result={"content": [], "isError": True}),
             item_line("Extension", kind="web.search", query="q"),
             item_line("Extension", kind="clock.sleep", durationMs=10),
@@ -814,7 +814,9 @@ def test_other_tool_items(tmp_path):
 
     items = [(item["name"], item["failed"]) for item in codex_rollout.other_tool_items(_own(path))]
 
-    assert items == [("apply_patch", True), ("mcp", False), ("mcp", True), ("web_search", False)]
+    assert items == [
+        ("apply_patch", True), ("mcp__linear__get_issue", False), ("mcp", True), ("web_search", False),
+    ]
 
 
 def test_spawn_requests_include_a_refused_spawn(tmp_path):

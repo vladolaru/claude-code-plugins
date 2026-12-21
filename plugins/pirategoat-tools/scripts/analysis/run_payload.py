@@ -95,9 +95,15 @@ list order. Every record carries every key:
   is Claude Code's. A shell command is `"Bash"` on every host; the file
   tools are `"Read"`, `"Write"` and `"Edit"`; `"Grep"`, `"Glob"`,
   `"Agent"` and `"Task"` are known names. Any other tool (a patch tool,
-  an MCP call, a web search) takes any short name of the source's
-  choosing: it counts in `tool_calls`, is measured as operation class
-  `other` with no target, and its failure row's tool reads `"Other"`.
+  an MCP call, a web search) takes a name of the source's choosing: it
+  counts in `tool_calls`, is measured as operation class `other` with no
+  target, and its failure row's tool reads `"Other"`, so the name itself
+  reaches no payload. With no target, the name is the whole identity
+  recovery matches on: a later success under the same name recovers an
+  earlier failure. So a source names each tool its host tells apart
+  distinctly, an MCP tool as `mcp__<server>__<tool>` (Claude Code's own
+  spelling, which the Codex source builds from the item's server and
+  tool), never one name for every tool of a kind.
   `_operation` turns the name into the operation class: `read`, `write`
   and `edit` target the file in `input["file_path"]`; a `Bash` call is
   `builder_output_attempt` when its command carries the builder envelope

@@ -1080,9 +1080,13 @@ def other_tool_items(entries) -> Iterator[dict]:
 
     - `FileChange` is `apply_patch`, failed when its `status` is `failed`
       (`completed` on 5,005 of 5,005 at CLI 0.174 and later).
-    - `McpToolCall` is `mcp`, failed when its `status` is `failed` or its
+    - `McpToolCall` is `mcp__<server>__<tool>`, Claude Code's spelling of
+      an MCP tool, from the item's `server` and `tool` (both non-empty
+      strings on 6,939 of 6,939 items to 2026-12-21), or `mcp` when either
+      is missing. It is failed when its `status` is `failed` or its
       `result.isError` is true (both, on 2 of 444 calls at CLI 0.174 and
-      later).
+      later). The name is an identity for telling one tool from another,
+      not a value to report: it carries the server's name.
     - `Extension` of kind `web.search` is `web_search`, failed when its
       `status` is `failed`; these items carried no `status` on 2026-12-20,
       so a failed search cannot be seen. Other `Extension` kinds
@@ -1094,7 +1098,8 @@ def other_tool_items(entries) -> Iterator[dict]:
         if item_type == ITEM_FILE_CHANGE:
             name = "apply_patch"
         elif item_type == ITEM_MCP:
-            name = "mcp"
+            server, tool = _text_or_none(item.get("server")), _text_or_none(item.get("tool"))
+            name = f"mcp__{server}__{tool}" if server and tool else "mcp"
             result = item.get("result")
             failed = failed or (isinstance(result, dict) and result.get("isError") is True)
         elif item_type == ITEM_EXTENSION and item.get("kind") == EXTENSION_WEB_SEARCH:
