@@ -603,6 +603,45 @@ def _shell_script(words: list[str], index: int) -> int | None:
     return None
 
 
+def _literal_substitutions_masked(command: str) -> str:
+    """`command` with each `$(` inside a single-quoted span written `$[`,
+    so the tokens it yields hold `$(` only where the shell runs one.
+
+    Single quotes keep everything literal; double quotes do not, so a
+    `$(` inside double quotes stays a substitution. A backslash outside
+    single quotes escapes the next character. The length is unchanged, so
+    a masked token and the token of the unmasked command line up."""
+    masked = list(command)
+    quote = None
+    index = 0
+    while index < len(command):
+        char = command[index]
+        if quote == "'":
+            if char == "'":
+                quote = None
+            elif command.startswith("$(", index):
+                masked[index + 1] = "["
+        elif char == "\\":
+            index += 1
+        elif quote == '"':
+            if char == '"':
+                quote = None
+        elif char in "'\"":
+            quote = char
+        index += 1
+    return "".join(masked)
+
+
+def _tokens(command: str) -> list[str] | None:
+    """`command`'s tokens as `_is_search_miss` reads them, or None."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.commenters = ""
+    try:
+        return list(lexer)
+    except ValueError:
+        return None
+
+
 def _shell_words(command: str, depth: int = 0) -> list[str] | None:
     """The command's shell words, or None when `shlex` cannot read it.
 
@@ -611,19 +650,19 @@ def _shell_words(command: str, depth: int = 0) -> list[str] | None:
     `$(` splits off and the substitution's words are words of their own.
     Two kinds of script stay inside one quoted word and are read again,
     their words following that word, up to `_MAX_SUBSTITUTION_DEPTH`
-    levels: the text after each `$(` in a word (`"$(python3 ...)"`), and
+    levels: the text after a `$(` in a word that the shell runs, one not
+    inside single quotes (`"$(python3 ...)"`, but not
+    `'OUTPUT_DIR=$(python3 ...)'`; `_literal_substitutions_masked`), and
     the script a shell named by file name in `_SHELLS` is given with its
     `-c` option (`bash -lc 'python3 ...'`, `_shell_script`). Nothing more
     general is read (`eval`, `ssh`, `docker exec`). A nested text that
     cannot be read adds nothing."""
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-    lexer.commenters = ""
-    try:
-        tokens = list(lexer)
-    except ValueError:
-        return None
-    if depth >= _MAX_SUBSTITUTION_DEPTH:
+    tokens = _tokens(command)
+    if tokens is None or depth >= _MAX_SUBSTITUTION_DEPTH:
         return tokens
+    # Only characters inside single quotes differ, so the two token lists
+    # line up one to one.
+    masked = _tokens(_literal_substitutions_masked(command))
     scripts = {
         _shell_script(tokens, index)
         for index, token in enumerate(tokens)
@@ -634,8 +673,9 @@ def _shell_words(command: str, depth: int = 0) -> list[str] | None:
         words.append(token)
         if index in scripts:
             words.extend(_shell_words(token, depth + 1) or [])
-        if "$(" in token:
-            words.extend(_shell_words(token.split("$(", 1)[1], depth + 1) or [])
+        substitution = masked[index].find("$(")
+        if substitution != -1:
+            words.extend(_shell_words(token[substitution + 2:], depth + 1) or [])
     return words
 
 
@@ -653,6 +693,14 @@ def _allocates_run(command: object) -> bool:
     allocate-pr-test ...'`) is read as words and does.
     A command `shlex` cannot read keeps the text match (`_RUN_ALLOCATION`):
     a window cut too early loses less than one that swallows the next run.
+
+    Limits, not built for:
+    - A here-document body is read as words of the command, so an
+      allocation written in one, run or not, counts.
+    - A backslash-escaped quote inside an ANSI-C string (`$'it\\'s'`) can
+      put the single-quote reading out of step, as it does for
+      `_is_search_miss`.
+    - A backtick substitution is not read.
     """
     if not isinstance(command, str):
         return False

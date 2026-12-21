@@ -383,6 +383,9 @@ def test_every_documented_allocation_allocates_a_run():
         pytest.param("bash -lc 'python3 /plugin/run_paths.py allocate-pr-test --target 123'", True,
                      id="script-of-a-shell"),
         pytest.param("""bash -c 'rg "run_paths.py allocate" README.md'""", False, id="quoted-mention-in-a-shell-script"),
+        # Single quotes keep a `$(` literal: the shell searches for this text.
+        pytest.param("""rg -F 'OUTPUT_DIR=$(python3 "/plugin/run_paths.py" "allocate")' docs/""", False,
+                     id="substitution-inside-single-quotes"),
         pytest.param("python3 /p/run_paths.py allocated", False, id="a-longer-word"),
         # Unbalanced quote: unreadable, so the text match stands.
         pytest.param("python3 /p/run_paths.py allocate --target 'oops", True, id="untokenizable"),
