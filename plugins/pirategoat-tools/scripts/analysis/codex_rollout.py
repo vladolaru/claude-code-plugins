@@ -988,7 +988,7 @@ def turn_efforts(entries) -> list[str | None]:
             turn, responded = [], False
         elif is_usage_record(entry):
             responded = True
-        elif isinstance(entry, dict) and entry.get("type") == "turn_context":
+        elif _is_turn_context(entry):
             payload = entry.get("payload")
             turn.append(_text_or_none(payload.get("effort")) if isinstance(payload, dict) else None)
     if responded:
@@ -1065,12 +1065,11 @@ def spawn_requests(entries) -> list[str]:
     """
     names = []
     for entry in entries:
-        if not isinstance(entry, dict) or entry.get("type") != "response_item":
+        found = _response_item_type(entry)
+        if found is None:
             continue
-        payload = entry.get("payload")
-        if not isinstance(payload, dict):
-            continue
-        if payload.get("type") != "function_call" or payload.get("name") != "spawn_agent":
+        kind, payload = found
+        if kind != "function_call" or payload.get("name") != "spawn_agent":
             continue
         arguments = payload.get("arguments")
         parsed = _decode(arguments) if isinstance(arguments, str) else None
