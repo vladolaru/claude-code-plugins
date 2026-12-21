@@ -36,7 +36,6 @@ sys.path.insert(0, _ANALYSIS_DIR)
 # version) would answer here; `_require_sibling` below fails this load
 # instead of letting it measure with that copy's semantics.
 from run_payload import (  # noqa: E402
-    _MAX_API_ERRORS,
     _NON_SCOPE_COMPARABLE_AGENTS,
     _REPO_REVIEWER_INSTANCE_RE,
     _allocates_run,
@@ -54,6 +53,7 @@ from run_payload import (  # noqa: E402
     _safe_token,
     _session_effort,
     _sum_usage,
+    _termination_record,
     _usage_from_counts,
     _usage_totals,
     analyze_calls,
@@ -1320,31 +1320,26 @@ def _termination(entries: Iterable[dict[str, Any]]) -> dict[str, Any]:
     top-level `isApiErrorMessage` entry with its `apiErrorStatus` and
     `error` token. Values are retained raw and counted; nothing here says
     what a value means, so a kind of failure never seen before appears as
-    a new value rather than as a clean run. Bounded, because a looping
-    error would otherwise grow the manifest without bound.
+    a new value rather than as a clean run. A reason `_safe_token` refuses
+    is left out, so it neither counts nor ends the session; the record is
+    `run_payload._termination_record`'s, bounded there.
     """
-    stop_reasons: Counter[str] = Counter()
+    stop_reasons: list[str | None] = []
     api_errors: list[dict[str, Any]] = []
-    last_stop_reason: str | None = None
     for entry in entries:
         if not isinstance(entry, dict) or entry.get("type") != "assistant":
             continue
         message = entry.get("message")
         reason = _safe_token(message.get("stop_reason")) if isinstance(message, dict) else None
         if reason is not None:
-            stop_reasons[reason] += 1
-            last_stop_reason = reason
-        if entry.get("isApiErrorMessage") is True and len(api_errors) < _MAX_API_ERRORS:
+            stop_reasons.append(reason)
+        if entry.get("isApiErrorMessage") is True:
             status = entry.get("apiErrorStatus")
             api_errors.append({
                 "status": status if isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599 else None,
                 "kind": _safe_token(entry.get("error")),
             })
-    return {
-        "stop_reasons": dict(sorted(stop_reasons.items())),
-        "api_errors": api_errors,
-        "last_stop_reason": last_stop_reason,
-    }
+    return _termination_record(stop_reasons, api_errors)
 
 
 def _usage_summary(

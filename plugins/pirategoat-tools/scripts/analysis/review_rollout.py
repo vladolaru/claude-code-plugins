@@ -292,7 +292,6 @@ import codex_rollout  # noqa: E402
 from review.pipeline_contract import codex_task_attempt  # noqa: E402
 from review.run_paths import run_tag  # noqa: E402
 from run_payload import (  # noqa: E402
-    _MAX_API_ERRORS,
     _allocates_run,
     _holds_the_run,
     _SAFE_ID,
@@ -309,6 +308,7 @@ from run_payload import (  # noqa: E402
     _safe_model,
     _safe_token,
     _session_effort,
+    _termination_record,
     _usage_from_counts,
     _usage_totals,
     analyze_calls,
@@ -667,18 +667,10 @@ def _termination(entries: list[dict[str, Any]]) -> dict[str, Any] | None:
     turns = codex_rollout.own_turns(entries)
     if not turns:
         return None
-    endings = [_safe_token(turn.ending) for turn in turns]
-    stop_reasons = Counter(ending for ending in endings if ending is not None)
-    api_errors = [
-        {"status": None, "kind": _safe_token(turn.error)}
-        for turn in turns
-        if turn.error is not None
-    ][:_MAX_API_ERRORS]
-    return {
-        "stop_reasons": dict(sorted(stop_reasons.items())),
-        "api_errors": api_errors,
-        "last_stop_reason": endings[-1],
-    }
+    return _termination_record(
+        [_safe_token(turn.ending) for turn in turns],
+        [{"status": None, "kind": _safe_token(turn.error)} for turn in turns if turn.error is not None],
+    )
 
 
 class CodexRunSource:

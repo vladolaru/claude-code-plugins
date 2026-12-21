@@ -21,6 +21,13 @@ from analysis.review_metrics import cohort as cohort_module
 from helpers.pipeline_process import init_bare_repo
 from review import pipeline_contract, run_paths, telemetry_share
 
+# Imported by name, the way the sources import it: its dataclasses need
+# the module registered in sys.modules. The module's own sys.path inserts
+# are undone afterwards.
+with pytest.MonkeyPatch.context() as mp:
+    mp.setattr(sys, "path", sys.path.copy())
+    from analysis import run_payload
+
 # A table opens with its host heading and a blank line; its column header
 # is the line after them.
 _TABLE_HEADER = 2
@@ -288,8 +295,8 @@ def test_manifest_sections_counts_reasoning_by_the_usage_maps_rule(reasoning):
 
 def test_sanitizer_token_grammar_and_error_cap_match_the_transcript_producer():
     """sanitize.py repeats review_transcript.py's _SAFE_TOKEN pattern and
-    _MAX_API_ERRORS cap rather than importing them (the standalone
-    transcript module cannot import this package). Nothing else pins the
+    run_payload.py's _MAX_API_ERRORS cap rather than importing them (the
+    session sources' base cannot import this package). Nothing else pins the
     two copies together, so a producer-side change could drift silently
     past the sanitizer that is supposed to mirror it. `manifest_sections`
     repeats the grammar for the efforts it projects, pinned here too."""
@@ -301,7 +308,7 @@ def test_sanitizer_token_grammar_and_error_cap_match_the_transcript_producer():
     spec.loader.exec_module(transcript)
 
     assert sanitize._SAFE_TOKEN.pattern == transcript._SAFE_TOKEN.pattern
-    assert sanitize._MAX_API_ERRORS == transcript._MAX_API_ERRORS
+    assert sanitize._MAX_API_ERRORS == run_payload._MAX_API_ERRORS
     assert contracts._MANIFEST_SECTIONS_CONTRACT._SAFE_TOKEN.pattern == transcript._SAFE_TOKEN.pattern
 
 

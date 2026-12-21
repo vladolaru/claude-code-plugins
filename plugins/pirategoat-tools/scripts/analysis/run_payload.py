@@ -51,7 +51,8 @@ For the author of a second source:
 What this module owns:
 
 - the interface: `SessionFacts`, `Dispatch`, `RunSource`, and the call
-  record below with its constructor `_call_record`;
+  record below with its constructor `_call_record`, and `termination`'s
+  constructor `_termination_record`;
 - `analyze_calls()`, which measures one session's call records, with
   what it calls: the operation class and target hash (`_operation`,
   `_file_target`, `_opaque_target`), the builder envelope
@@ -219,7 +220,8 @@ rest of the result is `tool_calls`, `unresolved_calls`, `tool_failures`
 [{"status": int | None, "kind": token | None}], "last_stop_reason":
 token | None}`: how the session ended in its host's own words, each
 token kept only when `_safe_token` accepts it, and at most
-`_MAX_API_ERRORS` errors. It is None for a dispatch whose source cannot
+`_MAX_API_ERRORS` errors; a source builds it with `_termination_record()`.
+It is None for a dispatch whose source cannot
 tell how it ended; the row then carries None and raises no
 `agent_api_error`. The assembly also drops it from a row whose session
 had a parse or time gap, since a cut-off record would read as a clean
@@ -651,6 +653,28 @@ def _session_effort(values: Iterable[object]) -> str | None:
     if not recorded:
         return None
     return recorded.pop() if len(recorded) == 1 else MIXED_EFFORT
+
+
+def _termination_record(
+    stop_reasons: list[str | None], api_errors: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """A session's `termination` (this module's docstring) from its stop
+    reasons in the order it recorded them, each already passed through
+    `_safe_token`, and its API errors in order.
+
+    `stop_reasons` counts the reasons, a None left out, sorted by token;
+    `last_stop_reason` is the last one given, None included, and None when
+    none was given; `api_errors` keeps the first `_MAX_API_ERRORS`, because
+    a looping error would otherwise grow the manifest without bound. Which
+    reasons a source gives is its own: the Claude source leaves out a
+    record whose reason `_safe_token` refused, the Codex source gives one
+    per turn.
+    """
+    return {
+        "stop_reasons": dict(sorted(Counter(reason for reason in stop_reasons if reason is not None).items())),
+        "api_errors": api_errors[:_MAX_API_ERRORS],
+        "last_stop_reason": stop_reasons[-1] if stop_reasons else None,
+    }
 
 
 def _opaque_target(value: object) -> str:
