@@ -125,7 +125,7 @@ thread by position, with the manifest's bounds deciding where:
   A turn an agent started (a subagent's notification, `initiating_agent_path`
   `/root`) is part of the run and closes nothing.
 - After `run.ended_at` it also closes at a command that allocates
-  another run (`run_payload._RUN_ALLOCATION`), and earlier still, at the
+  another run (`run_payload._allocates_run`), and earlier still, at the
   first tool call of the response that issued that command
   (`_allocating_response_start`), since that response is the next run's.
   No field ties a command to its response (`codex_rollout.is_tool_call`
@@ -267,7 +267,7 @@ from review.pipeline_contract import codex_task_attempt  # noqa: E402
 from review.run_paths import run_tag  # noqa: E402
 from run_payload import (  # noqa: E402
     _MAX_API_ERRORS,
-    _RUN_ALLOCATION,
+    _allocates_run,
     _SAFE_ID,
     Dispatch,
     SessionFacts,
@@ -361,7 +361,7 @@ def _starts_a_human_turn(entry: dict[str, Any]) -> bool:
 
 def _allocates_a_run(entry: dict[str, Any]) -> bool:
     return any(
-        _RUN_ALLOCATION.search(command["script"])
+        _allocates_run(command["script"])
         for command in codex_rollout.commands([entry])
     )
 

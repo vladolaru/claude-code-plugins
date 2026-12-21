@@ -338,3 +338,48 @@ def test_a_base_module_from_another_directory_fails_the_readers_load(tmp_path, m
     # The guard's own wording, which Python's "cannot import name" never uses.
     with pytest.raises(ImportError, match=r"run_payload was loaded from \S*other-checkout"):
         spec.loader.exec_module(importlib.util.module_from_spec(spec))
+
+
+PLUGIN_ROOT = Path(__file__).resolve().parents[2]
+
+
+def _documented_allocations() -> list[str]:
+    """Every allocator line the commands and skills, both hosts', tell an
+    orchestrator to run."""
+    paths = [*PLUGIN_ROOT.glob("commands/*.md"), *PLUGIN_ROOT.glob("skills/*/SKILL.md"),
+             *PLUGIN_ROOT.glob("codex-skills/*/SKILL.md")]
+    return [
+        line.strip()
+        for path in sorted(paths)
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if "run_paths.py" in line and " allocate" in line
+    ]
+
+
+def test_every_documented_allocation_allocates_a_run():
+    documented = _documented_allocations()
+
+    assert len(documented) >= 9
+    assert [line for line in documented if not run_payload._allocates_run(line)] == []
+
+
+@pytest.mark.parametrize(
+    "command,allocates",
+    [
+        # A substitution inside double quotes is one word to the tokenizer.
+        pytest.param('OUTPUT_DIR="$(python3 /p/scripts/review/run_paths.py allocate --kind pr --target 7)"', True,
+                     id="quoted-substitution"),
+        pytest.param('cd /repo && OUTPUT_DIR=$(python3 /p/run_paths.py allocate --kind branch) && echo "$OUTPUT_DIR"',
+                     True, id="inside-a-compound-command"),
+        # The reviewer's reproduction: a search for the allocator after the run.
+        pytest.param("rg 'run_paths.py allocate' README.md", False, id="quoted-mention"),
+        pytest.param('grep -n "run_paths.py allocate-pr-test" docs/x.md', False, id="double-quoted-mention"),
+        pytest.param("python3 /p/run_paths.py list --allocate", False, id="another-subcommand"),
+        pytest.param("python3 /p/run_paths.py allocated", False, id="a-longer-word"),
+        # Unbalanced quote: unreadable, so the text match stands.
+        pytest.param("python3 /p/run_paths.py allocate --target 'oops", True, id="untokenizable"),
+        pytest.param("echo 'unclosed mention of run_paths.py", False, id="untokenizable-without-the-pattern"),
+    ],
+)
+def test_a_command_allocates_a_run_by_its_shell_words(command, allocates):
+    assert run_payload._allocates_run(command) is allocates

@@ -62,7 +62,7 @@ What this module owns:
   and `EXPECTED_EXIT_CATEGORIES`;
 - the run window (`_run_window`, `_aware_timestamp`), whether the run is
   over (`_run_settled`), the run-allocation
-  pattern (`_RUN_ALLOCATION`), the shell's repository-relative directory
+  rule (`_allocates_run`), the shell's repository-relative directory
   (`_repo_relative_cwd`), the step timeline (`_manifest_step_timeline`,
   `usage_by_step()`);
 - usage: the per-step attribution (`usage_by_step()`) and the model-name
@@ -558,11 +558,63 @@ def _run_settled(manifest: dict[str, Any]) -> bool:
 
 # Every pirategoat run (a review, a branch review, an iterative review, a
 # runtime test) gets its directory from one of these two `run_paths.py`
-# commands, issued by the orchestrator before the run's first step. The
-# match is on the command's text, which the one-line form the commands and
-# the skill document always satisfies; a form it misses leaves the window
-# closing at the next human prompt, as before.
+# subcommands, issued by the orchestrator before the run's first step
+# (`_allocates_run`).
+_ALLOCATOR = "run_paths.py"
+_ALLOCATE_SUBCOMMANDS = frozenset({"allocate", "allocate-pr-test"})
+# The text match `_allocates_run` keeps for a command it cannot tokenize.
 _RUN_ALLOCATION = re.compile(r"run_paths\.py[\"']?\s+allocate(?:-pr-test)?(?![\w-])")
+# How deep `_shell_words` reads command substitutions nested in one word.
+_MAX_SUBSTITUTION_DEPTH = 4
+
+
+def _shell_words(command: str, depth: int = 0) -> list[str] | None:
+    """The command's shell words, or None when `shlex` cannot read it.
+
+    Tokenized as `_is_search_miss` tokenizes, `shlex` in POSIX mode with
+    `punctuation_chars=True` and no comment character, so an unquoted
+    `$(` splits off and the substitution's words are words of their own.
+    A substitution inside a double-quoted word (`"$(python3 ...)"`) stays
+    in that word, so the text after each `$(` in a word is read again, up
+    to `_MAX_SUBSTITUTION_DEPTH` levels; a nested text that cannot be read
+    adds nothing."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.commenters = ""
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    words: list[str] = []
+    for token in tokens:
+        words.append(token)
+        if "$(" in token and depth < _MAX_SUBSTITUTION_DEPTH:
+            inner = _shell_words(token.split("$(", 1)[1], depth + 1)
+            words.extend(inner or [])
+    return words
+
+
+def _allocates_run(command: object) -> bool:
+    """Whether a shell command allocates a pirategoat run directory.
+
+    One rule for both sources: among the command's shell words
+    (`_shell_words`), a word whose file name is `run_paths.py` is followed
+    at once by the word `allocate` or `allocate-pr-test`. Every form the
+    commands and skills document matches, the usual one inside a command
+    substitution (`OUTPUT_DIR=$(python3 .../run_paths.py allocate ...)`);
+    a quoted mention (`rg 'run_paths.py allocate' README.md`) is one word
+    and does not, so searching for the allocator never closes a window.
+    A command `shlex` cannot read keeps the text match (`_RUN_ALLOCATION`):
+    a window cut too early loses less than one that swallows the next run.
+    """
+    if not isinstance(command, str):
+        return False
+    words = _shell_words(command)
+    if words is None:
+        return _RUN_ALLOCATION.search(command) is not None
+    return any(
+        os.path.basename(word) == _ALLOCATOR and following in _ALLOCATE_SUBCOMMANDS
+        for word, following in zip(words, words[1:])
+    )
 
 
 # A session whose responses recorded more than one effort.

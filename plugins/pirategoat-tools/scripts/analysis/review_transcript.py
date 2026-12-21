@@ -39,7 +39,7 @@ from run_payload import (  # noqa: E402
     _MAX_API_ERRORS,
     _NON_SCOPE_COMPARABLE_AGENTS,
     _REPO_REVIEWER_INSTANCE_RE,
-    _RUN_ALLOCATION,
+    _allocates_run,
     _SAFE_ID,
     Dispatch,
     SessionFacts,
@@ -318,7 +318,7 @@ def _allocates_a_run(entry: dict[str, Any]) -> bool:
             continue
         tool_input = block.get("input")
         command = tool_input.get("command") if isinstance(tool_input, dict) else None
-        if isinstance(command, str) and _RUN_ALLOCATION.search(command):
+        if _allocates_run(command):
             return True
     return False
 
