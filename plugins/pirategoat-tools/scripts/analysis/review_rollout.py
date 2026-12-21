@@ -119,7 +119,9 @@ thread by position, with the manifest's bounds deciding where:
   or before `run.started_at`. Both manifest bounds are written inside
   pipeline subprocesses, so the turn that triggered the run, and the
   run-directory allocation it issued, come a little before
-  `started_at`. With no such turn it opens at the thread's first entry.
+  `started_at`. With no such turn it opens at the thread's first entry,
+  unless the thread's first turn is a human turn after the run's end:
+  that thread holds none of the run (`invalid_run_window`).
 - It closes at the `task_started` of the first human turn that started
   after `run.ended_at` (after `started_at` while the run has no end).
   A turn an agent started (a subagent's notification, `initiating_agent_path`
@@ -398,18 +400,25 @@ def _window_bounds(
         for index, entry in enumerate(entries)
         if entry is not None
     ]
-    start = 0
+    opening = None
     for index, entry, ts in stamped:
         if ts is not None and ts <= started_at and _starts_a_human_turn(entry):
-            start = index
+            opening = index
+    # With no human turn at or before the run's start (a CLI before 0.162.0
+    # attributes no turn) the window opens at the thread's first entry.
+    start = opening if opening is not None else 0
     closes_after = ended_at if ended_at is not None else started_at
     # The last entry at or before the run's end: an allocation's cut never
     # reaches back past it.
     floor = start
     for index, entry, ts in stamped:
-        if index <= start or ts is None:
+        if (opening is not None and index <= opening) or ts is None:
             continue
         if ts > closes_after and _starts_a_human_turn(entry):
+            if opening is None and not codex_rollout.own_turns(entries[:index]):
+                # The thread's first turn is a human turn after the run's
+                # end: it holds none of the run, not even its metadata line.
+                return start, start
             return start, index
         if ended_at is not None and ts <= ended_at:
             floor = index

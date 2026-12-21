@@ -186,6 +186,10 @@ def test_snapshot_usage_maps_codex_counters_to_the_payloads_keys():
         # entry from the run's start, like a thread that ends before it.
         pytest.param(_lines()[:6] + [turn_started("turn-2", timestamp="2026-12-20T11:00:00.000Z")], {},
                      "invalid_run_window", id="no-entry-from-the-runs-start-in-its-window"),
+        # The thread's first human turn comes after the run's end: no turn
+        # opens the window, and that turn closes it before any entry.
+        pytest.param(_lines(), {"started_at": "2026-12-20T08:00:00+00:00", "ended_at": "2026-12-20T08:30:00+00:00"},
+                     "invalid_run_window", id="the-first-human-turn-is-after-the-runs-end"),
         pytest.param(_lines(history_mode="legacy"), {}, "unsupported_history_mode", id="legacy-history"),
         pytest.param([meta_line("2026-12-20T09:00:00.000Z", id=THREAD, session_id=THREAD, history_mode="paginated",
                                 forked_from_id="019b4a5c-0000-7000-8000-0000000000ee")] + _lines()[1:],
