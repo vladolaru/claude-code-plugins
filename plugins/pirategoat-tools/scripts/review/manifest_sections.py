@@ -192,6 +192,28 @@ _REASONING_USAGE_FIELD = "reasoning_output_tokens"
 # value outside it is not projected. Pinned by
 # `test_sanitizer_token_grammar_and_error_cap_match_the_transcript_producer`.
 _SAFE_TOKEN = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+# The one compound reason a usage snapshot records: `usage_snapshot.main()`'s
+# `capture_failed:<exception class name>` for a capture that raised outside
+# `measure_run`. A class name is a Python identifier, not a `_SAFE_TOKEN`
+# (`KeyError`), so it has a grammar of its own.
+_CAPTURE_FAILED_REASON = re.compile(r"^capture_failed:[A-Za-z_][A-Za-z0-9_]{0,63}$")
+
+
+def safe_usage_reason(value: Any) -> Optional[str]:
+    """Why a usage snapshot measured nothing, or None.
+
+    A reason is a code, never text: a `_SAFE_TOKEN` (`rollout_not_found`,
+    `manifest_unavailable` and the rest) or a `capture_failed:` reason.
+    Judged by grammar, not by a list of reasons, so a new reason a source
+    adds passes without a second copy here. Anything else read from a
+    snapshot is None: the manifest and the run's own notes are the upload
+    surface, and a free-form string would carry whatever it holds there.
+    """
+    if not isinstance(value, str):
+        return None
+    if _SAFE_TOKEN.fullmatch(value) or _CAPTURE_FAILED_REASON.fullmatch(value):
+        return value
+    return None
 
 
 def _read_json_path(path: str) -> Optional[dict]:
@@ -1432,9 +1454,10 @@ def build_usage_manifest(output_dir: str) -> Optional[dict]:
     orchestrator half is still partial, from an unresolved tool call.
     Without the flag a reader cannot tell those two runs apart.
 
-    `reason` is the snapshot's own word for why nothing was measured
+    `reason` is the snapshot's own code for why nothing was measured
     (`manifest_unavailable`, a transcript reason, and so on), None when the
-    snapshot measured something or predates the key.
+    snapshot measured something, predates the key, or records a string
+    that is not a reason code (`safe_usage_reason`).
 
     `orchestrator_effort` and each row's `effort` are the reasoning effort
     the session's responses ran at: one token, `mixed`, or None when none
@@ -1527,7 +1550,7 @@ def build_usage_manifest(output_dir: str) -> Optional[dict]:
             "subagents": state("subagents"),
             "orchestrator": state("orchestrator"),
         },
-        "reason": reason if isinstance(reason, str) else None,
+        "reason": safe_usage_reason(reason),
         "agents_measured": {
             "measured": safe_nonnegative_int(counts.get("measured")),
             "expected": safe_nonnegative_int(counts.get("expected")),

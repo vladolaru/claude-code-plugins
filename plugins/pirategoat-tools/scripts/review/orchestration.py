@@ -977,8 +977,10 @@ def _reconciliation_verification(output_dir, read):
     cannot replace or reproject the durable usage snapshot. Missing evidence
     stays unmeasured; measured zero reads is unverified, never a save gate.
     An unmeasured count carries the candidate snapshot's `reason` (None
-    when the snapshot gave none or could not be read), so the step-9 note
-    can say why.
+    when the snapshot gave none, gave one that is not a reason code
+    (`manifest_sections.safe_usage_reason`), or could not be read), so the
+    step-9 note can say why; the state reaches the review record, the
+    critic's prompt and the manifest's `outcome`.
     """
     verified = None
     if read.status == critic_adjustments.FINDINGS_READ_OK:
@@ -1006,12 +1008,14 @@ def _reconciliation_verification(output_dir, read):
             if isinstance(row, dict) and row.get("agent") == synthesis_lifecycle.RECONCILIATOR:
                 reads = manifest_sections.safe_nonnegative_int(row.get("repository_reads"))
     status = "unmeasured" if reads is None else "unverified" if reads == 0 else "verified"
-    reason = snapshot.get("reason") if isinstance(snapshot, dict) else None
+    reason = manifest_sections.safe_usage_reason(
+        snapshot.get("reason") if isinstance(snapshot, dict) else None
+    )
     return {
         "verified_concern_count": verified,
         "repository_reads": reads,
         "status": status,
-        "reason": reason if status == "unmeasured" and isinstance(reason, str) else None,
+        "reason": reason if status == "unmeasured" else None,
     }
 
 

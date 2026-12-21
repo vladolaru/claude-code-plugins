@@ -3575,8 +3575,16 @@ class TestUsageManifest:
 
     @pytest.mark.parametrize(
         "reason, projected",
-        [("rollout_not_found", "rollout_not_found"), (None, None)],
-        ids=["recorded", "absent"],
+        [
+            ("rollout_not_found", "rollout_not_found"),
+            (None, None),
+            # The one compound reason, a crashed capture's exception type.
+            ("capture_failed:KeyError", "capture_failed:KeyError"),
+            # The manifest is the upload surface: anything else is not a reason.
+            ("token usage for /Users/someone/private-repo", None),
+            ("capture_failed:not a type name", None),
+        ],
+        ids=["recorded", "absent", "capture-failed", "free-form-text", "capture-failed-free-form"],
     )
     def test_the_reason_usage_went_unmeasured_is_carried(
         self, mod, tmp_path, reason, projected

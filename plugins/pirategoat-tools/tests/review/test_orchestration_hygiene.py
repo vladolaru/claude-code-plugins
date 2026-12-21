@@ -97,19 +97,24 @@ class TestStepNineReconciliationVerification:
         assert result["repository_reads"] is None
 
     @pytest.mark.parametrize(
-        "reads, reason",
-        [(None, "rollout_not_found"), (2, None)],
-        ids=["unmeasured", "measured"],
+        "reads, recorded, reason",
+        [
+            (None, "rollout_not_found", "rollout_not_found"),
+            (2, "rollout_not_found", None),
+            # The state reaches the record, the critic and the manifest.
+            (None, "reads for /Users/someone/private-repo", None),
+        ],
+        ids=["unmeasured", "measured", "free-form-text"],
     )
     def test_an_unmeasured_count_carries_the_snapshot_reason(
-        self, tmp_path, monkeypatch, reads, reason
+        self, tmp_path, monkeypatch, reads, recorded, reason
     ):
         """Only an unmeasured count has a reason to give; a measured one
         never inherits the snapshot's."""
         rows = [] if reads is None else [
             {"agent": "review-reconciliator", "repository_reads": reads}
         ]
-        snapshot = {"schema": 1, "reason": "rollout_not_found", "subagent_usage": rows}
+        snapshot = {"schema": 1, "reason": recorded, "subagent_usage": rows}
         monkeypatch.setattr(orchestration_mod, "_run_subprocess",
                             lambda cmd, cwd=None, timeout=60: (json.dumps(snapshot), True))
         result = orchestration_mod._reconciliation_verification(str(tmp_path), self._read_ok(1))
