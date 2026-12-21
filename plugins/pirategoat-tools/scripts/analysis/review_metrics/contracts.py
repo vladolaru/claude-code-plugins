@@ -34,9 +34,13 @@ def _session_source(host: str):
     through `run_payload`, so a process that measures runs of both hosts
     builds every payload with one `run_payload` module, and each importer
     refuses a base module loaded from another directory with an
-    ImportError (`_require_sibling`). `usage_maps` is the exception to the
-    laziness: it is also loaded eagerly below, so a `usage_maps.py` that
-    cannot load fails the tool.
+    ImportError (`_require_sibling`). So a shared base that cannot load
+    (`run_payload`, `shell_reads`) fails both sources, and every host's
+    runs read `transcript_analysis_failed`; only a source, or
+    `codex_rollout`, which the Codex source alone imports, fails one
+    host. `usage_maps` is the exception to the laziness: it is also
+    loaded eagerly below, so a `usage_maps.py` that cannot load fails the
+    tool.
 
     By exact path, not an ambient `import review_transcript`, because a
     long-lived process may already hold another checkout's or version's

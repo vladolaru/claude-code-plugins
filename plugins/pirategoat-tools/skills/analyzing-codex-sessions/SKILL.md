@@ -77,7 +77,7 @@ Discovery is a line-1 scan over a date window. Read the first line of each rollo
 
 Measured on a machine with 10,162 rollouts (2,069 of them in a single month): one month of line-1 scanning costs ~5.3s wall, and a full-history scan extrapolates to ~25s. A few days is sub-second. That is why the bundled scripts take `--since` in days and default it to 7 rather than maintaining a persistent index — the date partitioning already makes recent queries cheap, and an index would buy a staleness story to solve a problem that mostly does not exist.
 
-**Only finished sessions are trustworthy.** A rollout belonging to a live session is still being appended to while you read it, so any count you take from it is a count as of some arbitrary moment. The bundled scripts skip rollouts touched in the last 5 minutes; `--include-active` overrides that, with no consistency guarantee.
+**Only finished sessions are trustworthy.** A rollout belonging to a live session is still being appended to while you read it, so any count you take from it is a count as of some arbitrary moment. The bundled scripts skip subagent rollouts touched in the last 5 minutes and keep a live root, flagged, so its finished subagents stay reachable; `--include-active` keeps everything, with no consistency guarantee.
 
 When the scan finds a rollout whose lineage cannot be determined — because `source` has an unexpected shape, or the file is truncated — treat it as a root thread and note it rather than dropping it.
 
