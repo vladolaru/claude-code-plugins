@@ -968,9 +968,28 @@ def _aggregate_usage_shares(
     }
 
 
+def _row_host(run: dict[str, Any]) -> str:
+    """The host that ran a row: its own `host` (`measure_run`), Claude
+    Code for a row without one."""
+    return run.get("host", HOST_CLAUDE)
+
+
 def aggregate_cohort(runs: Iterable[dict[str, Any]]) -> dict[str, Any]:
-    """Aggregate a measured cohort without treating unavailable data as zero."""
+    """Aggregate a measured cohort without treating unavailable data as zero.
+
+    The rows it counts must be of one host (`_row_host`), because no total
+    may add one host's runs to another's; rows of several raise
+    `ValueError`, and `aggregate_by_host` is the function for them. A
+    duplicate-run-id conflict row is not counted, so its host does not
+    matter.
+    """
     run_list = [run for run in runs if not _is_duplicate_conflict(run)]
+    hosts = sorted({_row_host(run) for run in run_list})
+    if len(hosts) > 1:
+        raise ValueError(
+            f"aggregate_cohort counts one host's runs, got {', '.join(hosts)}; "
+            "call aggregate_by_host for runs of several hosts"
+        )
     availability = {
         family: _availability_counts(run_list, family)
         for family in _AVAILABILITY_FAMILIES
@@ -1052,7 +1071,7 @@ def runs_by_host(runs: Iterable[dict[str, Any]]) -> dict[str, list[dict[str, Any
     """The runs grouped by the host that ran them, hosts in name order,
     each group in the order the runs came.
 
-    The host is the row's own `host` (`measure_run`; a row without one
+    The host is the row's own `host` (`_row_host`; a row without one
     reads as Claude Code), so a Codex run made before `run.host` existed
     lands with the Claude Code runs (and is read unmeasured there).
 
@@ -1065,16 +1084,12 @@ def runs_by_host(runs: Iterable[dict[str, Any]]) -> dict[str, list[dict[str, Any
     `load._duplicate_conflict`).
     """
     run_list = list(runs)
-
-    def host(run: dict[str, Any]) -> str:
-        return run.get("host", HOST_CLAUDE)
-
-    counted = sorted({host(run) for run in run_list if not _is_duplicate_conflict(run)})
+    counted = sorted({_row_host(run) for run in run_list if not _is_duplicate_conflict(run)})
     if not counted:
-        return {host(run_list[0]): run_list} if run_list else {}
+        return {_row_host(run_list[0]): run_list} if run_list else {}
     groups: dict[str, list[dict[str, Any]]] = {name: [] for name in counted}
     for run in run_list:
-        name = host(run)
+        name = _row_host(run)
         groups[name if name in groups else counted[0]].append(run)
     return groups
 

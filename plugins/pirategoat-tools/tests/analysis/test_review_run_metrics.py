@@ -5268,6 +5268,22 @@ class TestCohortPerHost:
         rows, table = selection("single", ["claude", None, "claude"])
         assert table == format_table(rows, aggregate_cohort(rows))
 
+    def test_one_cohort_refuses_the_counted_runs_of_two_hosts(self, monkeypatch, tmp_path):
+        """No total adds one host's runs to another's, through the package
+        API too; a conflict row is not counted, so its host does not count."""
+        mixed = json.loads(self._report(monkeypatch, tmp_path / "mixed", ["claude", "codex"]))["runs"]
+        single = json.loads(self._report(monkeypatch, tmp_path / "single", ["claude"]))["runs"]
+        conflict = {
+            "status": "duplicate_run_id_conflict",
+            "warnings": ["duplicate_run_id_conflict"],
+            "host": "codex",
+        }
+
+        with pytest.raises(ValueError, match="aggregate_by_host"):
+            _mod.aggregate_cohort(mixed)
+        assert _mod.aggregate_cohort(single + [conflict])["runs"] == 1
+        assert _mod.aggregate_by_host(mixed)[0] is None
+
     def test_a_conflict_between_codex_manifests_stays_a_codex_row(self, tmp_path):
         """A conflict row measures neither host, so it never makes a
         selection mixed, and it reads as the host its manifests agree on."""
