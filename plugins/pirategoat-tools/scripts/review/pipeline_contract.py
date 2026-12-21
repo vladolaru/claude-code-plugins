@@ -113,6 +113,12 @@ def agent_effort(agent_name):
     `reasoning_effort`, so the Codex subagent inherits the orchestrator's
     effort, as an agent without `effort` does on Claude Code; passing a
     value outside the set would fail the spawn instead.
+
+    The value is read as written, with no YAML parsing: a quoted value or
+    one followed by a comment is not in the set and reads as None. The
+    suite holds every definition to the bare form
+    (`test_every_agent_definition_uses_an_effort_codex_accepts`), so a
+    definition whose effort would silently not reach Codex fails there.
     """
     try:
         text = _agent_definition_path(agent_name).read_text(encoding="utf-8")

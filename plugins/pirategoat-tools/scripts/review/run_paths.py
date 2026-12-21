@@ -114,6 +114,12 @@ def run_tag(output_dir: str | Path) -> str:
     uniqueness. Any other directory, such as the bare output directory
     pirategoat-bot passes, gets the first 12 hex characters of the SHA-256
     of its absolute path, so the same directory always yields the same tag.
+
+    Such a directory is the run's only identity, so a second run in it has
+    the first run's task names, and in the same Codex thread Codex would
+    refuse them. No caller reaches that: the review commands allocate a
+    run directory, and pirategoat-bot runs Claude Code, where no task
+    name is used.
     """
     name = Path(output_dir).name
     if RUN_ID_RE.match(name):
