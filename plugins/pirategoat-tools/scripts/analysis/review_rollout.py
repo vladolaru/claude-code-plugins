@@ -217,9 +217,10 @@ every run whose window holds its start.
 
 A damaged line inside the window is a parse gap, except a half-written
 last line of a thread still being written: the orchestrator's while the
-run is not settled (`run_payload._run_settled`), a child's while its own
-last turn has no end entry. A child that returned is not being written,
-so its damaged last line is a gap even while the parent's run is open.
+run is not settled (`run_payload._run_settled`), a child's while the run
+is not settled and the child's own last turn has no end entry. A child
+that returned is not being written, so its damaged last line is a gap
+even while the parent's run is open; in a settled run every child's is.
 The Claude Code source reports that line as a parse gap either way. An entry inside the window
 without a usable timestamp is a time gap. Entries outside the window
 are not read for either.
@@ -491,10 +492,11 @@ def _slice(
     A damaged last line of the thread is forgiven only while the thread
     is `still_written`, because then it is the line being written: the
     orchestrator's rollout while the run is not settled, a child's while
-    its own last turn has no end entry (`_child_still_running`). A child
-    that ended is not being written whatever its parent's run is doing,
-    so its damaged last line is a gap (this module's docstring, "What is
-    counted")."""
+    the run is not settled AND its own last turn has no end entry
+    (`_child_still_running`). Once the run has settled no child of it is
+    still being written, and a child that ended is not being written
+    whatever its parent's run is doing; either way its damaged last line
+    is a gap (this module's docstring, "What is counted")."""
     last = len(entries) - 1
     parse_gap = any(
         entries[index] is None and (not still_written or index != last)
@@ -799,7 +801,9 @@ class CodexRunSource:
             return "missing"
         self._read_threads.add(thread_id)
         end = _child_end(entries, self._window[1])
-        bounded, parse_gap, time_gap = _slice(entries, 0, end, still_written=_child_still_running(entries))
+        bounded, parse_gap, time_gap = _slice(
+            entries, 0, end, still_written=not self._settled and _child_still_running(entries)
+        )
         if _usage_unmeasurable(bounded):
             # The child-level `usage_records_absent`: no row, not a zero one.
             return "missing"

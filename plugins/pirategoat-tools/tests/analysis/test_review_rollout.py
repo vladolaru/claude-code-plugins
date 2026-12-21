@@ -843,21 +843,26 @@ def test_model_output_no_usage_record_follows_makes_a_childs_usage_short(tmp_pat
 _HALF_WRITTEN = '{"timestamp": "2026-12-20T10:1'
 
 
+_RUNNING = {"status": "running", "ended_at": None}
+
+
 @pytest.mark.parametrize(
-    "lines,parse_gap",
+    "lines,run,parse_gap",
     [
         # The child returned: its file is no longer being written, whatever
         # the parent's run is doing.
-        pytest.param(_child_turn("t", 16) + [_HALF_WRITTEN], True, id="child-ended"),
-        pytest.param(_child_turn("t", 16, end=None) + [_HALF_WRITTEN], False, id="child-still-running"),
+        pytest.param(_child_turn("t", 16) + [_HALF_WRITTEN], _RUNNING, True, id="child-ended"),
+        pytest.param(_child_turn("t", 16, end=None) + [_HALF_WRITTEN], _RUNNING, False, id="child-still-running"),
+        # Once the run has settled no child of it is still being written.
+        pytest.param(_child_turn("t", 16, end=None) + [_HALF_WRITTEN], {}, True, id="turn-open-in-a-settled-run"),
     ],
 )
-def test_a_childs_half_written_last_line_is_a_gap_unless_the_child_is_still_running(tmp_path, lines, parse_gap):
+def test_a_childs_half_written_last_line_is_a_gap_unless_the_child_is_still_running(tmp_path, lines, run, parse_gap):
     _write_child(tmp_path, _child_id(1), _task("code-reviewer"), lines)
 
     payload = _measure_run(tmp_path, _orchestrator(_spawn(_task("code-reviewer"), _child_id(1),
                                                           "2026-12-20T10:15:01.000Z")),
-                           started=["code-reviewer"], status="running", ended_at=None)
+                           started=["code-reviewer"], **run)
 
     assert ({"code": "agent_transcript_parse_gap", "agent": "code-reviewer"} in payload["warnings"]) is parse_gap
 
