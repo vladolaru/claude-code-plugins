@@ -679,3 +679,51 @@ A run's window closes, after the run's end, at the command that allocates the ne
 **Evidence:** 5 commands in all local Claude Code transcripts and Codex rollouts on 2026-12-21 (3 searches, 2 commit messages), against 350 real allocations the text match recognizes (346 Claude Code, 4 Codex).
 **Deferred because:** three attempts in the 1.129.0 review rounds to read the shell quoting (shell words, command substitutions and scripts handed to a shell, single-quote masking) each lost a real invocation form, and a missed allocation folds the next run into this one with its usage marked complete, which is worse than the cut this limit causes.
 **Do when:** a run's window is seen cut by such a command in a real measurement, or a shell parser becomes available to the analysis tools.
+
+### 89. Whether a session's usage was measured is decided in two layers
+
+The Codex source decides it first (`review_rollout._usage_measured`: a usable usage record, or complete entries with no sign of a response) and turns "not measured" into an unavailable run or an unmeasured agent row before the shared assembly sees the session. The assembly (`run_payload.py`) then applies its own rule to what remains, `usage_valid and not usage_observed`, which is the only rule a Claude Code session meets. So the two hosts give different payload shapes for "no usage", and a Codex subagent that ran no response is "measured, its zeros are true" to the source and still gets `agent_transcript_usage_missing` and unmeasured reads from the assembly.
+
+**Evidence:** the `/simplify` pass on PR #49, 2026-12-21; `tests/analysis/test_review_rollout.py` pins both readings of one fixture (a child turn with no response) in two tests.
+**Deferred because:** one state carried by `SessionFacts` and mapped once by the assembly would change measured results on both hosts (a Codex subagent that ran nothing would read complete), which needs a ruling and field runs, not a clean-up pass.
+**Do when:** the next change to either rule, or a real run shows a row the two rules read differently.
+
+### 90. The run window and the Codex turn boundaries are each worked out more than once
+
+Three mechanisms that state one rule each are implemented in several places. The run window (opens at the human turn before the run's start, closes at the first one after its end or at the next allocation) is cut once per source, in `review_transcript._bounded_jsonl_entries` and `review_rollout._window_bounds`, with two documented differences between them. "Where a Codex turn starts and ends" is answered by four readers in `codex_rollout.py` (`own_turns`, `uncovered_output`, `turn_efforts`, `contexts_in_force`), which can disagree on an end entry that carries another turn's id, and `review_rollout.py` asks them one entry at a time. The exemptions for a thread still being written (`_slice`'s half-written last line, `_usage_short`'s open last turn) exist on Codex only and differ between the orchestrator and a child. A smaller case of the same kind: when a session's last ending is not a safe token, `termination.last_stop_reason` is None on Codex and the last safe one on Claude Code.
+
+**Evidence:** the `/simplify` pass on PR #49, 2026-12-21. The costs are not runtime: every pass over a rollout's entries is under 10 ms on a run of 20 subagents.
+**Deferred because:** one window cut in `run_payload.py` and one `turn_spans()` reader would change results in the edge cases where the copies differ today, and the window rules went through three review rounds in 1.129.0.
+**Do when:** the next change to a window or turn rule, or a third host.
+
+### 91. The safe-token pattern has three copies
+
+`_SAFE_TOKEN`, the gate on which strings a manifest or an upload may carry, is written in `scripts/analysis/run_payload.py`, in `scripts/analysis/review_metrics/sanitize.py` and, since 1.129.0, in `scripts/review/manifest_sections.py`, which also has `_safe_effort`, the same check under another name. A test holds the copies equal.
+
+**Evidence:** the `/simplify` pass on PR #49, 2026-12-21.
+**Deferred because:** one standard-library module under `scripts/review/` read by all three is possible within the import layering, but it becomes an eager load for the review pipeline's telemetry and for the metrics tool, where today no copy of the pattern can fail anything; that trade needs deciding, not slipping into a clean-up.
+**Do when:** the pattern next changes, or a fourth reader needs it.
+
+### 92. Four functions of `review_transcript.py` are called only by tests
+
+`correlate_run_agents`, `analyze_subagent` and `analyze_orchestrator_steps`, and `iter_jsonl` which serves them, have no production caller since the Claude Code source became `ClaudeRunSource`; the tests that call them exercise the reader through entry points nothing else uses.
+
+**Evidence:** the `/simplify` pass on PR #49, 2026-12-21 (reference count over the syntax tree, confirmed by grep). The functions predate 1.129.0.
+**Deferred because:** removing them means moving their tests onto `ClaudeRunSource`, a rewrite of a large part of `tests/analysis/test_review_transcript.py`.
+**Do when:** that test file is next reworked, or one of the four needs changing.
+
+### 93. `aggregate_by_host` returns one of two shapes
+
+`cohort.aggregate_by_host()` returns `(aggregate, None)` for a selection of one host and `(None, {host: cohort})` for several, and `render.format_table()` rebuilds the dict from the first shape to print its heading. Always returning `{host: cohort}`, with `format_json` deriving `aggregate`, would be one shape.
+
+**Evidence:** the `/simplify` pass on PR #49, 2026-12-21.
+**Deferred because:** `format_table` and `format_json` take the cohort as an argument in about twenty tests, and the function is exported by the package; the gain is small beside that churn.
+**Do when:** the renderer's signature is next changed.
+
+### 94. A shell command is tokenized a third time to look for a builder envelope
+
+`run_payload._operation` runs `parse_builder_envelope`, which tokenizes each line of every shell command with `shlex`, after the read detector has already tokenized the script. On a Codex run every read is a shell command, so this is about 40 ms of a 0.46 s measurement (7%). A cheap text test for the envelope's required names before tokenizing would skip nearly all of it.
+
+**Evidence:** profile of one Codex run of 1,578 shell commands, 2026-12-21. The code predates 1.129.0, which removed the larger duplicate walk beside it.
+**Deferred because:** outside the change under review, and small.
+**Do when:** measuring a selection of many Codex runs becomes slow enough to notice.
