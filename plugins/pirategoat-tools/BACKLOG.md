@@ -527,3 +527,131 @@ Since 1.127.1 the dead-code reviewer is an always-run reviewer, and its step-5 l
 **Evidence:** `/code-review` of PR #45 on 2026-12-06 raised it. In 116 retained runs before the move the orchestrator skipped the reviewer in 39 of the 91 where its domain had files, 24 times worded as "additive, nothing removed". `LOW_SIGNAL_DISPATCH_SIGNALS` holds `SIGNAL_ALWAYS` so that quick mode can skip the simplification reviewer, which is why the count was left alone.
 **Deferred because:** neither fix is right without a run that shows the skip still happens. Printing a reason on some changes says its absence is a reason to skip, which is the inference that produced the old skips, and the low-signal set also drives quick mode's exclusions.
 **Do when:** a field run on 1.127.1 or later shows the orchestrator skipping the dead-code reviewer on a change with production files, or the step-5 summary's wording is next revised.
+
+### 69. `docs/codex-cli-reference.md` describes Codex 0.116
+
+The repository's Codex CLI reference is dated to Codex 0.116.0 and 0.117.0, about sixty releases behind the CLI the pipeline now runs on. Among what it gets wrong: it presents `-c key=value` as the way to set effort and instructions (deprecated), lists `spawn_agents_on_csv`, `send_input` and `close_agent` as the subagent tools (the current tools are `spawn_agent`, `send_message`, `followup_task`, `interrupt_agent`, `list_agents` and an optional `wait_agent`), calls hooks experimental, shell-only and limited to five events (now stable, with 14 events, on Windows too), describes `[profiles.<name>]` tables (`-p` now layers `$CODEX_HOME/<name>.config.toml`), and documents `codex mcp-server`, which was removed.
+
+**Evidence:** a survey of CLI 0.179.0 (its `--help`, `codex debug models`, its documentation and source) on 2026-12-20 listed 22 stale statements in the file besides its version line.
+**Deferred because:** it is a reference for the whole repository and a job of its own; the Codex measurement work only needed the rollout format, which `codex_rollout.py` documents.
+**Do when:** before the next change that relies on a Codex CLI fact from the reference, or the next Codex-host feature.
+
+### 70. Instruction text names Claude Code tools and reaches Codex agents unchanged
+
+Several instructions name a Claude Code tool: `reviewer-protocol.md` ("Read the implementation with the Read tool"), `critic.py` ("using the Read tool"), bootstrap's `READ_LINE_NUMBER_WARNING` ("the Read tool numbers the lines") and its "with the Write tool" line, `agent/output.py` ("display line number from the Read tool"), step 10's adjudication briefing ("Probe the claims with `git grep`/`Read`") and `tests-reviewer-protocol.md` (`WebSearch`). The Codex adapter generator rewrites only the command files, and these texts are built at run time, so a Codex reviewer, reconciliator or critic is told to use a tool it does not have. They also break this plugin's own rule that reviewer instructions name outcomes, not tools. Item 50 is the same problem in the bootstrap stub, and item 14 the same wording in the reconciliator's definition.
+
+**Evidence:** a survey of the plugin on the Codex host on 2026-12-20 (1.128.0); all seven sites still read so on 2026-12-21.
+**Deferred because:** rewording what every reviewer reads needs field runs on both hosts to show it changes nothing on Claude Code, and the Codex measurement work was scoped to measuring.
+**Do when:** the next change to any of these texts, together with item 50, or a Codex run whose agent tries to call a tool it does not have.
+
+### 71. Briefing sizes and reviewer call budgets are calibrated on Claude Code
+
+The briefing-size limits and the `Read <file> offset=N limit=M` chunking in `agent/bootstrap.py` are measured against Claude Code's Read tool, and the tool-call target and ceiling `compute_review_budget()` sets were calibrated on Claude Code calls. Both apply unchanged to Codex reviewers, which read every file through the shell, where a command's output is cut at 65,536 bytes. Codex runs are measured since 1.129.0, so `tool_calls` and the patch-read counts now exist to calibrate against. Items 50 and 58 are about the same two mechanisms on Claude Code.
+
+**Evidence:** the 2026-12-20 survey of the plugin on the Codex host; `codex_rollout.commands()`'s docstring for the cut (2,024 outputs at exactly 65,536 bytes in the two months to 2026-12-20).
+**Deferred because:** a calibration needs Codex runs measured on 1.129.0 or later, and none existed when the measurement shipped.
+**Do when:** three or more Codex runs measured on 1.129.0 or later exist, or with item 58.
+
+### 72. The session pointer is never written for a Codex subagent
+
+The hook writes `sessions/<session id>/plugin-root` under the session id it reads from `CLAUDE_CODE_SESSION_ID` or the hook event, and `run_paths.current_session_id()` and the agents' setup lines read it by `CLAUDE_CODE_SESSION_ID`. On Claude Code every subagent shares its parent's session id, so one pointer serves them all. On Codex each subagent is a thread with its own id, and no pointer exists for it. Codex reviewers find the plugin through the absolute bootstrap path the step-6 briefing hands them, so nothing has failed; without that path, their fallback would find no pointer and then search `~/.claude`, where it can find the Claude Code install of another version. The canonical commands also pass `${CLAUDE_SESSION_ID}` while the hook and `run_paths` read `CLAUDE_CODE_SESSION_ID`, two spellings of one id.
+
+**Evidence:** on the three Codex runs of 2026-12-20 a pointer existed for each orchestrator thread and none for any subagent thread.
+**Deferred because:** no run has failed for it, and a host-aware session id touches the hook, `run_paths`, bootstrap and the agent definitions at once.
+**Do when:** a Codex reviewer's bootstrap path is missing from its briefing, or the next change to the pointer or to `current_session_id()`.
+
+### 73. `steps[].duration_since_prev_ms` is not a per-step time
+
+The manifest's step rows carry `duration_since_prev_ms`, which reads like the time a step took, but it is the time since the previous event of any kind, reviewer lifecycle events included. So a step that follows a wait reads as short: on one Codex run of 2026-12-20, step 8 records 5,894 ms while 197 seconds separate the step-7 and step-8 calls. It is so on both hosts.
+
+**Evidence:** `ReviewTelemetry._duration_since_prev()` in `telemetry.py`, which measures from the log's last line whatever its event; the step timings of six runs of 2026-12-18 and 2026-12-20, three per host.
+**Deferred because:** no measure in this plugin reads it as a step's duration today.
+**Do when:** a report or cohort statistic needs per-step wall time, or the step event is next changed.
+
+### 74. `plugin_commit` is null on every run
+
+The manifest's `run.plugin_commit` is the build identity, the one field that tells two builds of one version apart (a dev-wrapper run from a release run), and `pipeline.py` says it resolves for ordinary installs. It was null on every run checked. The cause was not investigated.
+
+**Evidence:** six runs, three per host, of 2026-12-18 and 2026-12-20.
+**Deferred because:** found while surveying the Codex host; outside the measurement work and unrelated to the host.
+**Do when:** a cohort comparison needs to tell two builds of one version apart, or the next change to `_detect_plugin_commit()`.
+
+### 75. Codex runs at most 10 subagents at once, and step 6 spawns every reviewer together
+
+Codex states a limit of 10 subagents running at once, and the step-6 briefing on Codex tells the orchestrator to spawn every reviewer in one go. Runs with more reviewers have still finished whole, but nothing records how the orchestrator worked around the limit, whether by waiting or by spawning again after a refusal, and the briefing does not say what to do when a spawn is refused.
+
+**Evidence:** Codex CLI 0.179.0, asked directly on 2026-12-20; the three Codex runs of 2026-12-20 dispatched 18, 5 and 15 reviewers and got 18, 5 and 15 outputs; 3 of 99 spawn requests in that day's rollouts were refused by the host, for reasons the rollouts do not record.
+**Deferred because:** no reviewer has been lost to it.
+**Do when:** a Codex run with more than 10 reviewers loses one, or the step-6 Codex briefing is next changed.
+
+### 76. A model per reviewer can be chosen on Codex, and is not
+
+`spawn_agent` takes a `model`, and `list_agent_models` lists the models and efforts available, so on Codex each reviewer could run on a model chosen for it, as the registry's `model_tier` does on Claude Code. Today every Codex child runs on the orchestrator's model: Claude tiers never map to another host, so a Codex run records no tier, and the spawn passes only `reasoning_effort`.
+
+**Evidence:** Codex CLI 0.179.0, asked directly on 2026-12-20; `pipeline_contract.py`'s spawn instruction.
+**Deferred because:** choosing models is a cost and quality decision with its own field runs, and a Codex model table would be a second registry vocabulary; the measurement now records which model each child ran, which such a decision needs first.
+**Do when:** a few measured Codex runs show the reviewers' share of the cost, and someone wants to tier them.
+
+### 77. No cohort groups by reasoning tokens or effort
+
+Since 1.129.0 every usage map may carry `reasoning_output_tokens`, and each agent row and the orchestrator carry the `effort` their responses ran at, on both hosts. `review_metrics/cohort.py` reads neither: no statistic splits output into reasoning and the rest, none groups agents or runs by effort, and the cohort's sums drop the reasoning count. A subagent's effort cannot be inferred from its orchestrator's, so it would have to come from these rows.
+
+**Evidence:** `review_metrics/usage.py` (the cohort sums carry no reasoning count, "no cohort statistic reads one"); under orchestrators that stayed at `high`, 67 of 1,881 Claude Code subagents and 105 of 479 Codex children ran at another level (2026-12-20).
+**Deferred because:** the release recorded the facts; what a cohort should show from them is a question no one has asked yet.
+**Do when:** a question about reasoning share or effort across runs comes up, or the cohort table's columns are next revised.
+
+### 78. Two runs started inside one human turn share the opening of their window
+
+On both hosts a run's window opens at the human turn that triggered it, because both manifest bounds are written inside pipeline subprocesses after the turn began. Two runs started inside one turn therefore open at the same turn, and the second run's window holds the first run's orchestrator usage and calls. On Codex a tagged child is still told apart by the run's tag in its task name, but a child spawned under a bare agent name (runs before 1.128.1) counts in every run whose window holds its start.
+
+**Evidence:** not seen in real runs (checked 2026-12-20); the limit is documented in `review_rollout.py`'s module docstring.
+**Deferred because:** no command starts two reviews in one turn, and no real case exists to design against.
+**Do when:** a command or chain starts two reviews in one turn, or a run is seen whose orchestrator usage includes another run's.
+
+### 79. A streamed Claude Code response whose last record resets `output_tokens` to 0 is counted with output 0
+
+The Claude Code source counts a streamed response once, by its last record, because only the last carries the real usage. A response whose last record reset `output_tokens` to 0 is counted with no output, and its thinking count, now larger than its output, is not a usable count, so it is dropped; the session's reasoning total is then absent rather than short. Taking the largest recorded output of a response's records, or keeping the last record whose output is not 0, is the shape of a fix.
+
+**Evidence:** 2 of 82,503 Claude Code main-session responses on 2026-12-21 recorded a thinking count above their output: one whose last record reset `output_tokens` to 0, one that recorded 0 throughout (`usage_maps.py`'s module docstring).
+**Deferred because:** two responses in 82,503, and the last-record rule is what stopped a 45 to 84 % overcount, so changing it needs its own check over real transcripts.
+**Do when:** an absent reasoning total is seen on a run that matters, or the response de-duplication is next changed.
+
+### 80. A Codex run made before `run.host` was recorded reads as a Claude Code run in the cohort tool
+
+`review_run_metrics.py` reads only the manifest, and a manifest without `run.host` is a Claude Code run, so a Codex run from before 1.129.0 is looked for among the Claude Code transcripts, found nowhere, and counted in the Claude Code cohort. `usage_snapshot.py` falls back to the run's `run-config.json` and measures such a run correctly. The manifest's `run.output_dir` names the run directory whose `run-config.json` records the host, so the cohort tool could tell, at the price of reading each run's directory. That would not help shared telemetry, whose uploads null `output_dir`.
+
+**Evidence:** three runs on this machine, the Codex runs of 2026-12-20 on 1.128.0.
+**Deferred because:** three local runs, and reading run directories ties the cohort tool to directories that retention deletes.
+**Do when:** those runs are wanted in a Codex cohort, or more Codex runs from before 1.129.0 turn up.
+
+### 81. A table for a Codex-only selection names no host
+
+`review_run_metrics.py` prints a selection of one host exactly as it did before hosts were told apart: no heading and no host column. A selection of both hosts prints one block per host under a heading, but a Codex-only table cannot be told from a Claude Code one by reading it; only the JSON rows carry `host`.
+
+**Evidence:** `render.format_table()` prints the host headings only for a selection of several hosts (2026-12-21).
+**Deferred because:** keeping the single-host output unchanged was deliberate, so that the release changes nothing in a Claude Code report (40 recent runs checked).
+**Do when:** a Codex-only table is first shared or pasted, or the table's header is next revised.
+
+### 82. A conflict row's `run.host` holds the derived host while an ordinary row keeps what its manifest recorded
+
+For a duplicate-run-id conflict, `load._duplicate_conflict()` records `run.host` as the host derived from the conflicting manifests (`contracts._run_host`) when they agree, so for manifests that recorded none it writes `claude`. An ordinary row's `run.host` keeps what its manifest recorded, None included, and carries the derived host in the row's own `host`. So `run.host` means "recorded" on one row and "derived" on another. Recording the derived host only in the row's `host`, as for every other row, would give the key one meaning.
+
+**Evidence:** `load._duplicate_conflict()` and `measure_run()`'s comment on `host` (2026-12-21).
+**Deferred because:** no reader reads a conflict row's `run.host` today; the cohort groups by the row's `host`.
+**Do when:** a reader starts reading `run.host` from the JSON report, or the conflict row is next changed.
+
+### 83. The model-name gate admits only `claude-` and `gpt-` names
+
+`run_payload._SAFE_MODEL` admits a model name only when it starts with `claude-` or `gpt-`, because model names reach the opt-in shared upload unchanged and this grammar is what keeps a private deployment or gateway alias out of it. The cost: a run on another provider's model, a Claude Code gateway alias included, has no by-model usage and no model on its dispatches, and a hidden `codex-*` model in the Codex model cache would be dropped. This was decided while building the Codex measurement and is recorded here for the maintainer's review.
+
+**Evidence:** all nine models the Codex model picker listed on 2026-12-20 are `gpt-` names; the grammar's comment in `run_payload.py`.
+**Deferred because:** widening the gate is a privacy decision, not a formatting one, and is the maintainer's.
+**Do when:** the maintainer rules on it, or a run on a model outside both families is measured.
+
+### 84. The shared-upload consent text has no version
+
+`telemetry_share.CONSENT_DISCLOSURE` names what the shared upload carries, and it changes when the upload gains fields, but the consent a user gave is stored without the text or a version of it (`user_settings.py`). Someone who opted in earlier keeps uploading the new fields without being shown the new text. Storing a version or a hash of the disclosure with the consent, and asking again when it changes, is the shape of a fix. Item 22 is the other half: the disclosure is kept in step with the manifest by hand.
+
+**Evidence:** in 1.129.0 the upload gained the host, the two `reason` codes, the effort of each agent and the orchestrator, and the reasoning counts, and the disclosure was extended to name them (2026-12-20).
+**Deferred because:** it changes the consent flow on every machine, and it was found late in the Codex measurement work, whose scope was measuring.
+**Do when:** the next change to the disclosure, or before the upload gains a field a user might object to.
