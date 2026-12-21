@@ -54,18 +54,9 @@ def _enrichment_for(host: str):
     """The entry point of `host`'s session source
     (`enrich_run_transcript` or `enrich_run_rollout`), each called as
     `enrich(measured, sessions_root, recognized_agents)`."""
-    # Always load the adjacent source by exact path, like the telemetry and
-    # dispatch-status contracts. An ambient `import review_transcript`
-    # would pick up whatever another checkout or version already put on
-    # sys.path/sys.modules in a long-lived process — an incompatible module
-    # disables transcript metrics; a compatible stale one silently measures
-    # with different semantics. Each source imports its base modules
-    # (`run_payload`, `shell_reads`) by name and refuses a copy loaded from
-    # another directory with an ImportError, which lands in the caller's
-    # `transcript_analysis_failed` for that host's runs only.
-    # `contracts._session_source` caches each module, so a cohort sweep pays
-    # the exact-path execution once per host, not once per run, and
-    # cohort.py reads the same objects.
+    # How the source is loaded, and why by exact path, is
+    # `contracts._session_source`'s docstring. A load that fails raises
+    # here, inside `measure_run`'s `transcript_analysis_failed` guard.
     return getattr(_session_source(host), _SESSION_SOURCES[host][1])
 
 

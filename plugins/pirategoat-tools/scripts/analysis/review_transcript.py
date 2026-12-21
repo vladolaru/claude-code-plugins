@@ -9,9 +9,11 @@ structured success shapes), the streamed-response de-duplication by
 dispatch correlation, `_termination`, `ClaudeRunSource` and
 `enrich_run_transcript()`, its entry point. The payload itself is built
 by `run_payload.assemble_run_payload()`, and the host-neutral analysis
-lives in `run_payload.py` and `shell_reads.py`, which import nothing
-from here. `usage_summary_for_transcript()` is the public token-count
-wrapper.
+lives in the base modules `run_payload.py`, `shell_reads.py` and
+`usage_maps.py` (which `run_payload` imports and re-exports), none of
+which imports anything from here. `review_rollout.py` is the Codex
+source of the same facts. `usage_summary_for_transcript()` is the
+public token-count wrapper.
 """
 
 from __future__ import annotations

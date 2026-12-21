@@ -5,7 +5,8 @@ pipeline, and one session per dispatched subagent. Every host records
 those sessions in its own format, so a *source* reads one host's records
 and hands this module facts, and `assemble_run_payload()` builds the one
 payload `review_metrics/measure.py`, `usage_snapshot.py` and step 9
-consume. `review_transcript.ClaudeRunSource` is the Claude Code source.
+consume. `review_transcript.ClaudeRunSource` is the Claude Code source,
+`review_rollout.CodexRunSource` the Codex one.
 
 This module, `shell_reads.py` and `usage_maps.py` are the base modules:
 they import nothing from a source module, so a source imports what it
@@ -15,8 +16,9 @@ the run directory, and the read detector's directory checks. Import it by
 name, as the sources do: its dataclasses need the module registered in
 `sys.modules`, which a bare exact-path load does not do. Nothing loads it
 by exact path; `review_metrics/contracts.py` loads only `usage_maps.py`
-that way, so a base that cannot load disables transcript metrics, never
-the metrics tool.
+that way, so this module or `shell_reads.py` failing to load disables
+transcript metrics, never the metrics tool, while `usage_maps.py`
+failing fails the tool.
 
 For the author of a second source:
 

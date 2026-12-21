@@ -30,12 +30,21 @@ def _session_source(host: str):
     (`measure.py` records `transcript_analysis_failed`), never the tool or
     the other host's runs; a failed load is not cached and is retried on
     the next run. Both sources import the host-neutral base modules
-    (`run_payload`, `shell_reads`) by name, so a process that measures runs
-    of both hosts builds every payload with one `run_payload` module, and
-    each source refuses a base module loaded from another directory with
-    an ImportError (`_require_sibling`). `measure.py` takes the entry point
-    from here and `cohort.py` a run's expected-exit categories, so each
-    reads the same module object.
+    (`run_payload`, `shell_reads`, `usage_maps`) by name, directly or
+    through `run_payload`, so a process that measures runs of both hosts
+    builds every payload with one `run_payload` module, and each importer
+    refuses a base module loaded from another directory with an
+    ImportError (`_require_sibling`). `usage_maps` is the exception to the
+    laziness: it is also loaded eagerly below, so a `usage_maps.py` that
+    cannot load fails the tool.
+
+    By exact path, not an ambient `import review_transcript`, because a
+    long-lived process may already hold another checkout's or version's
+    module under that name: an incompatible one would disable transcript
+    metrics, a compatible stale one would measure with other semantics.
+    `measure.py` takes the entry point from here and `cohort.py` a run's
+    expected-exit categories, so each reads the same module object, and a
+    cohort sweep loads each source once, not once per run.
     """
     module_name = _SESSION_SOURCES[host][0]
     return _load_exact_path_module(
@@ -128,8 +137,9 @@ _PIPELINE_CONTRACT = _load_exact_path_module(
 )
 # What a usage map is and how maps add: the stdlib-only base module the
 # session sources reach through `run_payload`. Loaded here eagerly and
-# alone, never `run_payload` itself, so a base or source that cannot load
-# still disables only transcript metrics (`_session_source`).
+# alone, never `run_payload` itself, so any other base or a source that
+# cannot load still disables only transcript metrics (`_session_source`);
+# this one failing fails the tool, like the contracts above.
 _USAGE_MAPS_CONTRACT = _load_exact_path_module(
     "usage_maps_contract",
     _ANALYSIS_DIR / "usage_maps.py",

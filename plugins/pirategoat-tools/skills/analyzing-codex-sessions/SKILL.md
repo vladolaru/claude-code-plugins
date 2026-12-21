@@ -55,7 +55,7 @@ Two properties of this layout drive every design decision downstream:
 
 **There is no per-project partitioning.** The working directory is a field — `cwd` — inside the `session_meta` payload on line 1. Filtering by project therefore costs a read of line 1 of every candidate file. Claude Code gets that filter free from its directory names; Codex does not.
 
-**Subagents are sibling files, not a subdirectory.** A subagent thread is a top-level rollout in the same `YYYY/MM/DD` folder as any other, indistinguishable by path. Its relationship to its parent lives only in `session_meta.payload.source`. There is nothing on disk grouping a run's threads together.
+**Subagents are sibling files, not a subdirectory.** A subagent thread is a top-level rollout in the same `YYYY/MM/DD` folder as any other, indistinguishable by path. Its relationship to its parent lives in its own `session_meta` (see Thread Trees) and in the `SubAgentActivity` items of its parent's rollout. There is nothing on disk grouping a run's threads together.
 
 ### Compared to Claude Code
 
@@ -186,6 +186,7 @@ Each model response writes one top-level `token_usage_record` entry (CLI 0.153.2
 | A rollout is a stable file | **Not while its session is live.** One inspected rollout gained 349 lines mid-inspection. Only finished sessions give trustworthy numbers; skip anything touched in the last few minutes. |
 | Wall span is working time | **No.** A thread's first-to-last-entry span includes every idle gap, and resumed threads carry huge ones — real resumed threads report ~335,900 seconds (~93 hours). Report it as span, never as effort. |
 | An empty root thread means the parse failed | **No.** A root that delegates everything to subagents can show 0 commands and 0 tokens. A review orchestrator is not one: three review runs' orchestrators ran 130 to 163 commands and used 5.0M to 7.6M tokens. |
+| A rollout holds only its own thread's entries | **Not a forked subagent's.** It opens with a copy of its parent's history (the parent's `session_meta` on line 2, then the parent's turns up to the spawn); the child's own entries start at the `subagent_history_start_ordinal` its line 1 records. Anything counted over the whole file counts the parent's copied turns too; `codex_rollout.iter_own_entries()` skips the copy. |
 | `compacted` entries are harmless metadata | **No.** They carry `replacement_history` and rewrite the conversation. Metrics that walk raw entries double-count across a compaction boundary. |
 | Large tool output lives in a side file | Not in Codex — `aggregated_output` is inline on the item, capped at 65,536 bytes, and no full copy is kept. Rollouts get large as a result. |
 
