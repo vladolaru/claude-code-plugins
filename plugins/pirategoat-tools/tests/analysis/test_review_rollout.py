@@ -1084,6 +1084,9 @@ def test_a_child_whose_rollout_is_gone_is_an_unmeasured_row(tmp_path, monkeypatc
         pytest.param({}, _child_turn("t", 16, responses=0, body=[
             _record("t-resp", "2026-12-20T10:16:04.000Z", input_tokens=100, cached_input_tokens=101)]),
                      id="only-a-contradictory-record"),
+        # A damaged line may have held a record: no record read is not zero spent.
+        pytest.param({}, _child_turn("t", 16, responses=0, body=['{"timestamp": "2026-12-20T10:16:0']),
+                     id="a-damaged-line-and-no-record"),
     ],
 )
 def test_a_child_the_reader_cannot_measure_is_an_unmeasured_row(tmp_path, child, lines):

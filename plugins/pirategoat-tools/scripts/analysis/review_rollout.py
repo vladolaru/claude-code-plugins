@@ -87,15 +87,14 @@ Codex places the child at the agent path `/root/<task name>`.
   cannot tell (`_history_readable`): a `history_mode` other than
   `paginated`, or a fork whose line 1 records no usable
   `subagent_history_start_ordinal`, whose copied parent history would
-  otherwise be counted as its own. So is a child whose entries, up to
-  its end, hold model output or a usage record and no usable usage
-  record, one that produces a usage map (`_usable_record`,
-  `_usage_unmeasurable`, the child's counterpart of the orchestrator's
-  `usage_records_absent`): it spent tokens nothing counts, and a row of
-  zeros would be a measured zero. Each is an unmeasured row with
-  `agent_transcript_missing`, expected and not measured. A child with no
-  model output and no record spent nothing and keeps its zeros. A thread
-  already read, the orchestrator's included, is `"duplicate"`.
+  otherwise be counted as its own. So is a child whose usage is not
+  measured (`_usage_measured`, the rule the orchestrator's
+  `usage_records_absent` also applies): a row of zeros would claim a
+  measured zero the entries cannot support. Each is an unmeasured row
+  with `agent_transcript_missing`, expected and not measured. A child
+  read in full with no model output and no record spent nothing and
+  keeps its zeros. A thread already read, the orchestrator's included,
+  is `"duplicate"`.
 
 `extra_warnings()` adds one code, once per agent:
 `agent_forked_context`, when the child was forked from the orchestrator
@@ -181,10 +180,10 @@ every run whose window holds its start.
   (`codex_rollout.uncovered_output`; on disk, always a turn that ended in
   an error after a response wrote its reasoning). It makes the usage
   invalid, a parse gap, for the orchestrator's window and a child alike:
-  the total keeps what was recorded and is marked incomplete. Output
-  with no usable record at all is unavailable instead: the
-  orchestrator's `usage_records_absent`, a child's unmeasured row
-  (children, above). Coverage is
+  the total keeps what was recorded and is marked incomplete. A session
+  with no usable record at all is not measured instead
+  (`_usage_measured`): the orchestrator's `usage_records_absent`, a
+  child's unmeasured row (children, above). Coverage is
   judged over the whole thread, so output inside the window whose record
   lies past its cut (the allocating response's reasoning) is covered. A
   child whose entries stop mid-response was cut off and is flagged. The
@@ -255,10 +254,12 @@ cannot measure the run:
   run's. More than one value, or none inside the window and none
   before, is no known version and is refused the same way, as an
   unrecorded version always was.
-- `usage_records_absent`: the window holds model output or a usage
-  record, but no usable `token_usage_record` (`_usable_record`; a CLI
-  before 0.153.2 writes none), so its usage cannot be read; reporting it would be a measured
-  zero for tokens that were spent.
+- `usage_records_absent`: the window's usage is not measured
+  (`_usage_measured`): it holds no usable `token_usage_record` (a CLI
+  before 0.153.2 writes none) and either shows a response ran (model
+  output, or a record that produces no usage map) or holds a damaged
+  line, so a zero total would be a measured zero for tokens that may
+  have been spent.
 """
 
 from __future__ import annotations
@@ -472,7 +473,7 @@ def _usable_record(entry: dict[str, Any] | None) -> tuple[Any, dict[str, int]] |
     """A usage record and the usage map it produces, or None when the entry
     is no usage record or its record produces no map
     (`codex_rollout.response_usage`, then `snapshot_usage`). The one test
-    of a usable record, which `_usage` and `_usage_unmeasurable` share."""
+    of a usable record, which `_usage` and `_usage_measured` share."""
     if not codex_rollout.is_usage_record(entry):
         return None
     record = codex_rollout.response_usage(entry)
@@ -480,18 +481,18 @@ def _usable_record(entry: dict[str, Any] | None) -> tuple[Any, dict[str, int]] |
     return (record, mapped) if mapped is not None else None
 
 
-def _usage_unmeasurable(entries: list[dict[str, Any]]) -> bool:
-    """Whether the entries hold evidence that a response ran, model output
-    or a usage record, and no usable usage record (`_usable_record`): the
-    session spent tokens and nothing says how many, so a total would be a
-    measured zero. A run's orchestrator is then `usage_records_absent`
-    and a child an unmeasured row; output beside some usable records is
-    short usage instead (`_usage_short`)."""
-    ran = any(
+def _usage_measured(entries: list[dict[str, Any]], parse_gap: bool) -> bool:
+    """A session is measured when it has at least one usable usage record
+    (`_usable_record`), or when its entries are complete (no `parse_gap`)
+    and show no sign of a response (no model output, no usage record);
+    otherwise it is unmeasured. Zeros then only ever mean "read in full,
+    nothing ran"."""
+    if any(_usable_record(entry) is not None for entry in entries):
+        return True
+    return not parse_gap and not any(
         codex_rollout.is_model_output(entry) or codex_rollout.is_usage_record(entry)
         for entry in entries
     )
-    return ran and not any(_usable_record(entry) is not None for entry in entries)
 
 
 def _usage_short(
@@ -747,9 +748,8 @@ class CodexRunSource:
 
     @property
     def usage_records_absent(self) -> bool:
-        """Whether the window holds model output but no usage record that
-        can be read (`_usage_unmeasurable`)."""
-        return _usage_unmeasurable(self._entries)
+        """Whether the window's usage is not measured (`_usage_measured`)."""
+        return not _usage_measured(self._entries, self._parse_gap)
 
     def main(self, repo_path: str) -> SessionFacts:
         repo = Path(repo_path).expanduser().resolve(strict=False)
@@ -837,7 +837,7 @@ class CodexRunSource:
         bounded, parse_gap, time_gap = _slice(
             entries, 0, end, still_written=not self._settled and _child_still_running(entries)
         )
-        if _usage_unmeasurable(bounded):
+        if not _usage_measured(bounded, parse_gap):
             # The child-level `usage_records_absent`: no row, not a zero one.
             return "missing"
         if child.forked_from_id is not None:
