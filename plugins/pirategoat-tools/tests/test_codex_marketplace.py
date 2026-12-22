@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -296,6 +297,86 @@ def test_gitignored_dotfiles_are_not_surfaced_skill_assets(tmp_path, monkeypatch
     adapter = plugin_root / "codex-skills" / "guide"
     assert adapter / ".DS_Store" not in generated
     assert generated[adapter / ".reference"] == "Skill reference text.\n"
+
+
+@pytest.fixture
+def generated_skill(tmp_path, monkeypatch):
+    """(generator, skill folder, expected files) of one generated, staged skill."""
+    gen = _load_generator()
+    init_bare_repo(tmp_path)
+    (tmp_path / ".gitignore").write_text("*.log\n")
+    monkeypatch.setattr(gen, "REPO_ROOT", tmp_path)
+    skill = tmp_path / "plugins" / "example" / "codex-skills" / "Demo"
+    old = [
+        gen.ExpectedFile(
+            skill / "SKILL.md",
+            f"{gen.GENERATED_MARKER} {gen.GENERATED_SKILL_SOURCE_PREFIXES[1]}",
+        ),
+        gen.ExpectedFile(skill / "references" / "old.md", "text"),
+        gen.ExpectedFile(skill / "references" / "topic.md", "text"),
+        gen.ExpectedFile(skill / "notes" / "page.md", "text"),
+    ]
+    gen.write(old)
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
+    return gen, skill, old
+
+
+def test_a_renamed_skill_asset_leaves_no_old_copy(generated_skill):
+    """The old copy of a renamed reference used to stay in the Codex skill,
+    and `--check` called the folder current. `topic.md` and `notes` change only
+    their case, which is the same path on a disk that ignores case."""
+    gen, skill, old = generated_skill
+    renamed = [
+        old[0],
+        gen.ExpectedFile(skill / "references" / "new.md", "text"),
+        gen.ExpectedFile(skill / "references" / "Topic.md", "text"),
+        gen.ExpectedFile(skill / "Notes" / "page.md", "text"),
+    ]
+
+    assert gen.check(renamed) == 1
+    gen.write(renamed)
+    assert sorted(p.name for p in (skill / "references").iterdir()) == ["Topic.md", "new.md"]
+    assert sorted(p.name for p in skill.iterdir()) == ["Notes", "SKILL.md", "references"]
+    assert gen.check(renamed) == 0
+
+
+def test_a_skill_and_its_asset_renamed_together(generated_skill):
+    """A skill renamed only in case is stale as a folder, and on a disk that
+    ignores case its old asset is stale too: removing the first takes both."""
+    gen, skill, old = generated_skill
+    renamed = [
+        gen.ExpectedFile(skill.with_name("demo") / "SKILL.md", old[0].content),
+        gen.ExpectedFile(skill.with_name("demo") / "references" / "new.md", "text"),
+    ]
+
+    gen.write(renamed)
+    assert [p.name for p in skill.parent.iterdir()] == ["demo"]
+    assert gen.check(renamed) == 0
+
+
+def test_cleanup_removes_nothing_it_cannot_vouch_for(generated_skill, tmp_path, monkeypatch):
+    """Not what git ignores, even when the shell points git at another work
+    tree, not what a link leads to, and nothing at all when git cannot say."""
+    gen, skill, old = generated_skill
+    ignored = skill / "run.log"
+    ignored.write_text("")
+    elsewhere = tmp_path / "elsewhere"
+    shutil.copytree(skill / "references", elsewhere)
+    shutil.rmtree(skill / "references")
+    (skill / "references").symlink_to(elsewhere)
+    linked = skill.parent / "linked"
+    linked.symlink_to(elsewhere)
+    monkeypatch.setenv("GIT_WORK_TREE", str(elsewhere))
+
+    gen.write([old[0], gen.ExpectedFile(linked / "SKILL.md", "skill")])
+    assert ignored.exists()
+    assert (elsewhere / "old.md").exists()
+
+    gen.gitignored.cache_clear()
+    shutil.rmtree(tmp_path / ".git")
+    with pytest.raises(OSError):
+        gen.write([old[0]])
+    assert ignored.exists()
 
 
 def test_skill_and_command_sharing_a_name_fail_generation(tmp_path):

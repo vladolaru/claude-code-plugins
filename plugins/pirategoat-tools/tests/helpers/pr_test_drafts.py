@@ -94,14 +94,14 @@ def stage_testing(*outcomes):
 DEFECT = "A refund of 0.001 makes the order total negative."
 
 
-def attack(attack_id="A1", outcome="held", severity=None, source="diff",
+def experiment(experiment_id="E1", outcome="held", severity=None, source="diff",
            route="ui", changes=(), defect="default"):
-    """One attack of Stage Attacks. A reproduced one states its defect in one
+    """One experiment of Stage Experiments. A reproduced one states its defect in one
     sentence; left to the default, that is `DEFECT`."""
     if defect == "default":
         defect = DEFECT if outcome == "reproduced" else None
     return {
-        "id": attack_id, "target": "Refund amount", "hypothesis": "h",
+        "id": experiment_id, "target": "Refund amount", "hypothesis": "h",
         "method": "m", "source": source, "route": route,
         "changes": list(changes), "result": outcome,
         "observed": "The total went negative.", "defect": defect,
@@ -111,9 +111,9 @@ def attack(attack_id="A1", outcome="held", severity=None, source="diff",
     }
 
 
-def stage_attacks(*attacks):
-    return {"attacks": list(attacks), "cut": [], "findings_not_attempted": [],
-            "left_changed": []}
+def stage_experiments(*experiments):
+    return {"experiments": list(experiments), "skipped": [],
+            "findings_not_attempted": [], "left_changed": []}
 
 
 def claims(**answers):
@@ -161,9 +161,9 @@ def review_run(tmp_path, verdict, head_sha="a" * 40, findings=(), verify=()):
     return str(review)
 
 
-def cut(what="Concurrent refunds.", reason="cannot_run", by=None,
+def skipped_experiment(what="Concurrent refunds.", reason="cannot_run", by=None,
         detail="The store has no second session to race against."):
-    return {"attack": what, "reason": reason, "by": by, "detail": detail}
+    return {"experiment": what, "reason": reason, "by": by, "detail": detail}
 
 
 def judged(claim_id, cause="pr_change", same_as=None, basis="default"):

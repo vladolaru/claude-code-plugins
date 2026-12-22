@@ -17,8 +17,9 @@ import pytest
 
 from pr_test import report, result
 from helpers.pr_test_drafts import (
-    DEFECT, attack, claims, cut, finding, judged, reconciliation, review_run, run_draft,
-    section as _section, stage_attacks, stage_testing, status, cli,
+    DEFECT, claims, experiment, finding, judged, reconciliation, review_run,
+    run_draft, skipped_experiment,
+    section as _section, stage_experiments, stage_testing, status, cli,
     write_default_reconciliation, write_drafts,
 )
 
@@ -78,21 +79,21 @@ class TestWhatTheReportSays:
     ):
         saved = _saved(
             run_dir, run=run_draft(battle=True), stage_testing=stage_testing("pass"),
-            stage_attacks=stage_attacks(attack("A1", "reproduced", "high"),
-                            attack("A2", "reproduced", "low")),
-            confirmation=claims(A1=True, A2=True),
+            stage_experiments=stage_experiments(experiment("E1", "reproduced", "high"),
+                            experiment("E2", "reproduced", "low")),
+            confirmation=claims(E1=True, E2=True),
             reconciliation=reconciliation(
-                claims=[judged("A1", "pre_existing", basis="run"), judged("A2")]),
+                claims=[judged("E1", "pre_existing", basis="run"), judged("E2")]),
         )
         text = report.render_sections(saved)
-        battle = _section(text, report.ATTACKS_HEADING)
-        assert f"#### A2: {DEFECT} (low)" in battle
-        assert f"#### A1: {DEFECT} (high)" not in battle
+        battle = _section(text, report.EXPERIMENTS_HEADING)
+        assert f"#### E2: {DEFECT} (low)" in battle
+        assert f"#### E1: {DEFECT} (high)" not in battle
         assert any("cause: a defect this PR did not cause" in row
-                   for row in battle if row.startswith("| A1 |"))
+                   for row in battle if row.startswith("| E1 |"))
         older = _section(text, report.FOLLOW_UP_HEADING)
-        assert f"### A1: {DEFECT} (high)" in older
-        assert report.follow_ups(saved) == [("A1", DEFECT, "run")]
+        assert f"### E1: {DEFECT} (high)" in older
+        assert report.follow_ups(saved) == [("E1", DEFECT, "run")]
         assert "1. Open the order." in older
         assert not older[0].startswith("#"), "the section opens by saying what it is"
         # How it is known: a tester saw it with the change out.
@@ -114,65 +115,68 @@ class TestWhatTheReportSays:
         assert any(report.BASIS_LABELS["read"] in line for line in older)
 
     def test_the_findings_pass_is_shown_without_a_battle_test(self, run_dir, tmp_path):
-        """Stage Attacks runs for the findings pass alone. Its attacks, and the
+        """Stage Experiments runs for the findings pass alone. Its experiments, and the
         findings it could not attempt, are in the report either way."""
         review = review_run(tmp_path, "COMMENT", findings=[
             finding("f1", "high"), finding("f2", "medium"),
         ])
-        draft = stage_attacks(attack("A1", "held", source="f1"))
+        draft = stage_experiments(experiment("E1", "held", source="f1"))
         draft["findings_not_attempted"] = [{"id": "f2", "reason": "A naming issue."}]
         saved = _saved(run_dir, run=run_draft(review_run=review),
-                       stage_testing=stage_testing("pass"), stage_attacks=draft)
+                       stage_testing=stage_testing("pass"), stage_experiments=draft)
         text = report.render_sections(saved)
-        attacks = _section(text, report.ATTACKS_HEADING)
-        assert "| A1 | Refund amount | f1 | the UI | held |  |" in attacks
-        assert "- f2: A naming issue." in attacks
+        experiments = _section(text, report.EXPERIMENTS_HEADING)
+        assert "| E1 | Refund amount | f1 | the UI | held |  |" in experiments
+        assert "- f2: A naming issue." in experiments
         assert "- Finding f2 was not attempted: A naming issue." in _section(
             text, "## Not run"
         )
 
-    def test_each_attack_has_a_row_and_a_confirmed_defect_can_be_repeated_from_it(
+    def test_each_experiment_has_a_row_and_a_confirmed_defect_can_be_repeated_from_it(
         self, run_dir
     ):
-        """The row says how the attack was driven; a confirmed defect also
+        """The row says how the experiment was driven; a confirmed defect also
         carries what was changed for it, its repro steps and its evidence."""
-        defect = attack("A1", "reproduced", "low", route="probe",
+        defect = experiment("E1", "reproduced", "low", route="probe",
                         changes=["Store decimals set to 3.", "A throwaway plugin."])
         defect["evidence"] = ["evidence/a1.png"]
-        unrunnable = attack("A3", "not_runnable", route="cli")
+        unrunnable = experiment("E3", "not_runnable", route="cli")
         unrunnable["observed"] = "The store has no WP-CLI."
         saved = _saved(
             run_dir, run=run_draft(battle=True), stage_testing=stage_testing("pass"),
-            stage_attacks=stage_attacks(
-                defect, attack("A2", "held", route="api"), unrunnable),
-            confirmation=claims(A1=True),
+            stage_experiments=stage_experiments(
+                defect, experiment("E2", "held", route="api"), unrunnable),
+            confirmation=claims(E1=True),
         )
         text = report.render(saved)
-        attacks = _section(text, report.ATTACKS_HEADING)
-        assert "| A1 | Refund amount | diff | a code-level probe | reproduced (confirmed) | low |" in attacks
-        assert "| A2 | Refund amount | diff | the API | held |  |" in attacks
-        assert "Changed for this attack: Store decimals set to 3. A throwaway plugin." in attacks
-        assert "1. Open the order." in attacks and "2. Refund 0.001." in attacks
-        assert "- A3 (not runnable): The store has no WP-CLI." in _section(
+        experiments = _section(text, report.EXPERIMENTS_HEADING)
+        assert "| E1 | Refund amount | diff | a code-level probe | reproduced (confirmed) | low |" in experiments
+        assert "| E2 | Refund amount | diff | the API | held |  |" in experiments
+        assert "Changed for this experiment: Store decimals set to 3. A throwaway plugin." in experiments
+        assert "1. Open the order." in experiments and "2. Refund 0.001." in experiments
+        assert "- E3 (not runnable): The store has no WP-CLI." in _section(
             text, "## Not run"
         )
         evidence = _section(text, report.EVIDENCE_HEADING)
-        assert "- A1: evidence/a1.png" in evidence
-        assert "- A1 (confirmer): evidence/confirm.png" in evidence
+        assert "- E1: evidence/a1.png" in evidence
+        assert "- E1 (confirmer): evidence/confirm.png" in evidence
 
-    def test_each_cut_is_shown_with_its_reason(self, run_dir):
-        draft = stage_attacks(attack("A1", "held"))
-        draft["cut"] = [
-            cut(), cut("Multisite.", "out_of_scope", None, "The PR changes no network code."),
-            cut("Refund twice.", "shown_by", "A1", "Same code and input."),
+    def test_each_skipped_experiment_is_shown_with_its_reason(self, run_dir):
+        draft = stage_experiments(experiment("E1", "held"))
+        draft["skipped"] = [
+            skipped_experiment(),
+            skipped_experiment(
+                "Multisite.", "out_of_scope", None, "The PR changes no network code."
+            ),
+            skipped_experiment("Refund twice.", "shown_by", "E1", "Same code and input."),
         ]
         saved = _saved(run_dir, run=run_draft(battle=True),
-                       stage_testing=stage_testing("pass"), stage_attacks=draft)
-        attacks = _section(report.render_sections(saved), report.ATTACKS_HEADING)
+                       stage_testing=stage_testing("pass"), stage_experiments=draft)
+        experiments = _section(report.render_sections(saved), report.EXPERIMENTS_HEADING)
         assert ("- Concurrent refunds. Cannot be run: The store has no second "
-                "session to race against.") in attacks
-        assert "- Multisite. Outside this PR: The PR changes no network code." in attacks
-        assert "- Refund twice. Shown by A1: Same code and input." in attacks
+                "session to race against.") in experiments
+        assert "- Multisite. Outside this PR: The PR changes no network code." in experiments
+        assert "- Refund twice. Shown by E1: Same code and input." in experiments
 
     def test_what_did_not_run_is_listed_with_its_reason(self, run_dir):
         blocked = stage_testing("pass", "blocked")
@@ -382,14 +386,14 @@ class TestTheJudgementsAreShown:
             run_dir,
             run=run_draft(battle=True, review_run=review),
             stage_testing=stage_testing("pass", "fail", "fail", "fail"),
-            stage_attacks=stage_attacks(attack("A1", "reproduced", "high"),
-                            attack("A2", "held", source="f2")),
-            confirmation=claims(T1_2=True, T1_3=True, T1_4=True, A1=True),
+            stage_experiments=stage_experiments(experiment("E1", "reproduced", "high"),
+                            experiment("E2", "held", source="f2")),
+            confirmation=claims(T1_2=True, T1_3=True, T1_4=True, E1=True),
             reconciliation=reconciliation(
                 claims=[judged("T1.2"), judged("T1.3", "instructions"),
-                        judged("T1.4", "environment"), judged("A1", same_as="f1")],
-                findings=[status("f1", "supported", ["A1"]),
-                          status("f2", "contradicted", ["A2"])],
+                        judged("T1.4", "environment"), judged("E1", same_as="f1")],
+                findings=[status("f1", "supported", ["E1"]),
+                          status("f2", "contradicted", ["E2"])],
                 verify=[status("V1", "supported", ["T1.1"])],
             ),
         )
@@ -399,10 +403,10 @@ class TestTheJudgementsAreShown:
         _, text = self._sections(run_dir, tmp_path)
         rows = _section(text, "## Review findings at runtime")
         assert (
-            "| f1 | Refund rounds wrong | low | supported | A1 | "
+            "| f1 | Refund rounds wrong | low | supported | E1 | "
             "Why f1 has this status. |" in rows
         )
-        assert any(row.startswith("| f2 | A finding | medium | contradicted | A2 |")
+        assert any(row.startswith("| f2 | A finding | medium | contradicted | E2 |")
                    for row in rows)
 
     def test_every_claim_the_review_rests_on_has_a_status_and_where_it_came_from(self, run_dir, tmp_path):
@@ -425,7 +429,7 @@ class TestTheJudgementsAreShown:
             and "Cause: this PR's change. Why T1.2 has this cause." in line
             for line in steps
         )
-        battle = _section(text, report.ATTACKS_HEADING)
+        battle = _section(text, report.EXPERIMENTS_HEADING)
         assert any("The same issue as review finding f1." in line for line in battle)
 
     def test_a_failure_the_instructions_caused_is_an_instruction_defect(

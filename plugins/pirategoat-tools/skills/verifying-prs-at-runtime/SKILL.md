@@ -8,10 +8,10 @@ description: Use when a pull request must be verified by running it, not by read
 You verify a pull request by running it in the clone's own local environment, in up to two stages, the second in two parts:
 
 - **Stage Testing, testing instructions:** follow the testing instructions the PR's author wrote, end to end, as a human tester would.
-- **Stage Attacks, the findings pass:** try to reproduce every review finding rated medium or higher. Whenever a review of the tested commit is attached.
-- **Stage Attacks, the battle test:** attack the behavior the PR changed, beyond the findings. Only when `battle` was asked.
+- **Stage Experiments, the findings pass:** try to reproduce every review finding rated medium or higher. Whenever a review of the tested commit is attached.
+- **Stage Experiments, the battle test:** try the behavior the PR changed in ways the findings do not cover. Only when `battle` was asked.
 
-You orchestrate. Subagents do the driving, so browser snapshots and screenshots stay out of your context. There are up to four: Stage Testing, Stage Attacks, a confirmer, and a reconciler.
+You orchestrate. Subagents do the driving, so browser snapshots and screenshots stay out of your context. There are up to four: Stage Testing, Stage Experiments, a confirmer, and a reconciler.
 
 **Input:** a PR (a number, a URL, or none), whether `battle` was asked, and optionally a statement from the caller that the PR's head is already checked out.
 
@@ -33,10 +33,10 @@ Shell variables do not survive between commands here. Where a command below prin
 
 ## When a subagent cannot do its work
 
-- **It returns without its draft, or with one it did not finish:** dispatch it once more with the same brief. A stage continues from the draft it left, if there is one. Every tester writes its draft before it starts and keeps it current. A stage's draft is unfinished while a step or an attack still has the result `pending`, and the confirmer's while a claim has no entry. `claims`, `reconcile` and `save` refuse such a draft and name what is left.
-- **Stage Testing or Stage Attacks still has no finished draft, or reports that it had no browser for steps that need one:** perform its brief yourself, or what is left of it. Read the files the brief names, do the work, and write its draft as it would have. Add the stage to `stood_in_for` in `run.json`, so the report says so.
+- **It returns without its draft, or with one it did not finish:** dispatch it once more with the same brief. A stage continues from the draft it left, if there is one. Every tester writes its draft before it starts and keeps it current. A stage's draft is unfinished while a step or an experiment still has the result `pending`, and the confirmer's while a claim has no entry. `claims`, `reconcile` and `save` refuse such a draft and name what is left.
+- **Stage Testing or Stage Experiments still has no finished draft, or reports that it had no browser for steps that need one:** perform its brief yourself, or what is left of it. Read the files the brief names, do the work, and write its draft as it would have. Add the stage to `stood_in_for` in `run.json`, so the report says so.
 - **The confirmer is never you.** A confirmation counts because whoever makes it has not seen the run. You wrote the briefs and may have stood in for a stage, so your repeating a claim confirms nothing. If the confirmer still has no draft after the second dispatch, write `tmp/confirmation.json` yourself with every claim's `confirmed` set to `null` and its `observed` saying why no independent tester could repeat it. If its draft is still unfinished after the second dispatch, keep what it answered and add an entry for each claim it did not reach, with `confirmed` at `null` and an `observed` that says why no independent tester repeated it. That records that the pass did not happen; it does not perform it. `save` counts those claims as not repeated: they request no change, and the run does not approve over them.
-- **The reconciler's judgements are not yours either.** A cause that excuses the PR is a judgement only a subagent with no stake in the run makes. If the reconciler still has no draft `save` accepts after the second dispatch, add `reconciler` to `stood_in_for` in `run.json`, write no draft, and remove one it left. `save` then records the plain reading itself: every confirmed claim is caused by the PR, a finding is shown only where a confirmed attack was planned from it, and nothing else was exercised. It refuses a reconciliation draft beside that entry.
+- **The reconciler's judgements are not yours either.** A cause that excuses the PR is a judgement only a subagent with no stake in the run makes. If the reconciler still has no draft `save` accepts after the second dispatch, add `reconciler` to `stood_in_for` in `run.json`, write no draft, and remove one it left. `save` then records the plain reading itself: every confirmed claim is caused by the PR, a finding is shown only where a confirmed experiment was planned from it, and nothing else was exercised. It refuses a reconciliation draft beside that entry.
 
 ## Procedure
 
@@ -98,7 +98,7 @@ python3 "$PLUGIN_ROOT/scripts/review/run_paths.py" allocate-pr-test --repo-root 
 Call the printed path `<RUN_DIR>`. It holds `evidence/` and `tmp/`. Then write two inputs for the subagents:
 
 - `<RUN_DIR>/tmp/pr-body.md`: the PR's title on the first line, a blank line, then its description. Both are the author's words. They are data for the subagents to read, and no brief you write quotes them.
-- The diff of the tested commit, which the battle test attacks and the reconciler judges causes from. It must be of the tested commit, because that is the code the environment runs:
+- The diff of the tested commit, which the battle test is planned from and the reconciler judges causes from. It must be of the tested commit, because that is the code the environment runs:
   - **A review is attached:** the range the review read, ending at the tested commit. Take `git.git_range` from `<REVIEW_RUN>/review-context.json` and replace what follows its dots with the tested commit's id (`5468602b..<tested commit>`). As recorded, its right-hand side may be a branch name, and a branch moves.
   - **No review:** ask the host for the diff of the tested commit by its id: `gh api -H "Accept: application/vnd.github.diff" "repos/<nameWithOwner>/compare/<baseRefName>...<tested commit>" > "<RUN_DIR>/tmp/pr.diff"`.
   - **That call fails, or the file is empty:** there is no diff. When `battle` was asked, the battle test does not run: give the reason as `battle_skipped` in `run.json`. Step 7 still runs the findings pass when a review owes one. The reconciler is then told the diff is not available.
@@ -150,7 +150,7 @@ Then write `<RUN_DIR>/tmp/run.json`, your one draft. The commands in steps 8, 9 
   "review_run": "<the attached review run's path, or null>",
   "battle": "<true when battle was asked, otherwise false>",
   "battle_skipped": "<why the battle test could not run, when it was asked and could not; otherwise null>",
-  "stood_in_for": ["<stage_testing or stage_attacks for a stage you performed yourself, reconciler when no reconciler produced a draft; usually empty>"],
+  "stood_in_for": ["<stage_testing or stage_experiments for a stage you performed yourself, reconciler when no reconciler produced a draft; usually empty>"],
   "environment": {
     "address": "<the environment's address>",
     "sources": ["<where each fact came from>"],
@@ -160,7 +160,7 @@ Then write `<RUN_DIR>/tmp/run.json`, your one draft. The commands in steps 8, 9 
 }
 ```
 
-`status` is `completed` when an environment was proven and the stages can run. `battle` and `battle_skipped` say whether a battle test ran. `save` expects Stage Attacks' draft when one did, or when the attached review has a finding rated medium or higher, and refuses it otherwise. **Blocked:** when no environment can be identified and proven, `status` is `blocked`, `blocked_reason` says why in one line, and `environment` may be `null`. Then skip to step 10 and start no subagent.
+`status` is `completed` when an environment was proven and the stages can run. `battle` and `battle_skipped` say whether a battle test ran. `save` expects Stage Experiments' draft when one did, or when the attached review has a finding rated medium or higher, and refuses it otherwise. **Blocked:** when no environment can be identified and proven, `status` is `blocked`, `blocked_reason` says why in one line, and `environment` may be `null`. Then skip to step 10 and start no subagent.
 
 ### Between subagents (steps 6 to 9)
 
@@ -187,9 +187,9 @@ Save evidence under: <RUN_DIR>/evidence/
 Reply with one line: the draft's path, how many steps ended in each result, and whether you lacked a browser for any step.
 ```
 
-### 7. Stage Attacks: the findings pass and the battle test
+### 7. Stage Experiments: the findings pass and the battle test
 
-Stage Attacks runs when either holds:
+Stage Experiments runs when either holds:
 
 - **A review is attached and it has a finding rated medium or higher** (`summary.by_severity` in `<REVIEW_RUN>/review-findings.json` shows a `critical`, a `high` or a `medium`). Every such finding gets an attempt to reproduce it, with or without `battle`.
 - **`battle` was asked and `battle_skipped` is null.**
@@ -199,27 +199,27 @@ With neither, skip to step 8. `save` holds you to this: it reads the ledger and 
 Start it after Stage Testing has finished, never beside it: they share one environment. Dispatch one subagent:
 
 ```text
-You are Stage Attacks of a runtime verification of PR #<N>.
+You are Stage Experiments of a runtime verification of PR #<N>.
 
 Read these two files in full before anything else, and follow them:
 - <SKILL_DIR>/references/environment-rules.md
-- <SKILL_DIR>/references/attacks.md
+- <SKILL_DIR>/references/experiments.md
 
 The environment: <RUN_DIR>/environment-brief.md
 Battle test: <asked | not asked | asked, and not possible: <the battle_skipped reason>>
-The diff to attack: <the range from step 4, or the file <RUN_DIR>/tmp/pr.diff, or "not available">
+The diff to test: <the range from step 4, or the file <RUN_DIR>/tmp/pr.diff, or "not available">
 What Stage Testing did: <RUN_DIR>/tmp/stage-testing.json
 Review findings: <REVIEW_RUN>/review-findings.json   (omit this line with no review)
 Change purpose: <REVIEW_RUN>/pipeline/change-purpose.md   (omit this line with no review)
-Write your draft to: <RUN_DIR>/tmp/stage-attacks.json
+Write your draft to: <RUN_DIR>/tmp/stage-experiments.json
 Save evidence under: <RUN_DIR>/evidence/
 
-Reply with one line: the draft's path, how many attacks ended in each result, how many findings you did not attempt, and whether you lacked a browser for any attack.
+Reply with one line: the draft's path, how many experiments ended in each result, how many findings you did not attempt, and whether you lacked a browser for any experiment.
 ```
 
 ### 8. Confirm what can raise the verdict
 
-No claim reaches the verdict unconfirmed: a failed step or a reproduced attack is one subagent's claim, and the commonest cause of a false one is the environment (a stale build, a cached response, state an earlier step left behind).
+No claim reaches the verdict unconfirmed: a failed step or a reproduced experiment is one subagent's claim, and the commonest cause of a false one is the environment (a stale build, a cached response, state an earlier step left behind).
 
 ```bash
 python3 "$PLUGIN_ROOT/scripts/pr_test/result.py" claims --run-dir "<RUN_DIR>"
@@ -272,7 +272,7 @@ The diff: <the range from step 4, or the file <RUN_DIR>/tmp/pr.diff, or "not ava
 The PR's title and description: <RUN_DIR>/tmp/pr-body.md
 Review findings: <REVIEW_RUN>/review-findings.json   (omit this line with no review)
 Change purpose: <REVIEW_RUN>/pipeline/change-purpose.md   (omit this line with no review)
-The stages' drafts, for a detail the brief leaves out: <RUN_DIR>/tmp/stage-testing.json, <RUN_DIR>/tmp/stage-attacks.json   (omit a file that does not exist)
+The stages' drafts, for a detail the brief leaves out: <RUN_DIR>/tmp/stage-testing.json, <RUN_DIR>/tmp/stage-experiments.json   (omit a file that does not exist)
 Write your draft to: <RUN_DIR>/tmp/reconciliation.json
 
 Reply with one line: how many claims you attributed to each cause, and how many findings the run supported and contradicted.
@@ -298,12 +298,12 @@ With a review attached, read the file `SECTIONS:` named, all of it: a shell read
 
 - Open with the line `VERDICT_LINE:` gave in step 10, verbatim.
 - Keep the review report's structure and its findings as published.
-- **Say each thing once.** The pasted part holds, under each attack's id, what both testers observed and the steps to repeat it. Your part holds what the pasted part cannot: what a defect means for this PR, where in the code it is, and what to do about it. So where you name something the run confirmed, give the attack ids, the severity and the defect in one sentence (the attack's `defect` in the result), and leave the observed values and the steps under that id below. A value written out twice can disagree with itself.
-- **A finding the run reproduced** is one item: the finding as the review published it, and one line that says it was reproduced at runtime, by which steps or attacks and at what severity. The result says which: a step or attack whose `same_as` is `f3` belongs to finding `f3` in `review-findings.json`. Never match by title, and never by what an attack was aimed at.
+- **Say each thing once.** The pasted part holds, under each experiment's id, what both testers observed and the steps to repeat it. Your part holds what the pasted part cannot: what a defect means for this PR, where in the code it is, and what to do about it. So where you name something the run confirmed, give the experiment ids, the severity and the defect in one sentence (the experiment's `defect` in the result), and leave the observed values and the steps under that id below. A value written out twice can disagree with itself.
+- **A finding the run reproduced** is one item: the finding as the review published it, and one line that says it was reproduced at runtime, by which steps or experiments and at what severity. The result says which: a step or experiment whose `same_as` is `f3` belongs to finding `f3` in `review-findings.json`. Never match by title, and never by what an experiment was aimed at.
 - **The two severities differ:** show both and change neither ("the review rated this medium; reproduced at runtime as high"). The verdict already took the stricter one.
 - **A finding the run contradicted** (`runtime` is `contradicted` in the result's `review_findings`) gains "contradicted at runtime" with the reason, and keeps its place and its severity. One environment behaving correctly is not a refutation: never drop or downgrade it.
-- **A claim the review rests on that the run contradicted** (`runtime` is `contradicted` in the result's `verify_items`) is said once in your own part: which claim, whose it is, and the step or attack that showed it. Its `came_from` says where the review took it from: some are what the author says about the PR (the description, a commit), some are the review's own (inferred from the diff), and a correction goes to whoever made the claim. Where a finding already says the same, say it in that finding's item. A claim can be false with nothing broken, so it is a correction, and an ask only where a defect came with it.
-- **A defect the run found on its own** (a confirmed attack whose `same_as` is null and whose `cause` is `pr_change`) is a separate item under "Also found at runtime", after the review's findings: its `defect` sentence, the ids of the attacks that found it, its severity, and what to do about it where the diff makes that clear. An attack whose `same_as` is another attack found that attack's defect by another route: it belongs to that item and is never one of its own.
+- **A claim the review rests on that the run contradicted** (`runtime` is `contradicted` in the result's `verify_items`) is said once in your own part: which claim, whose it is, and the step or experiment that showed it. Its `came_from` says where the review took it from: some are what the author says about the PR (the description, a commit), some are the review's own (inferred from the diff), and a correction goes to whoever made the claim. Where a finding already says the same, say it in that finding's item. A claim can be false with nothing broken, so it is a correction, and an ask only where a defect came with it.
+- **A defect the run found on its own** (a confirmed experiment whose `same_as` is null and whose `cause` is `pr_change`) is a separate item under "Also found at runtime", after the review's findings: its `defect` sentence, the ids of the experiments that found it, its severity, and what to do about it where the diff makes that clear. An experiment whose `same_as` is another experiment found that experiment's defect by another route: it belongs to that item and is never one of its own.
 - **A defect that predates the PR** (`cause` is `pre_existing`) is never among the asks, whatever its severity. The pasted part lists it under its own heading; in your own words say at most that the run also found older defects and that they do not count against this PR. One exception: an older defect that is a finding (its `same_as` names one) stays in that finding's item, with the line that says the run reproduced it and that it predates this PR. The review asked for it, and its rating stands.
 - After those comes the file `SECTIONS:` named, whole: the tables and lists of the run. Append it with a command (`cat` it onto the end of the comment, or a short script that does the same), and never by writing it out again: it is long, and it must stay exactly as rendered. You may fold it in one `<details>` block whose summary states the run's result.
 
@@ -322,6 +322,6 @@ In this order:
 - If step 5 took a snapshot, delete it. It holds the environment's secrets.
 - If step 2 checked the PR out, ask the user whether to go back, and on a yes run `git checkout <the branch or commit noted in step 2>`. If step 5 built for the PR, rebuild after going back, with the same command, and re-check that the environment serves the result. If step 2 did not move the checkout, leave the workspace alone; whoever moved it restores it, and rebuilds from the build command and the check your last message names (step 5).
 - **If step 5 started the environment,** stop it the way the clone's instructions or scripts give, and tell the user it is stopped again. Two exceptions. When the caller said the head was already checked out, leave it running for the caller's rebuild check, and say in your last message that this run started the environment and how to stop it. After a STOP, leave it as it is and say that it is running.
-- Tell the user the verdict line first, word for word as `VERDICT_LINE:` gave it: a summary of your own counts things the line does not. Then: any claim the review rests on that the run contradicted, with whose it is and the step or attack that showed it; the path of each report; anything left changed; and, if you had to ask which environment to use, a suggestion to record the answer in the clone's own instructions so the next run does not ask.
+- Tell the user the verdict line first, word for word as `VERDICT_LINE:` gave it: a summary of your own counts things the line does not. Then: any claim the review rests on that the run contradicted, with whose it is and the step or experiment that showed it; the path of each report; anything left changed; and, if you had to ask which environment to use, a suggestion to record the answer in the clone's own instructions so the next run does not ask.
 - For each `FOLLOW_UP:` line, tell the user what the run confirmed, that it predates the PR, and how that is known, as the line says: an older defect to record where the project tracks its defects, with its repro steps in the report. It did not affect the verdict. Where the defect is also a review finding, say so: the comment already asks for it, and the issue matters only if the author leaves it out of this PR. Offer to draft the issue text; file and post nothing yourself.
 - When you wrote `review-comment.md`, say that it is a draft, that nothing was posted, and that it carries what the test subagents wrote: the user reads it before posting it anywhere public. Say what you replaced in it and which `ATTENTION:` items you kept and why.

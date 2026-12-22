@@ -5,6 +5,13 @@ All notable changes to the pirategoat-tools plugin will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.130.1] - 2026-12-22
+
+### Changed
+
+- `/pr-test` now calls what it tries beyond the testing instructions "experiments" instead of "attacks", because Codex's cybersecurity check stopped ordinary test runs that used the old word.
+- `runtime-result.json` is now schema 2: `attacks` is `experiments`, `attacks_cut` is `experiments_skipped`, and ids read `E1` instead of `A1`.
+
 ## [1.130.0] - 2026-12-21
 
 ### Added

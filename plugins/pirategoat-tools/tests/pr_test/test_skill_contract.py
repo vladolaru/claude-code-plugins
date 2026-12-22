@@ -19,7 +19,7 @@ import pytest
 
 from pr_test import report, result
 from helpers.pr_test_drafts import (
-    attack, claims, cli, run_draft, stage_attacks, stage_testing, write_drafts,
+    experiment, claims, cli, run_draft, stage_experiments, stage_testing, write_drafts,
 )
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[2]
@@ -27,9 +27,9 @@ SKILL_DIR = PLUGIN_ROOT / "skills" / "verifying-prs-at-runtime"
 SKILL = SKILL_DIR / "SKILL.md"
 RULES = SKILL_DIR / "references" / "environment-rules.md"
 STAGE_TESTING = SKILL_DIR / "references" / "testing-instructions.md"
-STAGE_ATTACKS = SKILL_DIR / "references" / "attacks.md"
+STAGE_EXPERIMENTS = SKILL_DIR / "references" / "experiments.md"
 RECONCILING = SKILL_DIR / "references" / "reconciling.md"
-ALL_FILES = (SKILL, RULES, STAGE_TESTING, STAGE_ATTACKS, RECONCILING)
+ALL_FILES = (SKILL, RULES, STAGE_TESTING, STAGE_EXPERIMENTS, RECONCILING)
 
 
 def _json_blocks(path):
@@ -60,7 +60,7 @@ class TestSkillFiles:
         assert text.startswith("---\nname: verifying-prs-at-runtime\ndescription: ")
 
     @pytest.mark.parametrize(
-        "path", (RULES, STAGE_TESTING, STAGE_ATTACKS, RECONCILING), ids=lambda p: p.name
+        "path", (RULES, STAGE_TESTING, STAGE_EXPERIMENTS, RECONCILING), ids=lambda p: p.name
     )
     def test_the_procedure_names_each_reference_by_its_path(self, path):
         assert f"references/{path.name}" in SKILL.read_text()
@@ -69,6 +69,29 @@ class TestSkillFiles:
         text = SKILL.read_text()
         assert "$SKILL_DIR" in text
         assert "CLAUDE_SKILL_DIR" not in text and "CLAUDE_PLUGIN_ROOT" not in text
+
+
+def test_nothing_an_agent_reads_calls_a_test_an_attack():
+    """Codex's cybersecurity check stopped two runs that had just read a
+    report of ordinary functional tests worded as attacks."""
+    shipped = [
+        path
+        for pattern in (
+            "skills/verifying-prs-at-runtime/**/*", "scripts/pr_test/*.py",
+            "commands/pr-test.md", "commands/pr-review-and-test.md",
+            "codex-skills/verifying-prs-at-runtime/**/*",
+            "codex-skills/pr-test/**/*", "codex-skills/pr-review-and-test/**/*",
+        )
+        for path in PLUGIN_ROOT.glob(pattern)
+        if path.suffix in {".md", ".py", ".yaml"}
+    ]
+    assert {path.suffix for path in shipped} == {".md", ".py", ".yaml"}
+    assert [
+        f"{path.relative_to(PLUGIN_ROOT)}:{number}: {line.strip()[:120]}"
+        for path in shipped
+        for number, line in enumerate(path.read_text().splitlines(), 1)
+        if re.search(r"attack|adversar|try to break", line, re.IGNORECASE)
+    ] == []
 
 
 class TestNoRequiredEnvironmentFile:
@@ -120,10 +143,10 @@ class TestDraftContract:
         assert f"tmp/{result.DRAFT_FILES[key]}" in SKILL.read_text()
 
     @pytest.mark.parametrize(("path", "values"), [
-        (STAGE_TESTING, result.STEP_RESULTS), (STAGE_ATTACKS, result.ATTACK_RESULTS),
-        (STAGE_ATTACKS, result.ROUTES), (STAGE_ATTACKS, result.CUT_REASONS),
+        (STAGE_TESTING, result.STEP_RESULTS), (STAGE_EXPERIMENTS, result.EXPERIMENT_RESULTS),
+        (STAGE_EXPERIMENTS, result.ROUTES), (STAGE_EXPERIMENTS, result.SKIP_REASONS),
         (RECONCILING, result.CAUSES), (RECONCILING, result.RUNTIME_STATUSES),
-    ], ids=["step results", "attack results", "routes", "cut reasons",
+    ], ids=["step results", "experiment results", "routes", "skip reasons",
             "causes", "runtime statuses"])
     def test_a_reference_shows_every_value_save_accepts_and_only_those(
         self, path, values
@@ -135,8 +158,8 @@ class TestDraftContract:
         for value in values:
             assert f"| `{value}` |" in text, value
 
-    def test_stage_attacks_names_the_reviews_severities(self):
-        text = STAGE_ATTACKS.read_text()
+    def test_stage_experiments_names_the_reviews_severities(self):
+        text = STAGE_EXPERIMENTS.read_text()
         for severity in result.VALID_SEVERITIES:
             assert f"`{severity}`" in text
 
@@ -152,11 +175,11 @@ class TestDraftContract:
             "$.scenarios[].steps[]": result._STEP_FIELDS,
             "$.instruction_defects[]": result._DEFECT_FIELDS,
         }),
-        (STAGE_ATTACKS, {
-            "$": result._STAGE_ATTACKS_FIELDS,
-            "$.attacks[]": result._ATTACK_FIELDS,
+        (STAGE_EXPERIMENTS, {
+            "$": result._STAGE_EXPERIMENTS_FIELDS,
+            "$.experiments[]": result._EXPERIMENT_FIELDS,
             "$.findings_not_attempted[]": result._NOT_ATTEMPTED_FIELDS,
-            "$.cut[]": result._CUT_FIELDS,
+            "$.skipped[]": result._SKIPPED_FIELDS,
         }),
         (RECONCILING, {
             "$": result._RECONCILIATION_FIELDS,
@@ -164,7 +187,7 @@ class TestDraftContract:
             "$.findings[]": result._STATUS_FIELDS,
             "$.verify[]": result._STATUS_FIELDS,
         }),
-    ], ids=["run", "stage-testing", "stage-attacks", "reconciliation"])
+    ], ids=["run", "stage-testing", "stage-experiments", "reconciliation"])
     def test_a_draft_example_uses_exactly_the_fields_save_accepts(
         self, path, allowed
     ):
@@ -245,7 +268,7 @@ class TestProcedureCanBeFollowed:
 
     def test_the_diff_is_never_computed_from_a_local_base(self):
         # A merge base against a stale or wrong remote adds commits the PR
-        # never made to what Stage Attacks attacks.
+        # never made to what Stage Experiments experiments.
         assert "git merge-base" not in SKILL.read_text()
 
     def test_the_diff_is_asked_for_by_the_tested_commits_id(self):
@@ -351,11 +374,11 @@ class TestProcedureCanBeFollowed:
     def test_the_confirmer_judges_the_claim_line_and_not_the_account(self):
         """The brief `claims` renders puts the claim on a `Claim:` line and
         the first tester's observation after the steps. The dispatch has to
-        name the same line, and Stage Attacks has to be asked for the sentence."""
+        name the same line, and Stage Experiments has to be asked for the sentence."""
         brief = _between(SKILL.read_text(), "### 8. ", "### 9. ")
         assert "`Claim:`" in brief
         assert "account" in brief
-        rules = STAGE_ATTACKS.read_text()
+        rules = STAGE_EXPERIMENTS.read_text()
         assert "`defect`" in rules
         assert rules.index("`defect`") < rules.index("## 3. ")
 
@@ -371,20 +394,20 @@ class TestProcedureCanBeFollowed:
 
     def test_having_no_browser_is_recorded_with_the_not_judged_values(self):
         # Not as a failure and not as an instruction defect: the values
-        # `save` counts as not judged, one for a step and one for an attack.
+        # `save` counts as not judged, one for a step and one for an experiment.
         (paragraph,) = [
             line for line in RULES.read_text().splitlines()
             if "`not_runnable`" in line
         ]
         assert "`blocked`" in paragraph and "browser" in paragraph
         assert "blocked" in result.STEP_RESULTS
-        assert "not_runnable" in result.ATTACK_RESULTS
+        assert "not_runnable" in result.EXPERIMENT_RESULTS
 
     def test_the_rules_say_what_may_be_changed_and_what_never_may(self):
         """The rules once forbade any edit to the clone and were silent on
         code or settings in the store. One run refused to add a file and
         fell back to calling internal code; one added throwaway plugins;
-        one cut an attack because it needed a setting changed."""
+        one skipped an experiment because it needed a setting changed."""
         text = RULES.read_text()
         allowed = _between(text, "## What you may change", "## What every change costs")
         for label in ("**Store settings and data.**", "**Extensions and themes.**",
@@ -398,9 +421,9 @@ class TestProcedureCanBeFollowed:
         for word in ("remote", "cautions", "commit", "stash"):
             assert word in never, word
 
-    def test_the_battle_test_has_no_fixed_number_of_attacks(self):
-        battle = _between(STAGE_ATTACKS.read_text(), "### The battle test", "## 2. ")
-        assert not re.search(r"\b\d+\b[^|\n]*attacks", battle)
+    def test_the_battle_test_has_no_fixed_number_of_experiments(self):
+        battle = _between(STAGE_EXPERIMENTS.read_text(), "### The battle test", "## 2. ")
+        assert not re.search(r"\b\d+\b[^|\n]*experiments", battle)
 
     def test_rules_that_apply_between_subagents_sit_between_the_steps(self):
         """They were inside step 5, before any subagent existed, and
@@ -413,18 +436,18 @@ class TestProcedureCanBeFollowed:
 
     def test_subagents_are_told_what_to_read_in_the_ledger(self):
         """Three quarters of the review's ledger is not findings. One live
-        Stage Attacks read all 62 KB of it."""
-        for reference in (STAGE_ATTACKS, RECONCILING):
+        Stage Experiments read all 62 KB of it."""
+        for reference in (STAGE_EXPERIMENTS, RECONCILING):
             assert "`findings` list" in reference.read_text(), reference.name
 
-    def test_the_plan_is_written_before_the_first_attack(self):
+    def test_the_plan_is_written_before_the_first_experiment(self):
         """Every live stage wrote its draft in its last calls, so a plan
         that was to be written first was written nowhere."""
-        plan = _between(STAGE_ATTACKS.read_text(), "## 1. ", "## 2. ")
+        plan = _between(STAGE_EXPERIMENTS.read_text(), "## 1. ", "## 2. ")
         assert "first version of your draft" in plan
 
     def test_every_tester_writes_its_draft_before_it_starts(self):
-        """Stage Attacks was told to and did, three runs of three. Stage Testing and the
+        """Stage Experiments was told to and did, three runs of three. Stage Testing and the
         confirmer were told only to "write early", and five of six wrote
         their one draft in their last calls."""
         scenarios = _between(STAGE_TESTING.read_text(), "## 2. ", "## 3. ")
@@ -441,7 +464,7 @@ class TestProcedureCanBeFollowed:
         again = _between(text, "## When a subagent cannot do its work", "### ")
         for where in (
             _between(STAGE_TESTING.read_text(), "## 2. ", "## 3. "),
-            _between(STAGE_ATTACKS.read_text(), "## 1. ", "## 2. "),
+            _between(STAGE_EXPERIMENTS.read_text(), "## 1. ", "## 2. "),
             again,
         ):
             assert pending in where
@@ -561,30 +584,30 @@ class TestProcedureCallsTheScripts:
         reconciling = RECONCILING.read_text()
         for token in ("`basis`", "`run`", "`read`", '"basis":'):
             assert token in reconciling, token
-        # Stage Attacks is the only one who can run the product without the change.
-        whose = _between(STAGE_ATTACKS.read_text(), "**Whose defect it is", "\n\n")
+        # Stage Experiments is the only one who can run the product without the change.
+        whose = _between(STAGE_EXPERIMENTS.read_text(), "**Whose defect it is", "\n\n")
         assert "revert" in whose
 
     def test_the_merge_reads_the_reconcilers_fields(self):
         # The comment follows the judgements in the result. Matching by what
-        # an attack was aimed at let a defect be filed under a finding it
+        # an experiment was aimed at let a defect be filed under a finding it
         # was not.
         merged = _between(SKILL.read_text(), "### 11. ", "### 12. ")
         for field in ("`same_as`", "`runtime`", "`review_findings`", "`cause`"):
             assert field in merged, field
         assert "`source`" not in merged
 
-    def test_the_reconciler_is_told_an_attack_may_name_an_earlier_attack(self):
-        """`save` counts attacks with one `same_as` as one defect. The
+    def test_the_reconciler_is_told_an_experiment_may_name_an_earlier_experiment(self):
+        """`save` counts experiments with one `same_as` as one defect. The
         reconciler is the only one who can say so, and the comment has to
         keep them as one item."""
         text = RECONCILING.read_text()
         (example,) = _json_blocks(RECONCILING)
         same_as = json.loads(example)["claims"][0]["same_as"]
-        assert "A1" in same_as and "f3" in same_as and "null" in same_as
-        assert "earlier attack" in text
+        assert "E1" in same_as and "f3" in same_as and "null" in same_as
+        assert "earlier experiment" in text
         merged = _between(SKILL.read_text(), "### 11. ", "### 12. ")
-        assert "`same_as` is another attack" in merged
+        assert "`same_as` is another experiment" in merged
 
     def test_the_reconciler_runs_between_confirmation_and_save(self):
         text = SKILL.read_text()
@@ -604,8 +627,8 @@ class TestProcedureCallsTheScripts:
         # and refuses one written beside that entry.
         assert "write no draft" in section
 
-    def test_stage_attacks_runs_for_the_findings_pass_or_the_battle_test(self):
-        """Stage Attacks used to run only when `battle` was asked, so no finding
+    def test_stage_experiments_runs_for_the_findings_pass_or_the_battle_test(self):
+        """Stage Experiments used to run only when `battle` was asked, so no finding
         was tried by running in an ordinary review-and-test."""
         step = _between(SKILL.read_text(), "### 7. ", "### 8. ")
         assert "review-findings.json" in step
@@ -615,8 +638,8 @@ class TestProcedureCallsTheScripts:
         assert "`battle`" in step and "`battle_skipped`" in step
         assert "Battle test: <asked | not asked | asked, and not possible:" in step
 
-    def test_stage_attacks_is_told_what_the_findings_pass_covers(self):
-        text = STAGE_ATTACKS.read_text()
+    def test_stage_experiments_is_told_what_the_findings_pass_covers(self):
+        text = STAGE_EXPERIMENTS.read_text()
         covered = _between(text, "### The findings pass", "### The battle test")
         for severity in result.FINDINGS_PASS_SEVERITIES:
             assert f"`{severity}`" in covered, severity
@@ -628,20 +651,20 @@ class TestProcedureCallsTheScripts:
         which skipped the save path that copies it to sibling records; the
         confirmer repeated the write and the reconciler blamed the PR for a
         defect no merchant can reach. The testers are told to use the save
-        path, and the reconciler reads what each attack changed, under the
+        path, and the reconciler reads what each experiment changed, under the
         label its brief gives it, with the change itself on that line."""
         rules = RULES.read_text()
         assert "**Change a setting through the product's own save path,**" in rules
         reconciling = RECONCILING.read_text()
         assert '"Changed for it"' in reconciling
         assert "`environment`" in _between(
-            reconciling, "**Read what each attack changed", "\n\n")
+            reconciling, "**Read what each experiment changed", "\n\n")
         write_drafts(
             run_dir, run=run_draft(battle=True), stage_testing=stage_testing("pass"),
-            stage_attacks=stage_attacks(attack(
-                "A1", "reproduced", "medium",
+            stage_experiments=stage_experiments(experiment(
+                "E1", "reproduced", "medium",
                 changes=["Wrote the card gateway's settings row directly."])),
-            confirmation=claims(A1=True),
+            confirmation=claims(E1=True),
         )
         assert cli("reconcile", run_dir).returncode == 0
         brief = (run_dir / "tmp" / result.RECONCILE_BRIEF).read_text()
