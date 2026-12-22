@@ -306,9 +306,12 @@ def generated_skill(tmp_path, monkeypatch):
     init_bare_repo(tmp_path)
     (tmp_path / ".gitignore").write_text("*.log\n")
     monkeypatch.setattr(gen, "REPO_ROOT", tmp_path)
-    skill = tmp_path / "plugins" / "example" / "codex-skills" / "demo"
+    skill = tmp_path / "plugins" / "example" / "codex-skills" / "Demo"
     old = [
-        gen.ExpectedFile(skill / "SKILL.md", "skill"),
+        gen.ExpectedFile(
+            skill / "SKILL.md",
+            f"{gen.GENERATED_MARKER} {gen.GENERATED_SKILL_SOURCE_PREFIXES[1]}",
+        ),
         gen.ExpectedFile(skill / "references" / "old.md", "text"),
         gen.ExpectedFile(skill / "references" / "topic.md", "text"),
         gen.ExpectedFile(skill / "notes" / "page.md", "text"),
@@ -334,6 +337,20 @@ def test_a_renamed_skill_asset_leaves_no_old_copy(generated_skill):
     gen.write(renamed)
     assert sorted(p.name for p in (skill / "references").iterdir()) == ["Topic.md", "new.md"]
     assert sorted(p.name for p in skill.iterdir()) == ["Notes", "SKILL.md", "references"]
+    assert gen.check(renamed) == 0
+
+
+def test_a_skill_and_its_asset_renamed_together(generated_skill):
+    """A skill renamed only in case is stale as a folder, and on a disk that
+    ignores case its old asset is stale too: removing the first takes both."""
+    gen, skill, old = generated_skill
+    renamed = [
+        gen.ExpectedFile(skill.with_name("demo") / "SKILL.md", old[0].content),
+        gen.ExpectedFile(skill.with_name("demo") / "references" / "new.md", "text"),
+    ]
+
+    gen.write(renamed)
+    assert [p.name for p in skill.parent.iterdir()] == ["demo"]
     assert gen.check(renamed) == 0
 
 

@@ -698,7 +698,7 @@ def write(expected: list[ExpectedFile]) -> int:
         if stale.is_dir():
             shutil.rmtree(stale)
         else:
-            stale.unlink()
+            stale.unlink(missing_ok=True)  # it may have gone with its folder
             # An emptied folder would lend its old spelling to a renamed one.
             with contextlib.suppress(OSError):
                 os.removedirs(stale.parent)
