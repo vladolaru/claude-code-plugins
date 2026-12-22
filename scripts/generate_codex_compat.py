@@ -616,7 +616,9 @@ def stale_generated_paths(expected: list[ExpectedFile]) -> list[Path]:
     """Skill folders nothing generates any more, and files left in live ones.
 
     A generated skill folder holds generated files only, so any other file in
-    it is the old copy of a renamed or deleted source.
+    it is the old copy of a renamed or deleted source. Git lists the files:
+    it leaves out what it ignores and never looks through a linked folder.
+    When it cannot answer, this fails before anything is removed.
     """
     expected_paths = {item.path for item in expected}
     expected_skills = {
@@ -642,13 +644,19 @@ def stale_generated_paths(expected: list[ExpectedFile]) -> list[Path]:
                 and skill_path.parent not in expected_skills
             ):
                 stale.append(skill_path.parent)
-    for skill_dir in expected_skills:
-        stale.extend(
-            path for path in skill_dir.rglob("*")
-            if path.is_file()
+    listed = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+         "--", "plugins/*/codex-skills/*"],
+        cwd=REPO_ROOT, capture_output=True, text=True, timeout=10, check=True,
+    ).stdout
+    for name in listed.split("\0"):
+        path = REPO_ROOT / name
+        if (
+            path.is_file()
             and path not in expected_paths
-            and not gitignored(path)
-        )
+            and not expected_skills.isdisjoint(path.parents)
+        ):
+            stale.append(path)
     return sorted(stale)
 
 

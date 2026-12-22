@@ -300,7 +300,8 @@ def test_gitignored_dotfiles_are_not_surfaced_skill_assets(tmp_path, monkeypatch
 
 def test_a_renamed_skill_asset_leaves_no_old_copy(tmp_path, monkeypatch):
     """The old copy of a renamed reference used to stay in the Codex skill,
-    and `--check` called the folder current."""
+    and `--check` called the folder current. What git ignores, or reaches
+    only through a linked folder, is not the generator's to remove."""
     gen = _load_generator()
     init_bare_repo(tmp_path)
     (tmp_path / ".gitignore").write_text(".DS_Store\n")
@@ -314,11 +315,18 @@ def test_a_renamed_skill_asset_leaves_no_old_copy(tmp_path, monkeypatch):
     old, ignored = skill / "references" / "old.md", skill / ".DS_Store"
     old.write_text("text")
     ignored.write_text("")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "mine.md").write_text("mine")
+    linked = skill.parent / "linked"
+    linked.symlink_to(elsewhere)
+    expected.append(gen.ExpectedFile(linked / "SKILL.md", "skill"))
 
     assert gen.check(expected) == 1
     gen.write(expected)
     assert not old.exists()
     assert ignored.exists()
+    assert (elsewhere / "mine.md").exists()
     assert gen.check(expected) == 0
 
 
