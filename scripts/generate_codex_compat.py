@@ -612,7 +612,13 @@ def expected_files(canonical: dict) -> list[ExpectedFile]:
     return files
 
 
-def stale_generated_skill_dirs(expected: list[ExpectedFile]) -> list[Path]:
+def stale_generated_paths(expected: list[ExpectedFile]) -> list[Path]:
+    """Skill folders nothing generates any more, and files left in live ones.
+
+    A generated skill folder holds generated files only, so any other file in
+    it is the old copy of a renamed or deleted source.
+    """
+    expected_paths = {item.path for item in expected}
     expected_skills = {
         item.path.parent
         for item in expected
@@ -636,6 +642,13 @@ def stale_generated_skill_dirs(expected: list[ExpectedFile]) -> list[Path]:
                 and skill_path.parent not in expected_skills
             ):
                 stale.append(skill_path.parent)
+    for skill_dir in expected_skills:
+        stale.extend(
+            path for path in skill_dir.rglob("*")
+            if path.is_file()
+            and path not in expected_paths
+            and not gitignored(path)
+        )
     return sorted(stale)
 
 
@@ -656,8 +669,8 @@ def check(expected: list[ExpectedFile]) -> int:
         elif item.path.read_text() != item.content:
             failures.append(f"STALE {item.path.relative_to(REPO_ROOT)}")
 
-    for stale_dir in stale_generated_skill_dirs(expected):
-        failures.append(f"UNEXPECTED {stale_dir.relative_to(REPO_ROOT)}")
+    for stale in stale_generated_paths(expected):
+        failures.append(f"UNEXPECTED {stale.relative_to(REPO_ROOT)}")
     for empty_dir in empty_legacy_skill_dirs():
         failures.append(f"UNEXPECTED {empty_dir.relative_to(REPO_ROOT)}")
 
@@ -672,9 +685,9 @@ def check(expected: list[ExpectedFile]) -> int:
 
 def write(expected: list[ExpectedFile]) -> int:
     changed = 0
-    for stale_dir in stale_generated_skill_dirs(expected):
-        shutil.rmtree(stale_dir)
-        print(f"REMOVED {stale_dir.relative_to(REPO_ROOT)}")
+    for stale in stale_generated_paths(expected):
+        shutil.rmtree(stale) if stale.is_dir() else stale.unlink()
+        print(f"REMOVED {stale.relative_to(REPO_ROOT)}")
         changed += 1
     for empty_dir in empty_legacy_skill_dirs():
         empty_dir.rmdir()

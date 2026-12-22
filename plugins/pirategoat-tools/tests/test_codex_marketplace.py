@@ -298,6 +298,30 @@ def test_gitignored_dotfiles_are_not_surfaced_skill_assets(tmp_path, monkeypatch
     assert generated[adapter / ".reference"] == "Skill reference text.\n"
 
 
+def test_a_renamed_skill_asset_leaves_no_old_copy(tmp_path, monkeypatch):
+    """The old copy of a renamed reference used to stay in the Codex skill,
+    and `--check` called the folder current."""
+    gen = _load_generator()
+    init_bare_repo(tmp_path)
+    (tmp_path / ".gitignore").write_text(".DS_Store\n")
+    monkeypatch.setattr(gen, "REPO_ROOT", tmp_path)
+    skill = tmp_path / "plugins" / "example" / "codex-skills" / "demo"
+    expected = [
+        gen.ExpectedFile(skill / "SKILL.md", "skill"),
+        gen.ExpectedFile(skill / "references" / "new.md", "text"),
+    ]
+    gen.write(expected)
+    old, ignored = skill / "references" / "old.md", skill / ".DS_Store"
+    old.write_text("text")
+    ignored.write_text("")
+
+    assert gen.check(expected) == 1
+    gen.write(expected)
+    assert not old.exists()
+    assert ignored.exists()
+    assert gen.check(expected) == 0
+
+
 def test_skill_and_command_sharing_a_name_fail_generation(tmp_path):
     """A shared skill and a command with the same name both generate
     codex-skills/<name>/SKILL.md; the second silently overwrote the first
