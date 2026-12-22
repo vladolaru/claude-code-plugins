@@ -10,12 +10,12 @@ happened and computes the overall verdict.
                            environment, and whether a battle test was asked
     tmp/stage-testing.json
                            Stage Testing: scenarios and instruction defects
-    tmp/stage-attacks.json
-                           Stage Attacks: attacks. Required when the
+    tmp/stage-experiments.json
+                           Stage Experiments: what it tried. Required when the
                            battle test ran or the attached review has a
                            finding rated medium or higher; refused otherwise
     tmp/confirmation.json  the confirmer: one claim per failed step and per
-                           reproduced attack
+                           reproduced experiment
     tmp/reconciliation.json  the reconciler: the cause of each confirmed
                            claim, and what the run showed about every review
                            finding and every claim the review rests on
@@ -34,12 +34,12 @@ approving, because nobody ruled it out.
 
 A stage that was asked for and did not run is a recorded fact, never an
 absence. ``run.json`` says whether a battle test was asked for and, when it
-could not run, why; a missing ``stage-attacks.json`` is then an error, not a run
-that reads as if it had never been asked.
+could not run, why; a missing ``stage-experiments.json`` is then an error,
+not a run that reads as if it had never been asked.
 
-Stage Attacks owes a findings pass whenever a review is attached: one attempt for
-every finding rated medium or higher, or a stated reason running cannot
-show it. The ledger decides what is owed, and this module reads the ledger,
+Stage Experiments owes a findings pass whenever a review is attached: one
+attempt for every finding rated medium or higher, or a stated reason running
+cannot show it. The ledger decides what is owed, and this module reads the ledger,
 so the pass does not depend on anyone remembering to ask for it.
 
 One verdict is settled over both halves. The review's ladder counts
@@ -98,24 +98,24 @@ from review.verdict_rules import (  # noqa: E402
     publish_verdict,
 )
 
-RESULT_SCHEMA = 1
+RESULT_SCHEMA = 2
 RUN_STATUSES = ("completed", "blocked")
 STEP_RESULTS = ("pass", "fail", "blocked", "skipped")
-# An attack shows a defect, shows none, or could not be performed. Whose
-# defect it is, is not Stage Attacks' to say: it would be saying it
-# alone, before anyone repeated the attack. Every defect is confirmed first
+# An experiment shows a defect, shows none, or could not be performed. Whose
+# defect it is, is not Stage Experiments' to say: it would be saying it
+# alone, before anyone repeated the experiment. Every defect is confirmed first
 # and then given a cause by the reconciler.
-ATTACK_RESULTS = ("reproduced", "held", "not_runnable")
+EXPERIMENT_RESULTS = ("reproduced", "held", "not_runnable")
 # These vocabularies are the keys of the names `report.py` shows for them, so
 # a value cannot be accepted here that the report has no name for.
 #
-# How an attack was driven, strongest evidence first. A probe calls the
+# How an experiment was driven, strongest evidence first. A probe calls the
 # product's code directly: it shows what the code does, not that a user can
 # reach it, and a reader has to be able to tell the two apart.
 ROUTES = tuple(report.ROUTE_LABELS)
-# The only reasons an attack may be planned and not run. There is no fixed
-# number of attacks, and "it would take long" is not among these.
-CUT_REASONS = tuple(report.CUT_LABELS)
+# The only reasons an experiment may be planned and not run. There is no fixed
+# number of experiments, and "it would take long" is not among these.
+SKIP_REASONS = tuple(report.SKIP_LABELS)
 # What caused a confirmed claim. Only the first raises the verdict.
 CAUSES = tuple(report.CAUSE_LABELS)
 # How a cause of `pre_existing` is known. It excuses the PR entirely, and the
@@ -146,7 +146,7 @@ ATTACHABLE_REVIEW_VERDICTS = PUBLISHED_VERDICTS + (PUBLISHED_NOT_APPLICABLE,)
 DRAFT_FILES = {
     "run": "run.json",
     "stage_testing": "stage-testing.json",
-    "stage_attacks": "stage-attacks.json",
+    "stage_experiments": "stage-experiments.json",
     "confirmation": "confirmation.json",
     "reconciliation": "reconciliation.json",
 }
@@ -167,12 +167,12 @@ _STAGE_TESTING_FIELDS = ("scenarios", "instruction_defects", "left_changed")
 _SCENARIO_FIELDS = ("id", "title", "steps")
 _STEP_FIELDS = ("n", "action", "expected", "observed", "result", "evidence")
 _DEFECT_FIELDS = ("id", "scenario", "step", "problem")
-_STAGE_ATTACKS_FIELDS = (
-    "attacks", "cut", "findings_not_attempted", "left_changed",
+_STAGE_EXPERIMENTS_FIELDS = (
+    "experiments", "skipped", "findings_not_attempted", "left_changed",
 )
 _NOT_ATTEMPTED_FIELDS = ("id", "reason")
-_CUT_FIELDS = ("attack", "reason", "by", "detail")
-_ATTACK_FIELDS = (
+_SKIPPED_FIELDS = ("experiment", "reason", "by", "detail")
+_EXPERIMENT_FIELDS = (
     "id", "target", "hypothesis", "method", "source", "route", "changes",
     "result", "observed", "defect", "severity", "repro_steps", "evidence",
 )
@@ -185,9 +185,9 @@ _STATUS_FIELDS = ("id", "runtime", "by", "reason")
 _ID_RES = {
     "scenario": (re.compile(r"T[1-9][0-9]*"), "T1"),
     "defect": (re.compile(r"D[1-9][0-9]*"), "D1"),
-    "attack": (report.ATTACK_ID_RE, "A1"),
+    "experiment": (report.EXPERIMENT_ID_RE, "E1"),
 }
-_ATTACK_SOURCE_RE = re.compile(r"(?:f|V|T)[1-9][0-9]*|diff")
+_EXPERIMENT_SOURCE_RE = re.compile(r"(?:f|V|T)[1-9][0-9]*|diff")
 
 
 # ---------------------------------------------------------------------------
@@ -208,7 +208,7 @@ def _ranked_review_verdict(review_verdict):
     return review_verdict if review_verdict in PUBLISHED_VERDICTS else None
 
 
-def summarize(scenarios, attacks, findings=None, review_verdict=None):
+def summarize(scenarios, experiments, findings=None, review_verdict=None):
     """Count what happened, and settle the union the verdict is read from.
 
     Only confirmed claims the PR's change caused reach the verdict counts
@@ -217,10 +217,10 @@ def summarize(scenarios, attacks, findings=None, review_verdict=None):
     A claim nobody could repeat (`confirmed` is null) is counted apart from
     one that was repeated and did not recur (`confirmed` is false).
 
-    Defects are counted, not attacks. Confirmed attacks with one cause and
+    Defects are counted, not experiments. Confirmed experiments with one cause and
     one `report.defect_key()` are one defect, at the strictest severity any
-    of them found: several routes to one thing to fix. `confirmed_attacks`
-    keeps the number of attacks, for the verdict line. Counted per attack,
+    of them found: several routes to one thing to fix. `confirmed_experiments`
+    keeps the number of experiments, for the verdict line. Counted per experiment,
     five routes to one medium defect read as five mediums, which is the
     count the ladder asks for changes at.
 
@@ -248,23 +248,23 @@ def summarize(scenarios, attacks, findings=None, review_verdict=None):
                 if step.get("confirmed") is True:
                     failed_by_cause[report.cause_of(step)] += 1
                 unrepeated_failed_steps += step.get("confirmed") is None
-    attack_counts = {result: 0 for result in ATTACK_RESULTS}
+    experiment_counts = {result: 0 for result in EXPERIMENT_RESULTS}
     by_other_cause = {cause: 0 for cause in ("pre_existing", "environment")}
-    confirmed_attacks = {PR_CAUSED: 0, **by_other_cause}
+    confirmed_experiments = {PR_CAUSED: 0, **by_other_cause}
     unrepeated_defects = 0
     defects = {}  # (cause, defect key) -> the strictest severity found
-    for attack in attacks or []:
-        attack_counts[attack["result"]] += 1
-        if attack["result"] != "reproduced":
+    for experiment in experiments or []:
+        experiment_counts[experiment["result"]] += 1
+        if experiment["result"] != "reproduced":
             continue
-        unrepeated_defects += attack.get("confirmed") is None
-        if attack.get("confirmed") is not True:
+        unrepeated_defects += experiment.get("confirmed") is None
+        if experiment.get("confirmed") is not True:
             continue
-        cause = report.cause_of(attack)
-        confirmed_attacks[cause] += 1
-        defect = (cause, report.defect_key(attack["id"], attack))
+        cause = report.cause_of(experiment)
+        confirmed_experiments[cause] += 1
+        defect = (cause, report.defect_key(experiment["id"], experiment))
         defects[defect] = _stricter(
-            attack["severity"], defects.get(defect, attack["severity"])
+            experiment["severity"], defects.get(defect, experiment["severity"])
         )
     by_severity = {severity: 0 for severity in VALID_SEVERITIES}
     finding_ids = {finding["id"] for finding in findings or []}
@@ -296,11 +296,11 @@ def summarize(scenarios, attacks, findings=None, review_verdict=None):
         union.append(entry)
     return {
         "steps": steps,
-        "attacks": attack_counts,
+        "experiments": experiment_counts,
         "failed_steps_by_cause": failed_by_cause,
         "confirmed_defects_by_severity": by_severity,
         "defects_by_other_cause": by_other_cause,
-        "confirmed_attacks": confirmed_attacks,
+        "confirmed_experiments": confirmed_experiments,
         "union_verdict": derive_review_state(union)["verdict"],
         "unrepeated_failed_steps": unrepeated_failed_steps,
         "unrepeated_defects": unrepeated_defects,
@@ -396,26 +396,28 @@ def _battle_skipped_clause(battle_skipped):
     return f"battle test not run ({_one_line(battle_skipped)})"
 
 
-def _attacks_clause(summary, attacks_ran):
-    if not attacks_ran:
+def _experiments_clause(summary, experiments_ran):
+    if not experiments_ran:
         return ""
-    attacks = summary["attacks"]
-    total = sum(attacks.values())
+    experiments = summary["experiments"]
+    total = sum(experiments.values())
     if not total:
-        return "no attacks were run"
+        return "no experiments were run"
     by_severity = summary["confirmed_defects_by_severity"]
-    confirmed = summary["confirmed_attacks"]
+    confirmed = summary["confirmed_experiments"]
     defects = sum(by_severity.values())
     if defects:
         detail = ", ".join(
             f"{count} {severity}" for severity, count in by_severity.items() if count
         )
         clause = (
-            f"{confirmed[PR_CAUSED]} of {_plural(total, 'attack')} reproduced "
+            f"{confirmed[PR_CAUSED]} of {_plural(total, 'experiment')} reproduced "
             f"{_plural(defects, 'defect')} of this PR ({detail})"
         )
     else:
-        clause = f"none of {_plural(total, 'attack')} reproduced a defect of this PR"
+        clause = (
+            f"none of {_plural(total, 'experiment')} reproduced a defect of this PR"
+        )
     other = summary["defects_by_other_cause"]
     if other["pre_existing"]:
         clause += (
@@ -430,7 +432,7 @@ def _attacks_clause(summary, attacks_ran):
     unrepeated = summary["unrepeated_defects"]
     if unrepeated:
         clause += f", {unrepeated} could not be independently repeated"
-    did_not_recur = attacks["reproduced"] - sum(confirmed.values()) - unrepeated
+    did_not_recur = experiments["reproduced"] - sum(confirmed.values()) - unrepeated
     if did_not_recur:
         clause += f", {did_not_recur} did not recur"
     return clause
@@ -447,13 +449,13 @@ def _findings_clause(summary):
 
 
 def verdict_line(status, blocked_reason, review_verdict, summary, overall, *,
-                 attacks_ran=False, battle_skipped=None):
+                 experiments_ran=False, battle_skipped=None):
     """The one line both reports open with.
 
     It says what ran as well as what went wrong. "Nothing failed" over a
     run that judged nothing would read as a clean bill of health at the top
     of a PR comment, and so would a run whose battle test was asked for and
-    never ran. `attacks_ran` is true whenever Stage Attacks wrote a
+    never ran. `experiments_ran` is true whenever Stage Experiments wrote a
     draft, for the findings pass alone as much as for a battle test.
     """
     review = (
@@ -466,7 +468,7 @@ def verdict_line(status, blocked_reason, review_verdict, summary, overall, *,
             clause
             for clause in (
                 _steps_clause(summary),
-                _attacks_clause(summary, attacks_ran),
+                _experiments_clause(summary, experiments_ran),
                 _battle_skipped_clause(battle_skipped),
                 _findings_clause(summary),
             )
@@ -485,7 +487,7 @@ def _text(value, where, problems):
         problems.append(f"{where} must be a non-empty string")
 
 
-# The result every step and attack has in a tester's first draft, written
+# The result every step and experiment has in a tester's first draft, written
 # before it starts. It is no answer: a draft that still holds it was not
 # finished, and no command accepts one. A result of its own, because the
 # values an unreached entry could otherwise carry (`blocked`,
@@ -685,64 +687,67 @@ def _validate_stage_testing(stage, problems):
     _refuse_pending(pending, where, "blocked", problems)
 
 
-def _validate_stage_attacks(stage, problems):
-    where = DRAFT_FILES["stage_attacks"]
-    if not _fields(stage, _STAGE_ATTACKS_FIELDS, where, problems):
+def _validate_stage_experiments(stage, problems):
+    where = DRAFT_FILES["stage_experiments"]
+    if not _fields(stage, _STAGE_EXPERIMENTS_FIELDS, where, problems):
         return
-    attack_ids, pending = set(), []
-    for index, attack in _entries(stage.get("attacks"), f"{where}.attacks", problems):
-        here = f"{where}.attacks[{index}]"
-        if not _fields(attack, _ATTACK_FIELDS, here, problems):
+    experiment_ids, pending = set(), []
+    for index, experiment in _entries(
+        stage.get("experiments"), f"{where}.experiments", problems
+    ):
+        here = f"{where}.experiments[{index}]"
+        if not _fields(experiment, _EXPERIMENT_FIELDS, here, problems):
             continue
-        _check_id(attack.get("id"), "attack", here, attack_ids, problems)
+        _check_id(experiment.get("id"), "experiment", here, experiment_ids, problems)
         for key in ("target", "hypothesis", "method", "observed"):
-            _text(attack.get(key), f"{here}.{key}", problems)
-        source = attack.get("source")
-        if not isinstance(source, str) or not _ATTACK_SOURCE_RE.fullmatch(source):
+            _text(experiment.get(key), f"{here}.{key}", problems)
+        source = experiment.get("source")
+        if not isinstance(source, str) or not _EXPERIMENT_SOURCE_RE.fullmatch(source):
             problems.append(
                 f"{here}.source is {source!r}; use a review finding id (f3), a "
                 "Verify item (V2), a scenario (T1) or diff"
             )
-        _one_of(attack.get("route"), ROUTES, f"{here}.route", problems)
-        _text_list(attack.get("changes"), f"{here}.changes", problems)
-        result = attack.get("result")
+        _one_of(experiment.get("route"), ROUTES, f"{here}.route", problems)
+        _text_list(experiment.get("changes"), f"{here}.changes", problems)
+        result = experiment.get("result")
         if result == PENDING:
-            pending.append(str(attack.get("id")))
+            pending.append(str(experiment.get("id")))
         else:
-            _one_of(result, ATTACK_RESULTS, f"{here}.result", problems)
-        _text_list(attack.get("evidence"), f"{here}.evidence", problems)
-        # What a defect carries. Steps to repeat an attack that held are
+            _one_of(result, EXPERIMENT_RESULTS, f"{here}.result", problems)
+        _text_list(experiment.get("evidence"), f"{here}.evidence", problems)
+        # What a defect carries. Steps to repeat an experiment that held are
         # welcome too, so only the other two are refused without a defect.
         if result == "reproduced":
             _one_of(
-                attack.get("severity"), VALID_SEVERITIES, f"{here}.severity", problems
+                experiment.get("severity"), VALID_SEVERITIES, f"{here}.severity",
+                problems,
             )
-            _text(attack.get("defect"), f"{here}.defect", problems)
+            _text(experiment.get("defect"), f"{here}.defect", problems)
             _text_list(
-                attack.get("repro_steps"), f"{here}.repro_steps", problems,
+                experiment.get("repro_steps"), f"{here}.repro_steps", problems,
                 non_empty=True,
             )
             continue
         for key in ("severity", "defect"):
-            if attack.get(key) is not None:
+            if experiment.get(key) is not None:
                 problems.append(
-                    f"{here}.{key} is only for a reproduced attack; use null"
+                    f"{here}.{key} is only for a reproduced experiment; use null"
                 )
-        if attack.get("repro_steps") is not None:
-            _text_list(attack.get("repro_steps"), f"{here}.repro_steps", problems)
-    for index, entry in _entries(stage.get("cut"), f"{where}.cut", problems):
-        here = f"{where}.cut[{index}]"
-        if not _fields(entry, _CUT_FIELDS, here, problems):
+        if experiment.get("repro_steps") is not None:
+            _text_list(experiment.get("repro_steps"), f"{here}.repro_steps", problems)
+    for index, entry in _entries(stage.get("skipped"), f"{where}.skipped", problems):
+        here = f"{where}.skipped[{index}]"
+        if not _fields(entry, _SKIPPED_FIELDS, here, problems):
             continue
-        _text(entry.get("attack"), f"{here}.attack", problems)
+        _text(entry.get("experiment"), f"{here}.experiment", problems)
         _text(entry.get("detail"), f"{here}.detail", problems)
-        _one_of(entry.get("reason"), CUT_REASONS, f"{here}.reason", problems)
+        _one_of(entry.get("reason"), SKIP_REASONS, f"{here}.reason", problems)
         by = entry.get("by")
         if entry.get("reason") == "shown_by":
             if not isinstance(by, str) or not by.strip():
                 problems.append(
-                    f"{here}.by must name the step or attack that shows it "
-                    "(T1, T1.2 or A3)"
+                    f"{here}.by must name the step or experiment that shows it "
+                    "(T1, T1.2 or E3)"
                 )
         elif by is not None:
             problems.append(f"{here}.by is only for shown_by; use null")
@@ -759,27 +764,27 @@ def _validate_stage_attacks(stage, problems):
 
 
 def _validate_findings_pass(stage, ledger, battle_ran, problems):
-    """Stage Attacks against the ledger: every owed finding is accounted for.
+    """Stage Experiments against the ledger: every owed finding is accounted for.
 
-    A finding rated medium or higher has an attack sourced from it, or an
+    A finding rated medium or higher has an experiment sourced from it, or an
     entry saying why running cannot show it, and never both. Without a
-    battle test there is no exploration, so every attack comes from a
+    battle test there is no exploration, so every experiment comes from a
     finding.
 
-    Called only on a draft `_validate_stage_attacks()` found no problem in: this
+    Called only on a draft `_validate_stage_experiments()` found no problem in: this
     compares values across drafts and relies on their types.
     """
-    where = DRAFT_FILES["stage_attacks"]
+    where = DRAFT_FILES["stage_experiments"]
     known = {finding["id"]: finding for finding in ledger or []}
     sourced = {}
-    for index, attack in enumerate(stage["attacks"]):
-        source = attack.get("source")
+    for index, experiment in enumerate(stage["experiments"]):
+        source = experiment.get("source")
         if source in known:
-            sourced.setdefault(source, []).append(attack.get("id"))
+            sourced.setdefault(source, []).append(experiment.get("id"))
         elif not battle_ran:
             problems.append(
-                f"{where}.attacks[{index}].source is {source!r}, and no battle "
-                "test ran: without `battle` every attack reproduces a finding "
+                f"{where}.experiments[{index}].source is {source!r}, and no battle "
+                "test ran: without `battle` every experiment reproduces a finding "
                 f"of the attached review (one of: {', '.join(known) or 'none'})"
             )
     listed = set()
@@ -801,21 +806,21 @@ def _validate_findings_pass(stage, ledger, battle_ran, problems):
     for finding_id in _owed_findings(ledger):
         if finding_id not in sourced and finding_id not in listed:
             problems.append(
-                f"{where} has no attack sourced from {finding_id}, a finding "
+                f"{where} has no experiment sourced from {finding_id}, a finding "
                 f"rated {known[finding_id]['severity']}. Attempt it, or list it "
                 "in findings_not_attempted with the reason running cannot show it"
             )
 
 
-def _validate_cuts(stage_attacks, stage_testing, problems):
-    """A cut that says another step or attack shows the same thing names one
-    that ran: a step that passed or failed, an attack that held or was
-    reproduced, or a scenario with such a step. One that was skipped, blocked
-    or not runnable shows nothing. Called only on drafts with no problem of
-    their own."""
+def _validate_skipped(stage_experiments, stage_testing, problems):
+    """A skipped experiment that says another step or experiment shows the
+    same thing names one that ran: a step that passed or failed, an
+    experiment that held or was reproduced, or a scenario with such a step.
+    One that was skipped, blocked or not runnable shows nothing. Called only
+    on drafts with no problem of their own."""
     ran = {
-        attack["id"] for attack in stage_attacks["attacks"]
-        if attack["result"] in ("held", "reproduced")
+        experiment["id"] for experiment in stage_experiments["experiments"]
+        if experiment["result"] in ("held", "reproduced")
     }
     for scenario in stage_testing["scenarios"]:
         steps = {
@@ -824,11 +829,11 @@ def _validate_cuts(stage_attacks, stage_testing, problems):
         }
         if steps:
             ran |= steps | {scenario["id"]}
-    for index, entry in enumerate(stage_attacks["cut"]):
+    for index, entry in enumerate(stage_experiments["skipped"]):
         if entry["reason"] == "shown_by" and entry["by"] not in ran:
             problems.append(
-                f"{DRAFT_FILES['stage_attacks']}.cut[{index}].by is "
-                f"{entry['by']!r}, which is not a step or an attack that ran "
+                f"{DRAFT_FILES['stage_experiments']}.skipped[{index}].by is "
+                f"{entry['by']!r}, which is not a step or an experiment that ran "
                 "in this run"
             )
 
@@ -841,14 +846,14 @@ def _owed_findings(ledger):
     ]
 
 
-def claims_to_confirm(stage_testing, stage_attacks):
+def claims_to_confirm(stage_testing, stage_experiments):
     """Ids of every claim that can raise the verdict, in draft order: failed
-    steps, then reproduced attacks. Both drafts must already have passed
+    steps, then reproduced experiments. Both drafts must already have passed
     validation."""
     return [
         claim_id for claim_id, _, _ in report.entries(
             stage_testing["scenarios"],
-            (stage_attacks or {}).get("attacks"), report.CLAIMED,
+            (stage_experiments or {}).get("experiments"), report.CLAIMED,
         )
     ]
 
@@ -877,7 +882,7 @@ def _validate_confirmation(confirmation, expected, problems):
         if claim_id not in expected:
             problems.append(
                 f"{here}.id is {claim_id!r}, which is not a failed step or a "
-                "reproduced attack in the stage drafts (expected: "
+                "reproduced experiment in the stage drafts (expected: "
                 f"{', '.join(expected) or 'none'})"
             )
         elif claim_id in answered:
@@ -896,7 +901,7 @@ def _validate_confirmation(confirmation, expected, problems):
     if missing:
         problems.append(
             f"{where}.claims has no entry for {', '.join(missing)}; every failed "
-            "step and every reproduced attack needs one. If the second tester "
+            "step and every reproduced experiment needs one. If the second tester "
             "stopped before the end, dispatch it once more with the same brief; "
             "it continues from this file. If it has already been dispatched "
             "twice, add each entry yourself with confirmed null and an observed "
@@ -979,8 +984,8 @@ def _verify_items(review_run):
     """The claims the review rests on, from its change purpose: the Verify
     items. Some are the author's and some the review's own; `came_from` is
     what the review wrote of where it took each from. The review calls that
-    the item's source. Here `source` is already an attack's field, what the
-    attack was aimed at, so the claim's field has a name of its own.
+    the item's source. Here `source` is already an experiment's field, what the
+    experiment was aimed at, so the claim's field has a name of its own.
 
     Empty with no review, and with a purpose that has no Verify tier: those
     are facts about the review, not faults in this run.
@@ -999,7 +1004,7 @@ def _verify_items(review_run):
     ]
 
 
-def to_reconcile(stage_testing, stage_attacks, claims, ledger, verify):
+def to_reconcile(stage_testing, stage_experiments, claims, ledger, verify):
     """Every id that needs a judgement, by list, in draft order.
 
     Claims are the confirmed ones only: a claim that did not recur is
@@ -1008,7 +1013,7 @@ def to_reconcile(stage_testing, stage_attacks, claims, ledger, verify):
     return {
         "claims": [
             claim_id
-            for claim_id in claims_to_confirm(stage_testing, stage_attacks)
+            for claim_id in claims_to_confirm(stage_testing, stage_experiments)
             if (claims.get(claim_id) or {}).get("confirmed") is True
         ],
         "findings": [finding["id"] for finding in ledger or []],
@@ -1016,12 +1021,12 @@ def to_reconcile(stage_testing, stage_attacks, claims, ledger, verify):
     }
 
 
-def _passing_evidence(stage_testing, stage_attacks):
-    """Ids of what behaved correctly: passed steps and held attacks."""
+def _passing_evidence(stage_testing, stage_experiments):
+    """Ids of what behaved correctly: passed steps and held experiments."""
     return [
         entry_id for entry_id, _, _ in report.entries(
             stage_testing["scenarios"],
-            (stage_attacks or {}).get("attacks"), report.BEHAVED,
+            (stage_experiments or {}).get("experiments"), report.BEHAVED,
         )
     ]
 
@@ -1097,7 +1102,7 @@ def _validate_statuses(judged, supporting, contradicting, kind, named_by, proble
             continue
         if not by:
             problems.append(
-                f"{here}.by must name at least one step or attack for {runtime}"
+                f"{here}.by must name at least one step or experiment for {runtime}"
             )
         allowed, described = (
             (supporting, kind["supporting"]) if runtime == "supported"
@@ -1108,24 +1113,24 @@ def _validate_statuses(judged, supporting, contradicting, kind, named_by, proble
                 problems.append(f"{here}.by has {cited!r}, which is not {described}")
 
 
-_PASSED = "a passed step or a held attack"
+_PASSED = "a passed step or a held experiment"
 _CONFIRMED = "a confirmed claim"
-_CITABLE = "a step or an attack this run can cite"
+_CITABLE = "a step or an experiment this run can cite"
 
 
-def _check_first_attack(here, claim_id, entry, earlier, claims, problems):
-    """An attack's `same_as` that is no finding: the first attack that found
+def _check_first_experiment(here, claim_id, entry, earlier, claims, problems):
+    """An experiment's `same_as` that is no finding: the first experiment that found
     the same defect.
 
-    It names a confirmed attack listed before it, and that attack names
-    nothing itself, so every defect has one first attack and no chain. Both
+    It names a confirmed experiment listed before it, and that experiment names
+    nothing itself, so every defect has one first experiment and no chain. Both
     have one cause: a defect the diff caused and did not cause is two.
     """
     same_as = entry["same_as"]
     if same_as not in earlier:
         problems.append(
             f"{here}.same_as is {same_as!r}, which is neither a finding in the "
-            f"attached review nor a confirmed attack listed before {claim_id} "
+            f"attached review nor a confirmed experiment listed before {claim_id} "
             "(use null when it is neither)"
         )
         return
@@ -1148,7 +1153,7 @@ NOBODY_JUDGED = "No reconciler produced a draft, so nobody judged this."
 
 
 def _validate_reconciliation(
-    draft, expected, stage_testing, stage_attacks, unjudged, problems
+    draft, expected, stage_testing, stage_experiments, unjudged, problems
 ):
     """The reconciler's judgements, checked against the facts.
 
@@ -1157,8 +1162,8 @@ def _validate_reconciliation(
     here: every confirmed claim is the PR's, and nothing was exercised.
     Nobody writes that draft by hand, so nobody but a reconciler can put a
     cause that excuses the PR in it. One thing is a fact and no judgement:
-    a confirmed attack planned from a finding is that finding, shown.
-    Counted apart, a finding and its own attack are two defects, and three
+    a confirmed experiment planned from a finding is that finding, shown.
+    Counted apart, a finding and its own experiment are two defects, and three
     such mediums asked for changes on a review that had only commented.
 
     Returns ({claim id: entry}, {finding id: entry}, {Verify id: entry}).
@@ -1174,9 +1179,9 @@ def _validate_reconciliation(
             )
             return {}, {}, {}
         planned_from = {
-            attack["id"]: attack["source"]
-            for attack in (stage_attacks or {}).get("attacks", [])
-            if attack["source"] in expected["findings"]
+            experiment["id"]: experiment["source"]
+            for experiment in (stage_experiments or {}).get("experiments", [])
+            if experiment["source"] in expected["findings"]
         }
         claims = {
             claim_id: {"id": claim_id, "cause": PR_CAUSED,
@@ -1217,11 +1222,11 @@ def _validate_reconciliation(
         "a confirmed claim", problems,
     )
     named_by = {}
-    attacks = [
+    experiments = [
         claim_id for claim_id in expected["claims"] if not report.is_step(claim_id)
     ]
-    earlier_attacks = {
-        claim_id: attacks[:index] for index, claim_id in enumerate(attacks)
+    earlier_experiments = {
+        claim_id: experiments[:index] for index, claim_id in enumerate(experiments)
     }
     for claim_id, (here, entry) in claims.items():
         cause = entry.get("cause")
@@ -1229,7 +1234,7 @@ def _validate_reconciliation(
         if cause == "instructions" and not report.is_step(claim_id):
             problems.append(
                 f"{here}.cause is 'instructions', which is a cause for a step "
-                "only; an attack follows no instructions"
+                "only; an experiment follows no instructions"
             )
         basis = entry.get("basis")
         if cause == "pre_existing":
@@ -1250,10 +1255,10 @@ def _validate_reconciliation(
                 "attached review (a failed step names a finding or null)"
             )
         else:
-            _check_first_attack(
-                here, claim_id, entry, earlier_attacks[claim_id], claims, problems
+            _check_first_experiment(
+                here, claim_id, entry, earlier_experiments[claim_id], claims, problems
             )
-    passing = _passing_evidence(stage_testing, stage_attacks)
+    passing = _passing_evidence(stage_testing, stage_experiments)
     findings = _judged_entries(
         draft, "findings", _STATUS_FIELDS, expected["findings"],
         "a finding in the attached review", problems,
@@ -1266,7 +1271,7 @@ def _validate_reconciliation(
         draft, "verify", _STATUS_FIELDS, expected["verify"],
         "a claim in the attached review's change purpose", problems,
     )
-    # A claim can be false with nothing broken: a held attack may show that
+    # A claim can be false with nothing broken: a held experiment may show that
     # the product changed where the claim said it would not, for the better.
     # So anything that ran may contradict a claim, not only a defect.
     _validate_statuses(
@@ -1292,11 +1297,11 @@ def _optional_draft(run_dir, key, problems):
 
 
 def _load_drafts(run_dir, problems):
-    """(run, stage_testing, stage_attacks, ledger), each validated.
+    """(run, stage_testing, stage_experiments, ledger), each validated.
 
     The stages are None when unread, and the ledger when no review is
     attached. The ledger is read here because it decides whether Stage
-    Attacks was owed: a finding rated medium or higher needs an attempt.
+    Experiments was owed: a finding rated medium or higher needs an attempt.
     """
     drafts = Path(run_dir) / SCRATCH_SUBDIR
     run = collect_json_object(
@@ -1320,9 +1325,9 @@ def _load_drafts(run_dir, problems):
         stage_testing_sound = len(problems) == before
     owed = _owed_findings(ledger)
     battle_ran = run["battle"] and run.get("battle_skipped") is None
-    stage_attacks = None
-    stage_attacks_path = drafts / DRAFT_FILES["stage_attacks"]
-    if (battle_ran or owed) and not stage_attacks_path.exists():
+    stage_experiments = None
+    stage_experiments_path = drafts / DRAFT_FILES["stage_experiments"]
+    if (battle_ran or owed) and not stage_experiments_path.exists():
         why = []
         if battle_ran:
             why.append(f"{DRAFT_FILES['run']} says a battle test was asked for and ran")
@@ -1332,34 +1337,34 @@ def _load_drafts(run_dir, problems):
                 f"each need an attempt ({', '.join(owed)})"
             )
         problems.append(
-            f"{DRAFT_FILES['stage_attacks']} is missing, and "
-            f"{'; and '.join(why)}. Run Stage Attacks" + (
+            f"{DRAFT_FILES['stage_experiments']} is missing, and "
+            f"{'; and '.join(why)}. Run Stage Experiments" + (
                 f", or set {DRAFT_FILES['run']}.battle_skipped to the reason the "
                 "battle test could not run" if battle_ran and not owed else ""
             )
         )
-    elif not (battle_ran or owed) and stage_attacks_path.exists():
+    elif not (battle_ran or owed) and stage_experiments_path.exists():
         problems.append(
-            f"{DRAFT_FILES['stage_attacks']} exists, and nothing asked "
-            "for Stage Attacks: no "
+            f"{DRAFT_FILES['stage_experiments']} exists, and nothing asked "
+            "for Stage Experiments: no "
             "battle test ran (battle is false, or battle_skipped gives a reason) "
             "and no attached review has a finding rated medium or higher. "
             f"Correct {DRAFT_FILES['run']}, or remove the draft"
         )
-    elif stage_attacks_path.exists():
-        stage_attacks = collect_json_object(
-            stage_attacks_path, DRAFT_FILES["stage_attacks"], problems
+    elif stage_experiments_path.exists():
+        stage_experiments = collect_json_object(
+            stage_experiments_path, DRAFT_FILES["stage_experiments"], problems
         )
-        if stage_attacks is not None:
+        if stage_experiments is not None:
             well_formed = len(problems)
-            _validate_stage_attacks(stage_attacks, problems)
+            _validate_stage_experiments(stage_experiments, problems)
             if len(problems) == well_formed:
                 _validate_findings_pass(
-                    stage_attacks, ledger, battle_ran, problems
+                    stage_experiments, ledger, battle_ran, problems
                 )
                 if stage_testing_sound:
-                    _validate_cuts(stage_attacks, stage_testing, problems)
-    return run, stage_testing, stage_attacks, ledger
+                    _validate_skipped(stage_experiments, stage_testing, problems)
+    return run, stage_testing, stage_experiments, ledger
 
 
 def _load_facts(run_dir, problems):
@@ -1369,12 +1374,12 @@ def _load_facts(run_dir, problems):
     `save` and `reconcile` both start here, so they cannot disagree about
     what there is to judge.
     """
-    run, stage_testing, stage_attacks, ledger = _load_drafts(run_dir, problems)
+    run, stage_testing, stage_experiments, ledger = _load_drafts(run_dir, problems)
     if problems:
         return None
     facts = {
         "run": run, "stage_testing": stage_testing,
-        "stage_attacks": stage_attacks, "claims": {},
+        "stage_experiments": stage_experiments, "claims": {},
         "confirmer_left_changed": [], "ledger": ledger, "verify": [],
         "expected": {"claims": [], "findings": [], "verify": []},
     }
@@ -1384,7 +1389,7 @@ def _load_facts(run_dir, problems):
         if not problems:
             facts["claims"], facts["confirmer_left_changed"] = _validate_confirmation(
                 confirmation,
-                claims_to_confirm(stage_testing, stage_attacks), problems,
+                claims_to_confirm(stage_testing, stage_experiments), problems,
             )
     facts["review_verdict"] = _review_verdict(
         run.get("review_run"), run["pr"]["head_sha"], problems
@@ -1394,7 +1399,7 @@ def _load_facts(run_dir, problems):
     if completed:
         facts["verify"] = _verify_items(run.get("review_run"))
         facts["expected"] = to_reconcile(
-            stage_testing, stage_attacks, facts["claims"],
+            stage_testing, stage_experiments, facts["claims"],
             facts["ledger"], facts["verify"],
         )
     return facts
@@ -1422,10 +1427,10 @@ def _with_status(entry, status):
 def build_result(facts, judgements):
     """Join validated drafts into the canonical result and settle the verdict."""
     run, stage_testing = facts["run"], facts["stage_testing"]
-    stage_attacks = facts["stage_attacks"]
+    stage_experiments = facts["stage_experiments"]
     claims, review_verdict = facts["claims"], facts["review_verdict"]
     judged, finding_status, verify_status = judgements
-    scenarios, defects, attacks, cut, left_changed = [], [], None, [], []
+    scenarios, defects, experiments, skipped, left_changed = [], [], None, [], []
     review_findings, verify_items, not_attempted = None, [], []
     if run["status"] == "completed":
         for scenario in stage_testing["scenarios"]:
@@ -1443,17 +1448,20 @@ def build_result(facts, judgements):
             })
         defects = [dict(defect) for defect in stage_testing["instruction_defects"]]
         left_changed.extend(stage_testing["left_changed"])
-        if stage_attacks is not None:
-            attacks = [
-                _with_claim(attack, claims.get(attack["id"]), judged.get(attack["id"]))
-                for attack in stage_attacks["attacks"]
+        if stage_experiments is not None:
+            experiments = [
+                _with_claim(
+                    experiment, claims.get(experiment["id"]),
+                    judged.get(experiment["id"]),
+                )
+                for experiment in stage_experiments["experiments"]
             ]
-            cut = [dict(entry) for entry in stage_attacks["cut"]]
+            skipped = [dict(entry) for entry in stage_experiments["skipped"]]
             not_attempted = [
                 {"id": entry["id"], "reason": entry["reason"]}
-                for entry in stage_attacks["findings_not_attempted"]
+                for entry in stage_experiments["findings_not_attempted"]
             ]
-            left_changed.extend(stage_attacks["left_changed"])
+            left_changed.extend(stage_experiments["left_changed"])
         left_changed.extend(facts["confirmer_left_changed"])
         if facts["ledger"] is not None:
             review_findings = [
@@ -1463,7 +1471,7 @@ def build_result(facts, judgements):
         verify_items = [
             _with_status(item, verify_status[item["id"]]) for item in facts["verify"]
         ]
-    summary = summarize(scenarios, attacks, review_findings, review_verdict)
+    summary = summarize(scenarios, experiments, review_findings, review_verdict)
     overall = overall_verdict(review_verdict, summary)
     return {
         "schema": RESULT_SCHEMA,
@@ -1477,8 +1485,8 @@ def build_result(facts, judgements):
         "environment": run.get("environment"),
         "scenarios": scenarios,
         "instruction_defects": defects,
-        "attacks": attacks,
-        "attacks_cut": cut,
+        "experiments": experiments,
+        "experiments_skipped": skipped,
         "findings_not_attempted": not_attempted,
         "review_findings": review_findings,
         "verify_items": verify_items,
@@ -1487,7 +1495,7 @@ def build_result(facts, judgements):
         "review_verdict": review_verdict,
         "verdict_line": verdict_line(
             run["status"], run.get("blocked_reason"), review_verdict, summary,
-            overall, attacks_ran=stage_attacks is not None,
+            overall, experiments_ran=stage_experiments is not None,
             battle_skipped=run.get("battle_skipped"),
         ),
         "overall_verdict": overall,
@@ -1509,7 +1517,7 @@ def save(run_dir):
         if not problems:
             judgements = _validate_reconciliation(
                 draft, facts["expected"], facts["stage_testing"],
-                facts["stage_attacks"],
+                facts["stage_experiments"],
                 report.RECONCILER in facts["run"]["stood_in_for"], problems,
             )
     if problems:
@@ -1527,10 +1535,10 @@ EARLIER_SCENARIOS = (
 )
 
 
-def claims_brief(stage_testing, stage_attacks):
+def claims_brief(stage_testing, stage_experiments):
     """What the confirmer needs to repeat each claim, and nothing else.
 
-    The claim is one sentence and comes before the steps: for an attack,
+    The claim is one sentence and comes before the steps: for an experiment,
     the defect its tester stated. The first tester's whole observation
     follows the steps as an account to compare with, never as the thing to
     match. Handed the account as the claim, a confirmer that saw the harm
@@ -1543,7 +1551,7 @@ def claims_brief(stage_testing, stage_attacks):
     failure, so a real one would count as not repeated. A step that tester did not perform (it was
     blocked or skipped) is named as not performed and its text is withheld,
     so a refused command does not come back as an instruction. A reproduced
-    attack carries its repro steps. The stage's hypothesis and method stay
+    experiment carries its repro steps. The stage's hypothesis and method stay
     out: the confirmer must not inherit the stage's reasoning. Every value
     is folded onto one line, so nothing a draft holds can add a section.
     """
@@ -1578,26 +1586,26 @@ def claims_brief(stage_testing, stage_attacks):
             lines += ["Perform these steps in order:", ""]
             lines += walked(scenario, step["n"])
             lines += ["", f"{FIRST_ACCOUNT} {_one_line(step['observed'])}", ""]
-    for attack in (stage_attacks or {}).get("attacks", []):
-        if attack["result"] != "reproduced":
+    for experiment in (stage_experiments or {}).get("experiments", []):
+        if experiment["result"] != "reproduced":
             continue
-        lines.append(f"## {attack['id']}: {_one_line(attack['defect'])}")
+        lines.append(f"## {experiment['id']}: {_one_line(experiment['defect'])}")
         lines.append("")
-        lines.append(f"Claim: {_one_line(attack['defect'])}")
+        lines.append(f"Claim: {_one_line(experiment['defect'])}")
         lines.append("")
-        lines.append(f"Driven through: {report.ROUTE_LABELS[attack['route']]}")
+        lines.append(f"Driven through: {report.ROUTE_LABELS[experiment['route']]}")
         lines.append("")
-        if attack["changes"]:
+        if experiment["changes"]:
             lines.append("Make these changes first, and put them back afterwards:")
             lines.append("")
-            lines += [f"- {_one_line(change)}" for change in attack["changes"]]
+            lines += [f"- {_one_line(change)}" for change in experiment["changes"]]
             lines.append("")
         lines.append("Perform these steps in order:")
         lines.append("")
-        for number, repro_step in enumerate(attack["repro_steps"], start=1):
+        for number, repro_step in enumerate(experiment["repro_steps"], start=1):
             lines.append(f"{number}. {_one_line(repro_step)}")
         lines.append("")
-        lines.append(f"{FIRST_ACCOUNT} {_one_line(attack['observed'])}")
+        lines.append(f"{FIRST_ACCOUNT} {_one_line(experiment['observed'])}")
         lines.append("")
     return "\n".join(lines)
 
@@ -1610,7 +1618,7 @@ def reconcile_brief(facts):
     here and can start no section of its own.
     """
     stage_testing, claims = facts["stage_testing"], facts["claims"]
-    stage_attacks = facts["stage_attacks"]
+    stage_experiments = facts["stage_experiments"]
     expected = facts["expected"]
     lines = [
         "# What to reconcile", "",
@@ -1633,24 +1641,24 @@ def reconcile_brief(facts):
                     "- The confirmer observed: "
                     f"{_one_line(claims[claim_id]['observed'])}", "",
                 ]
-        for attack in (stage_attacks or {}).get("attacks", []):
-            if attack["id"] not in expected["claims"]:
+        for experiment in (stage_experiments or {}).get("experiments", []):
+            if experiment["id"] not in expected["claims"]:
                 continue
             lines += [
-                f"### {attack['id']} (a reproduced attack, rated "
-                f"{attack['severity']}, aimed at: {_one_line(attack['source'])})", "",
-                f"- Defect, as its tester stated it: {_one_line(attack['defect'])}",
-                f"- Target: {_one_line(attack['target'])}",
-                f"- Hypothesis: {_one_line(attack['hypothesis'])}",
-                f"- Method: {_one_line(attack['method'])}",
-                f"- Driven through: {report.ROUTE_LABELS[attack['route']]}",
+                f"### {experiment['id']} (a reproduced experiment, rated "
+                f"{experiment['severity']}, aimed at: {_one_line(experiment['source'])})", "",
+                f"- Defect, as its tester stated it: {_one_line(experiment['defect'])}",
+                f"- Target: {_one_line(experiment['target'])}",
+                f"- Hypothesis: {_one_line(experiment['hypothesis'])}",
+                f"- Method: {_one_line(experiment['method'])}",
+                f"- Driven through: {report.ROUTE_LABELS[experiment['route']]}",
                 "- Changed for it: " + (
-                    " ".join(_one_line(change) for change in attack["changes"])
+                    " ".join(_one_line(change) for change in experiment["changes"])
                     or "nothing"
                 ),
-                f"- The first tester observed: {_one_line(attack['observed'])}",
+                f"- The first tester observed: {_one_line(experiment['observed'])}",
                 "- The confirmer observed: "
-                f"{_one_line(claims[attack['id']]['observed'])}", "",
+                f"{_one_line(claims[experiment['id']]['observed'])}", "",
             ]
     if expected["findings"]:
         lines += ["## Review findings", ""]
@@ -1678,12 +1686,12 @@ def reconcile_brief(facts):
                     f"{_one_line(step['action'])} Observed: "
                     f"{_one_line(step['observed'])}"
                 )
-    for attack in (stage_attacks or {}).get("attacks", []):
-        if attack["result"] == "held":
+    for experiment in (stage_experiments or {}).get("experiments", []):
+        if experiment["result"] == "held":
             lines.append(
-                f"- {attack['id']} (a held attack on "
-                f"{_one_line(attack['target'])}): {_one_line(attack['method'])} "
-                f"Observed: {_one_line(attack['observed'])}"
+                f"- {experiment['id']} (a held experiment on "
+                f"{_one_line(experiment['target'])}): {_one_line(experiment['method'])} "
+                f"Observed: {_one_line(experiment['observed'])}"
             )
     lines.append("")
     return "\n".join(lines)
@@ -1776,18 +1784,18 @@ def run_reconcile(args):
 
 def run_claims(args):
     problems = []
-    run, stage_testing, stage_attacks, _ = _load_drafts(args.run_dir, problems)
+    run, stage_testing, stage_experiments, _ = _load_drafts(args.run_dir, problems)
     if problems:
         return _report_problems(problems, args.run_dir)
     ids = (
         [] if run["status"] == "blocked"
-        else claims_to_confirm(stage_testing, stage_attacks)
+        else claims_to_confirm(stage_testing, stage_experiments)
     )
     if not ids:
         print("CLAIMS: none")
         return 0
     brief = Path(args.run_dir) / SCRATCH_SUBDIR / CLAIMS_BRIEF
-    atomic_write_text(brief, claims_brief(stage_testing, stage_attacks))
+    atomic_write_text(brief, claims_brief(stage_testing, stage_experiments))
     print(f"CLAIMS: {' '.join(ids)}")
     print(f"BRIEF: {brief}")
     return 0

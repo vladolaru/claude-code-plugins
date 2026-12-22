@@ -1,5 +1,5 @@
 ---
-description: Review a PR and then verify it by running it — /pr-review followed by /pr-test, with "battle" adding adversarial testing of the changes
+description: Review a PR and then verify it by running it — /pr-review followed by /pr-test, with "battle" adding battle testing of the changes
 argument-hint: "[PR_URL_or_number] [battle] [quick] [refresh deps]"
 ---
 

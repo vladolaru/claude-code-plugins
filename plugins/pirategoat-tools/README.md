@@ -102,7 +102,7 @@ Not all work requires the same level of reasoning. Agents are assigned to model 
 | **analyzing-cc-sessions** | Parse CC session JSONL transcripts, analyze subagent behavior, extract metrics |
 | **analyzing-codex-sessions** | Parse Codex CLI rollout JSONL logs, investigate Codex subagent behavior, extract thread metrics |
 | **create-github-pr** | Structured PR creation workflow with pre-flight checks, context gathering, and approval gate |
-| **verifying-prs-at-runtime** | Run a PR in the clone's local environment: its testing instructions end to end, and adversarial battle testing of its changes |
+| **verifying-prs-at-runtime** | Run a PR in the clone's local environment: its testing instructions end to end, and battle testing of its changes |
 
 ### 10 Commands
 
@@ -111,7 +111,7 @@ Not all work requires the same level of reasoning. Agents are assigned to model 
 | `/full-code-review` | Run all review agents in parallel on current branch changes |
 | `/code-review` | Incremental review of new commits since the last review |
 | `/pr-review` | End-to-end PR review pipeline (context + agents + validation) |
-| `/pr-test [PR_number\|PR_URL] [battle]` | Verify a PR by running it in the clone's local environment: its testing instructions end to end, plus adversarial testing with `battle`; defaults to the current branch's PR |
+| `/pr-test [PR_number\|PR_URL] [battle]` | Verify a PR by running it in the clone's local environment: its testing instructions end to end, plus battle testing with `battle`; defaults to the current branch's PR |
 | `/pr-review-and-test [PR_number\|PR_URL] [battle]` | `/pr-review` followed by `/pr-test` in one go |
 | `/iterative-review` | Multi-round independent Codex review with pushback tracking and convergence detection |
 | `/pr-update` | Update PR description with accurate summary of current changes |

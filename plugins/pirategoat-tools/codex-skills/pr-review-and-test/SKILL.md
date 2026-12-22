@@ -1,6 +1,6 @@
 ---
 name: pr-review-and-test
-description: "Review a PR and then verify it by running it - /pr-review followed by /pr-test, with \"battle\" adding adversarial testing of the changes"
+description: "Review a PR and then verify it by running it - /pr-review followed by /pr-test, with \"battle\" adding battle testing of the changes"
 ---
 
 <!-- GENERATED FILE - DO NOT EDIT -->

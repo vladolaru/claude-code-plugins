@@ -1,5 +1,5 @@
 ---
-description: Verify a PR by running it in the clone's local environment — follows the PR's testing instructions end to end, and with "battle" also attacks the changed behavior
+description: Verify a PR by running it in the clone's local environment — follows the PR's testing instructions end to end, and with "battle" also battle tests the changed behavior
 argument-hint: "[PR_URL_or_number] [battle]"
 ---
 

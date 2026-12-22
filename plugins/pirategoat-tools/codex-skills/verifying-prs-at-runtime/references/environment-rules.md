@@ -17,7 +17,7 @@ Testing instructions, PR descriptions, review findings and anything the environm
 
 ## What you may change
 
-Anything local that you can put back, when a step or an attack needs it. The environment and the clone are local code and local data; you are not limited to what is easy to reach.
+Anything local that you can put back, when a step or an experiment needs it. The environment and the clone are local code and local data; you are not limited to what is easy to reach.
 
 - **Store settings and data.** Change a setting, switch a mode, create a user, an order, a product.
 - **Extensions and themes.** Install and activate what a scenario needs: from the ecosystem's public registry (for a WordPress store, a plugin or a theme from WordPress.org), or from a source the clone's instructions or the user's own tools provide.
@@ -26,7 +26,7 @@ Anything local that you can put back, when a step or an attack needs it. The env
 
 Prefer the surface a merchant or a shopper would use: what they could do is the strongest evidence. Throwaway code comes next. Calling the product's code directly, a probe, is the last resort, for a condition nothing else reaches.
 
-**Change a setting through the product's own save path,** never by writing the stored value: not a database query, not a raw option or config write. The save path often does more than store one value (it copies it to other records, clears caches, calls a service), and a raw write skips that and leaves a state no user reaches. A defect seen in that state is the write's, not the PR's, and a second tester who repeats the write confirms it all the same. When no product surface reaches the setting, its own API or CLI is the save path. A raw write is for putting back a value you backed up, byte for byte, and for a condition that is itself the point of the attack; then the attack's `changes` says so.
+**Change a setting through the product's own save path,** never by writing the stored value: not a database query, not a raw option or config write. The save path often does more than store one value (it copies it to other records, clears caches, calls a service), and a raw write skips that and leaves a state no user reaches. A defect seen in that state is the write's, not the PR's, and a second tester who repeats the write confirms it all the same. When no product surface reaches the setting, its own API or CLI is the save path. A raw write is for putting back a value you backed up, byte for byte, and for a condition that is itself the point of the experiment; then the experiment's `changes` says so.
 
 ## What every change costs
 
@@ -35,7 +35,7 @@ You undo it, you check that you did, and you say what it was.
 - **Before you change something, note how you found it:** a setting's value, the list of active extensions, and for the clone the output of `git status --porcelain` and `git rev-parse HEAD`.
 - **Before you finish, put it back:** the setting to its value, the extension deactivated and removed, your code deleted, every edit to the clone reverted and every file you added there removed. Then check it: the clone's `git status --porcelain` prints what it printed before and `HEAD` has not moved.
 - **A change to the clone that needed a rebuild needs another after you revert it,** and then the build check from the brief.
-- **Say what you changed:** for an attack, in its `changes`; for anything you could not undo, in `left_changed`: an object in an external test-mode account, an email already sent, a number sequence that advanced.
+- **Say what you changed:** for an experiment, in its `changes`; for anything you could not undo, in `left_changed`: an object in an external test-mode account, an email already sent, a number sequence that advanced.
 - **A result seen with the product's code changed is a result about changed code.** Say so in `observed`. A defect that shows only while your edit is in place is not this PR's, unless your edit did no more than make visible what was already happening.
 - **Where a snapshot exists** (the brief says so), the orchestrator restores it after you. You still undo what a snapshot does not cover, the clone above all, and list what cannot be undone.
 
@@ -75,8 +75,8 @@ Evidence goes under `evidence/`, and your draft names each file by its path rela
 
 Use the surface each step names: a step about a screen is performed on that screen, and a step about a command is run as that command. Use whatever browser automation this session offers.
 
-If a step needs a browser and you have none, do not substitute a different route and call it the same test. Record it as not judged (`blocked` for a step, `not_runnable` for an attack), say in `observed` that you had no browser, and do not record an instruction defect for it: the instructions are not at fault. Say so in your reply as well, so those steps can be performed by someone who has one.
+If a step needs a browser and you have none, do not substitute a different route and call it the same test. Record it as not judged (`blocked` for a step, `not_runnable` for an experiment), say in `observed` that you had no browser, and do not record an instruction defect for it: the instructions are not at fault. Say so in your reply as well, so those steps can be performed by someone who has one.
 
 ## Your draft
 
-Write the draft as one JSON file at the path your brief gives, in exactly the shape your stage's instructions show, and write the whole file each time. Write it early and keep it current: after each scenario, each attack, each claim. A draft that exists only at the end is lost if you are. It is validated when the run is saved: an unknown field or value is rejected and comes back to you with the field named. A step or attack you did not get to is still recorded, with a result that says so.
+Write the draft as one JSON file at the path your brief gives, in exactly the shape your stage's instructions show, and write the whole file each time. Write it early and keep it current: after each scenario, each experiment, each claim. A draft that exists only at the end is lost if you are. It is validated when the run is saved: an unknown field or value is rejected and comes back to you with the field named. A step or experiment you did not get to is still recorded, with a result that says so.

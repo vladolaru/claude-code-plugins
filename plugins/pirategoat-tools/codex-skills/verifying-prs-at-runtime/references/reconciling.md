@@ -13,20 +13,20 @@ Every judgement is one word from a fixed list, plus a `reason` of one or two sen
 
 ## 1. The cause of each confirmed claim
 
-A confirmed claim is a failure two testers saw: a failed testing step, or a reproduced attack. Decide what caused it. Read the diff before you decide.
+A confirmed claim is a failure two testers saw: a failed testing step, or a reproduced experiment. Decide what caused it. Read the diff before you decide.
 
 | Cause | When |
 |---|---|
 | `pr_change` | The diff changes the code that produces the failure. Your reason names the hunk. |
 | `pre_existing` | The failure is real and the diff does not touch its cause: the same steps would fail on the base branch. Your reason says how the diff shows that. |
-| `instructions` | The product did what the PR intends, and the instruction is wrong: a stale value, a missing prerequisite, a step out of order. A failed step only, never an attack. |
+| `instructions` | The product did what the PR intends, and the instruction is wrong: a stale value, a missing prerequisite, a step out of order. A failed step only, never an experiment. |
 | `environment` | The cause is this store's state or configuration, and neither the code nor the instruction: a currency, a missing plugin, data an earlier step left. |
 
 You are the only one who judges cause. The stage that found the defect was told not to, and may have said in its observation what it saw; that is evidence for you to check against the diff, not a verdict.
 
-**Read what each attack changed (its "Changed for it" line) before you name a cause.** The confirmer repeats the first tester's changes, so a confirmation says nothing about them. A change that wrote stored product state directly (a database query, a raw option or config write) instead of through the product's own screen, API or CLI can create a state no user reaches. When the failure could come from that state, the cause is `environment`, and your reason names the write and what the save path would have done that it skipped. A tester who saw the same behaviour working after setting up the same thing the normal way is evidence for that. Where the raw write is the condition the attack set out to test, it is not a setup shortcut, and this does not apply.
+**Read what each experiment changed (its "Changed for it" line) before you name a cause.** The confirmer repeats the first tester's changes, so a confirmation says nothing about them. A change that wrote stored product state directly (a database query, a raw option or config write) instead of through the product's own screen, API or CLI can create a state no user reaches. When the failure could come from that state, the cause is `environment`, and your reason names the write and what the save path would have done that it skipped. A tester who saw the same behaviour working after setting up the same thing the normal way is evidence for that. Where the raw write is the condition the experiment set out to test, it is not a setup shortcut, and this does not apply.
 
-**When two testers' results disagree,** say a step passed where an attack on the same behaviour failed, compare their setups before you accept "timing" or "flaky" as the difference. A different setup is evidence; a guess at timing is not.
+**When two testers' results disagree,** say a step passed where an experiment on the same behaviour failed, compare their setups before you accept "timing" or "flaky" as the difference. A different setup is evidence; a guess at timing is not.
 
 When you cannot tell, the cause is `pr_change`. The other three excuse the PR from a change request, and `pre_existing` excuses it altogether: an older defect does not move the verdict at all. So each needs evidence you can point at. A doubt is not evidence.
 
@@ -34,31 +34,31 @@ For `pre_existing`, also say how it is known, in `basis`. For every other cause 
 
 | `basis` | When |
 |---|---|
-| `run` | A tester's observation shows the same failure with this PR's change out of the way: Stage Attacks reverted the PR's hunk, repeated the steps, and says so. |
+| `run` | A tester's observation shows the same failure with this PR's change out of the way: Stage Experiments reverted the PR's hunk, repeated the steps, and says so. |
 | `read` | You reasoned it from the diff and the code. Nobody ran the product without the change. |
 
 Most are `read`, and saying so costs the claim nothing: the reader of the follow-up list is told which it was and decides how far to trust it.
 
-Then say whether the claim is the same issue as something already listed. `same_as` is a review finding's id, the id of an earlier confirmed attack, or `null`. The test is one fix: two things are the same issue when the change that makes one go away makes the other go away. Being in the same file, or about the same feature, is not enough.
+Then say whether the claim is the same issue as something already listed. `same_as` is a review finding's id, the id of an earlier confirmed experiment, or `null`. The test is one fix: two things are the same issue when the change that makes one go away makes the other go away. Being in the same file, or about the same feature, is not enough.
 
-- **A finding.** The claim is the same issue as a finding when fixing the finding would make this failure go away. Several attacks may be one finding, and each then names it.
-- **An earlier attack.** Attacks often reach one defect by different routes: the same wrong value on two screens, the same missing check behind two requests. When an attack found a defect that is no finding and that a confirmed attack listed before it already found, name that attack. It is the first one that found the defect, so its own `same_as` is `null`, and both have the same cause. The verdict counts defects, each once at the strictest severity an attack found it at. Two attacks on one defect that you leave apart count as two.
-- **`null`:** the claim is a defect of its own. When you cannot tell whether two attacks are one defect, leave them apart and say why in `reason`.
-- A failed step names a finding or `null`, never an attack.
-- An attack that was aimed at a finding did not necessarily reproduce it. Judge what it found, not what it aimed at.
-- Cause and `same_as` are separate answers. A finding may say the PR left a sibling path unfixed; an attack that shows that path failing is that finding (`same_as`), and its cause is `pre_existing`, because the diff does not touch it. The finding is then shown to be true, and the review's own rating of it stands.
-- With no review attached there are no findings, and `same_as` is an earlier attack or `null`.
+- **A finding.** The claim is the same issue as a finding when fixing the finding would make this failure go away. Several experiments may be one finding, and each then names it.
+- **An earlier experiment.** Experiments often reach one defect by different routes: the same wrong value on two screens, the same missing check behind two requests. When an experiment found a defect that is no finding and that a confirmed experiment listed before it already found, name that experiment. It is the first one that found the defect, so its own `same_as` is `null`, and both have the same cause. The verdict counts defects, each once at the strictest severity an experiment found it at. Two experiments on one defect that you leave apart count as two.
+- **`null`:** the claim is a defect of its own. When you cannot tell whether two experiments are one defect, leave them apart and say why in `reason`.
+- A failed step names a finding or `null`, never an experiment.
+- An experiment that was aimed at a finding did not necessarily reproduce it. Judge what it found, not what it aimed at.
+- Cause and `same_as` are separate answers. A finding may say the PR left a sibling path unfixed; an experiment that shows that path failing is that finding (`same_as`), and its cause is `pre_existing`, because the diff does not touch it. The finding is then shown to be true, and the review's own rating of it stands.
+- With no review attached there are no findings, and `same_as` is an earlier experiment or `null`.
 
 ## 2. What the run showed about each review finding
 
 | `runtime` | When | `by` |
 |---|---|---|
 | `supported` | A confirmed claim is this finding: you named it in that claim's `same_as`. | Exactly those claims. |
-| `contradicted` | A passed step or a held attack performed the condition the finding says fails, and the product behaved correctly. | Those passed steps and held attacks. |
+| `contradicted` | A passed step or a held experiment performed the condition the finding says fails, and the product behaved correctly. | Those passed steps and held experiments. |
 | `not_exercised` | The run could have shown it and did not go there. | Empty. |
 | `not_observable` | Running the product cannot show it: naming, structure, a missing test, documentation. | Empty. |
 
-`contradicted` is the strong word here. Use it only when the step or attack did what the finding describes: the same input, the same state, the same role. An attack near the finding that held is `not_exercised`. A contradicted finding is not withdrawn. It keeps its place and its severity, and the reader sees your evidence beside it.
+`contradicted` is the strong word here. Use it only when the step or experiment did what the finding describes: the same input, the same state, the same role. An experiment near the finding that held is `not_exercised`. A contradicted finding is not withdrawn. It keeps its place and its severity, and the reader sees your evidence beside it.
 
 ## 3. What the run showed about each claim the review rests on
 
@@ -66,8 +66,8 @@ The change purpose lists the claims the review's verdict rests on. Some are what
 
 | `runtime` | When | `by` |
 |---|---|---|
-| `supported` | A passed step or a held attack exercised the claim and it held. | Those passed steps and held attacks. |
-| `contradicted` | A step or an attack shows it does not hold. A claim can be false with nothing broken: the product changed where the claim said it would not, and the change is fine. | Those steps and attacks: confirmed claims, passed steps or held attacks. |
+| `supported` | A passed step or a held experiment exercised the claim and it held. | Those passed steps and held experiments. |
+| `contradicted` | A step or an experiment shows it does not hold. A claim can be false with nothing broken: the product changed where the claim said it would not, and the change is fine. | Those steps and experiments: confirmed claims, passed steps or held experiments. |
 | `not_exercised` | The run could have shown it and did not go there. | Empty. |
 | `not_observable` | Running the product cannot show it. | Empty. |
 
@@ -81,9 +81,9 @@ Write it to the path in your brief:
 {
   "claims": [
     {
-      "id": "<a confirmed claim's id: T1.3 or A2>",
+      "id": "<a confirmed claim's id: T1.3 or E2>",
       "cause": "<pr_change | pre_existing | instructions | environment>",
-      "same_as": "<a finding's id (f3), an earlier confirmed attack's id (A1), or null>",
+      "same_as": "<a finding's id (f3), an earlier confirmed experiment's id (E1), or null>",
       "basis": "<run | read when the cause is pre_existing; otherwise null>",
       "reason": "<what you looked at, and what it showed>"
     }

@@ -14,8 +14,8 @@ import pytest
 
 from pr_test import report, result
 from helpers.pr_test_drafts import (
-    DEFECT, attack, claims, finding, judged, reconciliation, review_run, run_draft,
-    section, stage_attacks, stage_testing, status, cli, write_drafts,
+    DEFECT, experiment, claims, finding, judged, reconciliation, review_run, run_draft,
+    section, stage_experiments, stage_testing, status, cli, write_drafts,
 )
 
 
@@ -49,7 +49,7 @@ class TestWhatMustBeJudged:
         self, run_dir, tmp_path
     ):
         """And the brief puts each under its own heading, with what may be
-        cited: the steps that passed and the attacks that held."""
+        cited: the steps that passed and the experiments that held."""
         run = _reviewed(
             tmp_path, findings=[finding("f1", "high", "Refund rounds wrong"),
                                 finding("f2")],
@@ -57,12 +57,12 @@ class TestWhatMustBeJudged:
         )
         write_drafts(
             run_dir, run=run, stage_testing=stage_testing("pass", "fail"),
-            stage_attacks=stage_attacks(attack("A1", "reproduced", "high"),
-                            attack("A2", "held", source="f1")),
-            confirmation=claims(T1_2=True, A1=True),
+            stage_experiments=stage_experiments(experiment("E1", "reproduced", "high"),
+                            experiment("E2", "held", source="f1")),
+            confirmation=claims(T1_2=True, E1=True),
         )
         proc = cli("reconcile", run_dir)
-        assert proc.stdout.splitlines()[0] == "RECONCILE: T1.2 A1 f1 f2 V1"
+        assert proc.stdout.splitlines()[0] == "RECONCILE: T1.2 E1 f1 f2 V1"
         brief = (run_dir / "tmp" / result.RECONCILE_BRIEF).read_text()
         assert [line for line in brief.splitlines() if line.startswith("## ")] == [
             "## Confirmed claims", "## Review findings",
@@ -71,7 +71,7 @@ class TestWhatMustBeJudged:
         ]
         claimed = [line.split(" ")[1] for line in section(brief, "## Confirmed claims")
                    if line.startswith("### ")]
-        assert claimed == ["T1.2", "A1"]
+        assert claimed == ["T1.2", "E1"]
         assert section(brief, "## Review findings") == [
             "- f1 (high): Refund rounds wrong", "- f2 (low): A finding",
         ]
@@ -79,14 +79,14 @@ class TestWhatMustBeJudged:
             "- V1: Refunds round to two decimals (came from: PR description)",
         ]
         confirmed, *citable = section(brief, "## Evidence you may cite")
-        assert confirmed.endswith(": T1.2, A1")
-        assert [line.split(" ")[1] for line in citable] == ["T1.1", "A2"]
+        assert confirmed.endswith(": T1.2, E1")
+        assert [line.split(" ")[1] for line in citable] == ["T1.1", "E2"]
 
     def test_a_missing_reconciliation_blocks_the_save_and_names_the_ids(
         self, run_dir, tmp_path
     ):
         write_drafts(run_dir, run=_reviewed(tmp_path, findings=[finding("f1")]),
-               stage_testing=stage_testing("fail"), stage_attacks=stage_attacks(),
+               stage_testing=stage_testing("fail"), stage_experiments=stage_experiments(),
                confirmation=claims(T1_1=True))
         saved, problems = result.save(run_dir)
         assert saved is None
@@ -116,14 +116,14 @@ class TestTheJudgementsReachTheResult:
         )
         write_drafts(
             run_dir, run=run, stage_testing=stage_testing("pass", "fail"),
-            stage_attacks=stage_attacks(attack("A1", "reproduced", "high"),
-                            attack("A2", "held", source="f2")),
-            confirmation=claims(T1_2=True, A1=True),
+            stage_experiments=stage_experiments(experiment("E1", "reproduced", "high"),
+                            experiment("E2", "held", source="f2")),
+            confirmation=claims(T1_2=True, E1=True),
             reconciliation=reconciliation(
-                claims=[judged("T1.2", "instructions"), judged("A1", same_as="f1")],
-                findings=[status("f1", "supported", ["A1"]),
-                          status("f2", "contradicted", ["A2"])],
-                verify=[status("V1", "contradicted", ["A1"])],
+                claims=[judged("T1.2", "instructions"), judged("E1", same_as="f1")],
+                findings=[status("f1", "supported", ["E1"]),
+                          status("f2", "contradicted", ["E2"])],
+                verify=[status("V1", "contradicted", ["E1"])],
             ),
         )
         saved, problems = result.save(run_dir)
@@ -137,11 +137,11 @@ class TestTheJudgementsReachTheResult:
         step = saved["scenarios"][0]["steps"][1]
         assert (step["cause"], step["same_as"]) == ("instructions", None)
         assert step["cause_reason"] == "Why T1.2 has this cause."
-        assert saved["attacks"][0]["same_as"] == "f1"
+        assert saved["experiments"][0]["same_as"] == "f1"
         assert [(f["id"], f["severity"], f["title"], f["runtime"], f["by"])
                 for f in saved["review_findings"]] == [
-            ("f1", "low", "Refund rounds wrong", "supported", ["A1"]),
-            ("f2", "medium", "A finding", "contradicted", ["A2"]),
+            ("f1", "low", "Refund rounds wrong", "supported", ["E1"]),
+            ("f2", "medium", "A finding", "contradicted", ["E2"]),
         ]
         assert [(v["id"], v["text"], v["runtime"]) for v in saved["verify_items"]] == [
             ("V1", "Refunds round to two decimals", "contradicted"),
@@ -164,23 +164,23 @@ class TestTheJudgementsReachTheResult:
         self, run_dir, tmp_path
     ):
         """The first live run: the review's only medium said a sibling note
-        still rounds. The attack aimed at it reproduced it with a real
+        still rounds. The experiment aimed at it reproduced it with a real
         payment, in code the PR had not changed. The finding is shown; the
         cause is the reconciler's separate answer; the verdict does not rise
         above what the review already gave the finding."""
         run = _reviewed(tmp_path, verdict="COMMENT",
                         findings=[finding("f1", "medium")])
         write_drafts(run_dir, run=run, stage_testing=stage_testing("pass"),
-               stage_attacks=stage_attacks(
-                   attack("A1", "reproduced", "medium", source="f1")),
-               confirmation=claims(A1=True),
+               stage_experiments=stage_experiments(
+                   experiment("E1", "reproduced", "medium", source="f1")),
+               confirmation=claims(E1=True),
                reconciliation=reconciliation(
-                   claims=[judged("A1", "pre_existing", same_as="f1")],
-                   findings=[status("f1", "supported", ["A1"])]))
+                   claims=[judged("E1", "pre_existing", same_as="f1")],
+                   findings=[status("f1", "supported", ["E1"])]))
         saved, problems = result.save(run_dir)
         assert problems == [], problems
         assert saved["review_findings"][0]["runtime"] == "supported"
-        assert saved["attacks"][0]["cause"] == "pre_existing"
+        assert saved["experiments"][0]["cause"] == "pre_existing"
         assert saved["summary"]["defects_by_other_cause"]["pre_existing"] == 1
         assert saved["summary"]["union_verdict"] == "comment"
         assert saved["overall_verdict"] == "COMMENT"
@@ -192,27 +192,27 @@ class TestTheJudgementsReachTheResult:
         It must still approve, and the defect must not be lost."""
         run = _reviewed(tmp_path, verdict="APPROVE", findings=[finding("f1", "low")])
         write_drafts(run_dir, run=run, stage_testing=stage_testing("pass"),
-               stage_attacks=stage_attacks(attack("A1", "reproduced", "high")),
-               confirmation=claims(A1=True),
+               stage_experiments=stage_experiments(experiment("E1", "reproduced", "high")),
+               confirmation=claims(E1=True),
                reconciliation=reconciliation(
-                   claims=[judged("A1", "pre_existing")], findings=[status("f1")]))
+                   claims=[judged("E1", "pre_existing")], findings=[status("f1")]))
         proc = cli("save", run_dir)
         assert proc.returncode == 0, proc.stderr
         saved = json.loads((run_dir / "runtime-result.json").read_text())
         assert saved["overall_verdict"] == "APPROVE"
         assert (
-            f"FOLLOW_UP: A1: {DEFECT} (read from the code; nobody ran it "
+            f"FOLLOW_UP: E1: {DEFECT} (read from the code; nobody ran it "
             "without this PR's change)" in proc.stdout.splitlines()
         )
 
-    def _three_attacks(self, run_dir, tmp_path, judgements, findings=()):
-        """Three confirmed attacks and one failed step, judged as given."""
+    def _three_experiments(self, run_dir, tmp_path, judgements, findings=()):
+        """Three confirmed experiments and one failed step, judged as given."""
         run = _reviewed(tmp_path, verdict="APPROVE", findings=findings)
         write_drafts(run_dir, run=run, stage_testing=stage_testing("pass", "fail"),
-               stage_attacks=stage_attacks(attack("A1", "reproduced", "medium"),
-                               attack("A2", "reproduced", "high"),
-                               attack("A3", "reproduced", "medium")),
-               confirmation=claims(T1_2=True, A1=True, A2=True, A3=True),
+               stage_experiments=stage_experiments(experiment("E1", "reproduced", "medium"),
+                               experiment("E2", "reproduced", "high"),
+                               experiment("E3", "reproduced", "medium")),
+               confirmation=claims(T1_2=True, E1=True, E2=True, E3=True),
                reconciliation=reconciliation(
                    claims=judgements,
                    findings=[
@@ -227,65 +227,65 @@ class TestTheJudgementsReachTheResult:
                    ]))
         return result.save(run_dir)
 
-    def test_attacks_the_reconciler_says_are_one_defect_count_once(
+    def test_experiments_the_reconciler_says_are_one_defect_count_once(
         self, run_dir, tmp_path
     ):
-        saved, problems = self._three_attacks(run_dir, tmp_path, [
-            judged("T1.2", "instructions"), judged("A1"),
-            judged("A2", same_as="A1"), judged("A3", same_as="A1"),
+        saved, problems = self._three_experiments(run_dir, tmp_path, [
+            judged("T1.2", "instructions"), judged("E1"),
+            judged("E2", same_as="E1"), judged("E3", same_as="E1"),
         ])
         assert problems == [], problems
         summary = saved["summary"]
-        assert summary["confirmed_attacks"]["pr_change"] == 3
+        assert summary["confirmed_experiments"]["pr_change"] == 3
         assert sum(summary["confirmed_defects_by_severity"].values()) == 1
         assert summary["confirmed_defects_by_severity"]["high"] == 1
-        assert "3 of 3 attacks reproduced 1 defect of this PR (1 high)" in (
+        assert "3 of 3 experiments reproduced 1 defect of this PR (1 high)" in (
             saved["verdict_line"]
         )
         text = report.render_sections(saved)
-        assert text.count(report.SAME_DEFECT.format(first="A1")) == 2
+        assert text.count(report.SAME_DEFECT.format(first="E1")) == 2
 
-    def test_older_attacks_on_one_defect_are_followed_up_once(
+    def test_older_experiments_on_one_defect_are_followed_up_once(
         self, run_dir, tmp_path
     ):
-        saved, problems = self._three_attacks(run_dir, tmp_path, [
-            judged("T1.2", "instructions"), judged("A1", "pre_existing"),
-            judged("A2", "pre_existing", same_as="A1", basis="run"), judged("A3"),
+        saved, problems = self._three_experiments(run_dir, tmp_path, [
+            judged("T1.2", "instructions"), judged("E1", "pre_existing"),
+            judged("E2", "pre_existing", same_as="E1", basis="run"), judged("E3"),
         ])
         assert problems == [], problems
-        assert report.follow_ups(saved) == [("A1 (with A2)", DEFECT, "run")]
+        assert report.follow_ups(saved) == [("E1 (with E2)", DEFECT, "run")]
         assert saved["summary"]["defects_by_other_cause"]["pre_existing"] == 1
 
     @pytest.mark.parametrize("judgements, expected", [
-        ([judged("A1", same_as="A2"), judged("A2"), judged("A3")],
-         "claims[1].same_as is 'A2', which is neither a finding in the attached "
-         "review nor a confirmed attack listed before A1"),
-        ([judged("A1"), judged("A2", same_as="A2"), judged("A3")],
-         "claims[2].same_as is 'A2', which is neither"),
-        ([judged("A1"), judged("A2", same_as="A1"), judged("A3", same_as="A2")],
-         "claims[3].same_as is 'A2', and A2 is itself the same as A1: name A1"),
-        ([judged("A1", "pre_existing"), judged("A2", same_as="A1"), judged("A3")],
-         "claims[2].cause is 'pr_change', and A1, the same defect, has "
+        ([judged("E1", same_as="E2"), judged("E2"), judged("E3")],
+         "claims[1].same_as is 'E2', which is neither a finding in the attached "
+         "review nor a confirmed experiment listed before E1"),
+        ([judged("E1"), judged("E2", same_as="E2"), judged("E3")],
+         "claims[2].same_as is 'E2', which is neither"),
+        ([judged("E1"), judged("E2", same_as="E1"), judged("E3", same_as="E2")],
+         "claims[3].same_as is 'E2', and E2 is itself the same as E1: name E1"),
+        ([judged("E1", "pre_existing"), judged("E2", same_as="E1"), judged("E3")],
+         "claims[2].cause is 'pr_change', and E1, the same defect, has "
          "'pre_existing': one defect has one cause"),
     ], ids=["later", "itself", "chain", "two-causes"])
-    def test_an_attack_names_only_the_first_attack_that_found_its_defect(
+    def test_an_experiment_names_only_the_first_experiment_that_found_its_defect(
         self, run_dir, tmp_path, judgements, expected
     ):
-        saved, problems = self._three_attacks(
+        saved, problems = self._three_experiments(
             run_dir, tmp_path, [judged("T1.2", "instructions"), *judgements],
         )
         assert saved is None
         assert any(expected in problem for problem in problems), problems
 
-    def test_a_failed_step_is_never_the_same_as_an_attack(self, run_dir, tmp_path):
+    def test_a_failed_step_is_never_the_same_as_an_experiment(self, run_dir, tmp_path):
         """A confirmed failed step requests changes by its own rule and is
         never in the union, so it has nothing to be counted once with."""
-        saved, problems = self._three_attacks(run_dir, tmp_path, [
-            judged("T1.2", same_as="A1"), judged("A1"), judged("A2"), judged("A3"),
+        saved, problems = self._three_experiments(run_dir, tmp_path, [
+            judged("T1.2", same_as="E1"), judged("E1"), judged("E2"), judged("E3"),
         ])
         assert saved is None
         assert any(
-            "claims[0].same_as is 'A1', which is not a finding in the attached "
+            "claims[0].same_as is 'E1', which is not a finding in the attached "
             "review" in problem for problem in problems
         ), problems
 
@@ -295,9 +295,9 @@ class TestTheJudgementsReachTheResult:
         run = _reviewed(tmp_path, verdict="REQUEST_CHANGES",
                         findings=[finding("f1", "high")])
         write_drafts(run_dir, run=run, stage_testing=stage_testing("pass"),
-               stage_attacks=stage_attacks(attack("A1", "held", source="f1")),
+               stage_experiments=stage_experiments(experiment("E1", "held", source="f1")),
                reconciliation=reconciliation(
-                   findings=[status("f1", "contradicted", ["A1"])]))
+                   findings=[status("f1", "contradicted", ["E1"])]))
         saved, problems = result.save(run_dir)
         assert problems == []
         assert saved["summary"]["union_verdict"] == "request_changes"
@@ -306,18 +306,18 @@ class TestTheJudgementsReachTheResult:
 
 def _base(tmp_path):
     """Drafts with one confirmed failed step, one confirmed defect, one held
-    attack, two findings and one claim the review rests on, and a valid reconciliation."""
+    experiment, two findings and one claim the review rests on, and a valid reconciliation."""
     drafts = {
         "run": _reviewed(tmp_path, findings=[finding("f1"), finding("f2")],
                          verify=[("V1", "Refunds round")]),
         "stage_testing": stage_testing("pass", "fail"),
-        "stage_attacks": stage_attacks(
-            attack("A1", "reproduced", "high"), attack("A2", "held")),
-        "confirmation": claims(T1_2=True, A1=True),
+        "stage_experiments": stage_experiments(
+            experiment("E1", "reproduced", "high"), experiment("E2", "held")),
+        "confirmation": claims(T1_2=True, E1=True),
     }
     recon = reconciliation(
-        claims=[judged("T1.2"), judged("A1", same_as="f1")],
-        findings=[status("f1", "supported", ["A1"]), status("f2")],
+        claims=[judged("T1.2"), judged("E1", same_as="f1")],
+        findings=[status("f1", "supported", ["E1"]), status("f2")],
         verify=[status("V1", "supported", ["T1.1"])],
     )
     return drafts, recon
@@ -331,15 +331,15 @@ REJECTIONS = [
     ("claims", 0, {"reason": ""}, "claims[0].reason must be a non-empty string"),
     ("claims", 0, {"id": "T1.1"}, "claims[0].id is 'T1.1', which is not a confirmed claim"),
     ("findings", 0, {"runtime": "refuted"}, "findings[0].runtime is 'refuted' (allowed: supported, contradicted, not_exercised, not_observable)"),
-    ("findings", 0, {"runtime": "not_exercised"}, "findings[0] is f1, which A1 names in same_as, so its runtime is supported"),
+    ("findings", 0, {"runtime": "not_exercised"}, "findings[0] is f1, which E1 names in same_as, so its runtime is supported"),
     ("findings", 1, {"runtime": "supported"}, "findings[1].runtime is supported, and no confirmed claim names f2 in same_as"),
-    ("findings", 0, {"by": ["A1", "T1.2"]}, "findings[0].by must be exactly the confirmed claims that name f1: A1"),
-    ("findings", 1, {"by": ["A2"]}, "findings[1].by must be empty for not_exercised"),
-    ("verify", 0, {"by": []}, "verify[0].by must name at least one step or attack for supported"),
-    ("verify", 0, {"by": ["A1"]}, "verify[0].by has 'A1', which is not a passed step or a held attack"),
+    ("findings", 0, {"by": ["E1", "T1.2"]}, "findings[0].by must be exactly the confirmed claims that name f1: E1"),
+    ("findings", 1, {"by": ["E2"]}, "findings[1].by must be empty for not_exercised"),
+    ("verify", 0, {"by": []}, "verify[0].by must name at least one step or experiment for supported"),
+    ("verify", 0, {"by": ["E1"]}, "verify[0].by has 'E1', which is not a passed step or a held experiment"),
     ("verify", 0, {"id": "V7"}, "verify[0].id is 'V7', which is not a claim in the attached review's change purpose"),
-    ("findings", 1, {"runtime": "contradicted", "by": ["T1.2"]}, "findings[1].by has 'T1.2', which is not a passed step or a held attack"),
-    ("verify", 0, {"runtime": "contradicted", "by": ["A7"]}, "verify[0].by has 'A7', which is not a step or an attack this run can cite"),
+    ("findings", 1, {"runtime": "contradicted", "by": ["T1.2"]}, "findings[1].by has 'T1.2', which is not a passed step or a held experiment"),
+    ("verify", 0, {"runtime": "contradicted", "by": ["E7"]}, "verify[0].by has 'E7', which is not a step or an experiment this run can cite"),
     # Replaying one live run, two reconcilers called a claim older than the PR
     # where the live one had not. Both had only read the code, and said so in
     # their reply and not in their draft. That label excuses the PR entirely,
@@ -369,11 +369,11 @@ class TestSaveRejects:
         ("held", None, "APPROVE"),
         ("reproduced", "high", "REQUEST_CHANGES"),
     ], ids=["held", "reproduced"])
-    def test_a_claim_can_be_contradicted_by_a_held_or_reproduced_attack(
+    def test_a_claim_can_be_contradicted_by_a_held_or_reproduced_experiment(
         self, run_dir, tmp_path, outcome, severity, verdict
     ):
         """The first live run: the PR said notes written outside the
-        shopper's request were unchanged. An attack showed they changed,
+        shopper's request were unchanged. An experiment showed they changed,
         for the better, so it was recorded as held. Only a defect could
         contradict a claim, and the table said "supported" while the
         comment's prose said the claim was not accurate."""
@@ -382,29 +382,29 @@ class TestSaveRejects:
         )
         claim_judgements = []
         if outcome == "reproduced":
-            write_drafts(run_dir, confirmation=claims(A1=True))
-            claim_judgements.append(judged("A1"))
+            write_drafts(run_dir, confirmation=claims(E1=True))
+            claim_judgements.append(judged("E1"))
         write_drafts(
             run_dir, run=run, stage_testing=stage_testing("pass"),
-            stage_attacks=stage_attacks(attack("A1", outcome, severity)),
+            stage_experiments=stage_experiments(experiment("E1", outcome, severity)),
             reconciliation=reconciliation(
-                claims=claim_judgements, verify=[status("V1", "contradicted", ["A1"])]
+                claims=claim_judgements, verify=[status("V1", "contradicted", ["E1"])]
             ),
         )
         saved, problems = result.save(run_dir)
         assert problems == [], problems
         (item,) = saved["verify_items"]
-        assert (item["id"], item["runtime"], item["by"]) == ("V1", "contradicted", ["A1"])
+        assert (item["id"], item["runtime"], item["by"]) == ("V1", "contradicted", ["E1"])
         assert saved["overall_verdict"] == verdict
 
     def test_every_expected_id_needs_exactly_one_entry(self, run_dir, tmp_path):
         drafts, recon = _base(tmp_path)
         recon["findings"].pop()
-        recon["claims"].append(judged("A1"))
+        recon["claims"].append(judged("E1"))
         write_drafts(run_dir, reconciliation=recon, **drafts)
         _, problems = result.save(run_dir)
         assert any("findings has no entry for f2" in p for p in problems), problems
-        assert any("claims[2].id A1 is judged twice" in p for p in problems), problems
+        assert any("claims[2].id E1 is judged twice" in p for p in problems), problems
 
     def test_a_reconciliation_nobody_asked_for_is_refused(self, run_dir):
         write_drafts(run_dir, run=run_draft(), stage_testing=stage_testing("pass"),
@@ -430,16 +430,16 @@ class TestSaveRejects:
         saved, problems = result.save(run_dir)
         assert problems == []
         assert saved["overall_verdict"] == "REQUEST_CHANGES"
-        assert saved["attacks"][0]["cause"] == "pr_change"
-        assert saved["attacks"][0]["same_as"] is None
+        assert saved["experiments"][0]["cause"] == "pr_change"
+        assert saved["experiments"][0]["same_as"] is None
         assert {entry["runtime"] for entry in saved["review_findings"]} == {
             "not_exercised"
         }
 
-    def test_without_a_reconciler_a_finding_and_its_own_attack_are_one_defect(
+    def test_without_a_reconciler_a_finding_and_its_own_experiment_are_one_defect(
         self, run_dir, tmp_path
     ):
-        """An attack planned from a finding, reproduced and confirmed, is
+        """An experiment planned from a finding, reproduced and confirmed, is
         that finding shown. Counted apart, these three mediums were six,
         and a review that had commented asked for changes."""
         numbers = (1, 2, 3)
@@ -447,11 +447,11 @@ class TestSaveRejects:
         run["stood_in_for"] = ["reconciler"]
         write_drafts(
             run_dir, run=run, stage_testing=stage_testing("pass"),
-            stage_attacks=stage_attacks(*[
-                attack(f"A{n}", "reproduced", "medium", source=f"f{n}")
+            stage_experiments=stage_experiments(*[
+                experiment(f"E{n}", "reproduced", "medium", source=f"f{n}")
                 for n in numbers
             ]),
-            confirmation=claims(A1=True, A2=True, A3=True),
+            confirmation=claims(E1=True, E2=True, E3=True),
         )
         saved, problems = result.save(run_dir)
         assert problems == []

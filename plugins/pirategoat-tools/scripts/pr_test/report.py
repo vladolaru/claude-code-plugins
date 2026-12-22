@@ -29,14 +29,14 @@ import re
 from pathlib import Path
 
 EVIDENCE_HEADING = "## Evidence"
-ATTACKS_HEADING = "## Attacks"
+EXPERIMENTS_HEADING = "## Experiments"
 # Whose brief the orchestrator may perform itself. The confirmer is absent on
 # purpose: nobody who saw the run confirms its claims. The reconciler is
 # apart for the same reason: the orchestrator does not judge in its place,
 # it records that nobody judged.
 STAGE_LABELS = {
     "stage_testing": "Stage Testing",
-    "stage_attacks": "Stage Attacks",
+    "stage_experiments": "Stage Experiments",
 }
 RECONCILER = "reconciler"
 STOOD_IN = (*STAGE_LABELS, RECONCILER)
@@ -52,7 +52,7 @@ ROUTE_LABELS = {
     "ui": "the UI", "api": "the API", "cli": "the command line",
     "probe": "a code-level probe",
 }
-CUT_LABELS = {
+SKIP_LABELS = {
     "cannot_run": "Cannot be run", "out_of_scope": "Outside this PR",
     "shown_by": "Shown by",
 }
@@ -101,7 +101,7 @@ def _pr_caused(entry):
     return cause_of(entry) == PR_CAUSED
 
 
-ATTACK_ID_RE = re.compile(r"A[1-9][0-9]*")
+EXPERIMENT_ID_RE = re.compile(r"E[1-9][0-9]*")
 SAME_DEFECT = "The same defect as {first}, and counted once with it."
 
 
@@ -109,8 +109,8 @@ def defect_key(claim_id, entry):
     """What a confirmed claim is counted under.
 
     The reconciler's `same_as` names the review finding a claim is, or the
-    first attack that found the same defect. A claim that names neither is
-    a defect of its own. The verdict counts keys, never attacks: several
+    first experiment that found the same defect. A claim that names neither is
+    a defect of its own. The verdict counts keys, never experiments: several
     routes to one defect are one thing to fix.
     """
     return entry.get("same_as") or claim_id
@@ -122,7 +122,7 @@ def _judgement(entry):
         return ""
     text = f" Cause: {CAUSE_LABELS[entry['cause']]}. {one_line(entry['cause_reason'])}"
     same_as = entry.get("same_as")
-    if same_as and ATTACK_ID_RE.fullmatch(same_as):
+    if same_as and EXPERIMENT_ID_RE.fullmatch(same_as):
         text += " " + SAME_DEFECT.format(first=same_as)
     elif same_as:
         text += f" The same issue as review finding {same_as}."
@@ -134,7 +134,7 @@ def _numbered(items):
 
 
 def step_id(scenario_id, number):
-    """`T1.3` is step 3 of scenario T1. An attack's id (`A2`) has no dot."""
+    """`T1.3` is step 3 of scenario T1. An experiment's id (`E2`) has no dot."""
     return f"{scenario_id}.{number}"
 
 
@@ -142,16 +142,16 @@ def is_step(claim_id):
     return "." in claim_id
 
 
-# The results that make a step or an attack a claim, and the ones that say
+# The results that make a step or an experiment a claim, and the ones that say
 # the product behaved. The two vocabularies share no word.
 CLAIMED = ("fail", "reproduced")
 BEHAVED = ("pass", "held")
 
 
-def entries(scenarios, attacks, results=None):
-    """Every step, then every attack, as (id, entry, scenario), in order.
+def entries(scenarios, experiments, results=None):
+    """Every step, then every experiment, as (id, entry, scenario), in order.
 
-    `scenario` is None for an attack. `results` keeps only the entries with
+    `scenario` is None for an experiment. `results` keeps only the entries with
     one of those results. Drafts and the saved result hold the same two
     lists, so this is the one walk over them for both.
     """
@@ -159,7 +159,7 @@ def entries(scenarios, attacks, results=None):
         (step_id(scenario["id"], step["n"]), step, scenario)
         for scenario in scenarios
         for step in scenario["steps"]
-    ] + [(attack["id"], attack, None) for attack in attacks or []]
+    ] + [(experiment["id"], experiment, None) for experiment in experiments or []]
     return [
         item for item in found if results is None or item[1]["result"] in results
     ]
@@ -217,82 +217,82 @@ def _instruction_defects(result):
     return lines + [""]
 
 
-def _defect(attack, note=None, level="####"):
-    """One reproduced attack, titled by the defect its tester stated.
+def _defect(experiment, note=None, level="####"):
+    """One reproduced experiment, titled by the defect its tester stated.
 
-    The target says what was attacked, which for an attack on a claim is
+    The target says what was tested, which for an experiment on a claim is
     the PR author's own sentence; a defect titled with it read as the
     opposite of what was found.
     """
-    title = f"{level} {attack['id']}: {one_line(attack['defect'])}"
-    if attack.get("severity"):
-        title += f" ({attack['severity']})"
+    title = f"{level} {experiment['id']}: {one_line(experiment['defect'])}"
+    if experiment.get("severity"):
+        title += f" ({experiment['severity']})"
     lines = [
-        title, "", f"Attacked: {one_line(attack['target'])}", "",
-        f"Observed: {one_line(attack['observed'])}", "",
+        title, "", f"Tested: {one_line(experiment['target'])}", "",
+        f"Observed: {one_line(experiment['observed'])}", "",
     ]
     if note:
         lines += [note, ""]
-    if attack["changes"]:
+    if experiment["changes"]:
         lines += [
-            "Changed for this attack: "
-            + " ".join(one_line(change) for change in attack["changes"]),
+            "Changed for this experiment: "
+            + " ".join(one_line(change) for change in experiment["changes"]),
             "",
         ]
-    return lines + _numbered(attack["repro_steps"]) + [""]
+    return lines + _numbered(experiment["repro_steps"]) + [""]
 
 
-def _cut(entry):
-    """One planned attack that was not run, with the reason it was cut."""
-    why = CUT_LABELS[entry["reason"]]
+def _skipped(entry):
+    """One planned experiment that was not run, with the reason it was skipped."""
+    why = SKIP_LABELS[entry["reason"]]
     if entry["by"]:
         why += f" {one_line(entry['by'])}"
-    return f"- {one_line(entry['attack'])} {why}: {one_line(entry['detail'])}"
+    return f"- {one_line(entry['experiment'])} {why}: {one_line(entry['detail'])}"
 
 
-def _attacks(result):
-    """Stage Attacks: the findings pass, and the battle test when one was asked.
+def _experiments(result):
+    """Stage Experiments: the findings pass, and the battle test when one was asked.
 
-    Shown whenever Stage Attacks ran, and also when a battle test was asked for
+    Shown whenever Stage Experiments ran, and also when a battle test was asked for
     and could not run, so that its absence is stated.
     """
-    if result["attacks"] is None and not result["battle_skipped"]:
+    if result["experiments"] is None and not result["battle_skipped"]:
         return []
-    lines = [ATTACKS_HEADING, ""]
+    lines = [EXPERIMENTS_HEADING, ""]
     if result["battle_skipped"]:
         lines += [
             "The battle test was asked for and did not run: "
             f"{one_line(result['battle_skipped'])}",
             "",
         ]
-    if result["attacks"] is None:
+    if result["experiments"] is None:
         return lines
-    attacks = result["attacks"]
-    if not attacks:
-        lines += ["No attacks were run.", ""]
+    experiments = result["experiments"]
+    if not experiments:
+        lines += ["No experiments were run.", ""]
     else:
         lines += _table(
             ("Id", "Target", "Source", "Driven through", "Result", "Severity"),
             [
-                (attack["id"], attack["target"], attack["source"],
-                 ROUTE_LABELS[attack["route"]],
-                 _settled(attack, "reproduced"), attack["severity"] or "")
-                for attack in attacks
+                (experiment["id"], experiment["target"], experiment["source"],
+                 ROUTE_LABELS[experiment["route"]],
+                 _settled(experiment, "reproduced"), experiment["severity"] or "")
+                for experiment in experiments
             ],
         )
         lines.append("")
     confirmed = [
-        attack for attack in attacks
-        if attack["result"] == "reproduced" and attack.get("confirmed") is True
-        and _pr_caused(attack)
+        experiment for experiment in experiments
+        if experiment["result"] == "reproduced" and experiment.get("confirmed") is True
+        and _pr_caused(experiment)
     ]
     if confirmed:
         lines += ["### Confirmed defects", ""]
-        for attack in confirmed:
+        for experiment in confirmed:
             lines += _defect(
-                attack,
-                f"The confirmer observed: {one_line(attack['confirmer_observed'])}"
-                f"{_judgement(attack)}",
+                experiment,
+                f"The confirmer observed: {one_line(experiment['confirmer_observed'])}"
+                f"{_judgement(experiment)}",
             )
     if result["findings_not_attempted"]:
         lines += ["### Findings not attempted", ""]
@@ -300,18 +300,18 @@ def _attacks(result):
             f"- {entry['id']}: {one_line(entry['reason'])}"
             for entry in result["findings_not_attempted"]
         ] + [""]
-    if result["attacks_cut"]:
-        lines += ["### Attacks planned and cut", ""]
-        lines += [_cut(entry) for entry in result["attacks_cut"]] + [""]
+    if result["experiments_skipped"]:
+        lines += ["### Experiments planned and skipped", ""]
+        lines += [_skipped(entry) for entry in result["experiments_skipped"]] + [""]
     return lines
 
 
 def _all_claims(result):
-    """Every failed step and reproduced attack, as (id, entry)."""
+    """Every failed step and reproduced experiment, as (id, entry)."""
     return [
         (claim_id, entry)
         for claim_id, entry, _ in entries(
-            result["scenarios"], result["attacks"], CLAIMED
+            result["scenarios"], result["experiments"], CLAIMED
         )
     ]
 
@@ -372,7 +372,7 @@ def _older(result):
             entry, scenario,
         )
         for claim_id, entry, scenario in entries(
-            result["scenarios"], result["attacks"], CLAIMED
+            result["scenarios"], result["experiments"], CLAIMED
         )
         if entry.get("confirmed") is True and entry.get("cause") == "pre_existing"
     ]
@@ -504,10 +504,10 @@ def _not_run(result):
                 f"- {scenario_id} step {step['n']} ({step['result']}): "
                 f"{one_line(step['observed'])}"
             )
-    for attack in result["attacks"] or []:
-        if attack["result"] == "not_runnable":
+    for experiment in result["experiments"] or []:
+        if experiment["result"] == "not_runnable":
             items.append(
-                f"- {attack['id']} (not runnable): {one_line(attack['observed'])}"
+                f"- {experiment['id']} (not runnable): {one_line(experiment['observed'])}"
             )
     if result["battle_skipped"]:
         items.append(f"- Battle test: {one_line(result['battle_skipped'])}")
@@ -520,7 +520,7 @@ def _not_run(result):
             items.append(
                 "- The reconciliation: no reconciler produced a draft. Every "
                 "confirmed claim is recorded as this PR's. A finding is "
-                "recorded as shown only where a confirmed attack was planned "
+                "recorded as shown only where a confirmed experiment was planned "
                 "from it; nothing else was judged."
             )
         else:
@@ -558,9 +558,9 @@ def _evidence(result):
         add(f"{scenario_id} step {step['n']}", step["evidence"])
         add(f"{step_id(scenario_id, step['n'])} (confirmer)",
             step.get("confirmer_evidence"))
-    for attack in result["attacks"] or []:
-        add(attack["id"], attack["evidence"])
-        add(f"{attack['id']} (confirmer)", attack.get("confirmer_evidence"))
+    for experiment in result["experiments"] or []:
+        add(experiment["id"], experiment["evidence"])
+        add(f"{experiment['id']} (confirmer)", experiment.get("confirmer_evidence"))
     return lines + (items or ["None."]) + [""]
 
 
@@ -722,7 +722,7 @@ def _shared_sections(result):
         return "\n".join(_not_run(result))
     return "\n".join(
         _testing_instructions(result) + _instruction_defects(result)
-        + _attacks(result) + _review_findings(result) + _verify_items(result)
+        + _experiments(result) + _review_findings(result) + _verify_items(result)
         + _follow_up(result) + _environment_caused(result) + _unconfirmed(result)
         + _left_changed(result)
         + _not_run(result)
