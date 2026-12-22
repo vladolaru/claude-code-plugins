@@ -67,11 +67,16 @@ def gitignored(path: Path) -> bool:
     """Return whether Git's ignore rules match ``path``.
 
     Raises when Git cannot say: a file is removed on a "no", so a failure must
-    never read as one.
+    never read as one. Nor may another repository's "no", so a repository the
+    shell chose for Git is left out and ``cwd`` decides.
     """
     result = subprocess.run(
         ["git", "check-ignore", "-q", "--", str(path.relative_to(REPO_ROOT))],
         cwd=REPO_ROOT,
+        env={
+            name: value for name, value in os.environ.items()
+            if name not in ("GIT_DIR", "GIT_WORK_TREE")
+        },
         capture_output=True,
         text=True,
         timeout=10,

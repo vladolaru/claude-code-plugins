@@ -355,8 +355,8 @@ def test_a_skill_and_its_asset_renamed_together(generated_skill):
 
 
 def test_cleanup_removes_nothing_it_cannot_vouch_for(generated_skill, tmp_path, monkeypatch):
-    """Not what git ignores, not what a link leads to, and nothing at all when
-    git cannot say what it ignores."""
+    """Not what git ignores, even when the shell points git at another work
+    tree, not what a link leads to, and nothing at all when git cannot say."""
     gen, skill, old = generated_skill
     ignored = skill / "run.log"
     ignored.write_text("")
@@ -366,13 +366,14 @@ def test_cleanup_removes_nothing_it_cannot_vouch_for(generated_skill, tmp_path, 
     (skill / "references").symlink_to(elsewhere)
     linked = skill.parent / "linked"
     linked.symlink_to(elsewhere)
+    monkeypatch.setenv("GIT_WORK_TREE", str(elsewhere))
 
     gen.write([old[0], gen.ExpectedFile(linked / "SKILL.md", "skill")])
     assert ignored.exists()
     assert (elsewhere / "old.md").exists()
 
     gen.gitignored.cache_clear()
-    monkeypatch.setenv("GIT_DIR", str(tmp_path / "missing"))
+    shutil.rmtree(tmp_path / ".git")
     with pytest.raises(OSError):
         gen.write([old[0]])
     assert ignored.exists()
