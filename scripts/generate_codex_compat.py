@@ -8,7 +8,6 @@ import contextlib
 import json
 import os
 import re
-import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -623,21 +622,21 @@ def expected_files(canonical: dict) -> list[ExpectedFile]:
     return files
 
 
-def stale_generated_paths(expected: list[ExpectedFile]) -> list[Path]:
-    """Skill folders nothing generates any more, and files left in live ones.
+def stale_generated_files(expected: list[ExpectedFile]) -> list[Path]:
+    """Files in generated skill folders that nothing generates any more.
 
-    A generated skill folder holds generated files only, so any other file in
-    it is the old copy of a renamed or deleted source, unless Git ignores it.
-    The files are the ones on disk, spelled as they are there, and nothing
-    behind a link counts: what a link leads to is not in the folder.
+    A generated skill folder, whether its skill still exists or not, holds
+    generated files only, so any other file in it is the old copy of a renamed
+    or deleted source, unless Git ignores it. The files are the ones on disk,
+    spelled as they are there, and nothing behind a link counts: what a link
+    leads to is not in the folder.
     """
     expected_paths = {item.path for item in expected}
-    expected_skills = {
+    generated_skills = {
         item.path.parent
         for item in expected
         if item.path.name == "SKILL.md"
     }
-    stale: list[Path] = []
     patterns = (
         "plugins/*/skills/*/SKILL.md",
         "plugins/*/.codex-plugin/skills/*/SKILL.md",
@@ -649,14 +648,13 @@ def stale_generated_paths(expected: list[ExpectedFile]) -> list[Path]:
                 head = skill_path.read_text()[:500]
             except OSError:
                 continue
-            if (
-                GENERATED_MARKER in head
-                and any(prefix in head for prefix in GENERATED_SKILL_SOURCE_PREFIXES)
-                and skill_path.parent not in expected_skills
+            if GENERATED_MARKER in head and any(
+                prefix in head for prefix in GENERATED_SKILL_SOURCE_PREFIXES
             ):
-                stale.append(skill_path.parent)
+                generated_skills.add(skill_path.parent)
+    stale: list[Path] = []
     root = REPO_ROOT.resolve()
-    for skill_dir in expected_skills:
+    for skill_dir in generated_skills:
         if skill_dir.resolve() != root / skill_dir.relative_to(REPO_ROOT):
             continue
         for folder, _, names in os.walk(skill_dir):
@@ -683,7 +681,7 @@ def check(expected: list[ExpectedFile]) -> int:
         elif item.path.read_text() != item.content:
             failures.append(f"STALE {item.path.relative_to(REPO_ROOT)}")
 
-    for stale in stale_generated_paths(expected):
+    for stale in stale_generated_files(expected):
         failures.append(f"UNEXPECTED {stale.relative_to(REPO_ROOT)}")
     for empty_dir in empty_legacy_skill_dirs():
         failures.append(f"UNEXPECTED {empty_dir.relative_to(REPO_ROOT)}")
@@ -699,14 +697,12 @@ def check(expected: list[ExpectedFile]) -> int:
 
 def write(expected: list[ExpectedFile]) -> int:
     changed = 0
-    for stale in stale_generated_paths(expected):
-        if stale.is_dir():
-            shutil.rmtree(stale)
-        else:
-            stale.unlink(missing_ok=True)  # it may have gone with its folder
-            # An emptied folder would lend its old spelling to a renamed one.
-            with contextlib.suppress(OSError):
-                os.removedirs(stale.parent)
+    for stale in stale_generated_files(expected):
+        # Listed twice when a skill's folder was renamed only in case.
+        stale.unlink(missing_ok=True)
+        # An emptied folder would lend its old spelling to a renamed one.
+        with contextlib.suppress(OSError):
+            os.removedirs(stale.parent)
         print(f"REMOVED {stale.relative_to(REPO_ROOT)}")
         changed += 1
     for empty_dir in empty_legacy_skill_dirs():

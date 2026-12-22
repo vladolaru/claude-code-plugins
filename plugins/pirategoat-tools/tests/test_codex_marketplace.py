@@ -341,8 +341,8 @@ def test_a_renamed_skill_asset_leaves_no_old_copy(generated_skill):
 
 
 def test_a_skill_and_its_asset_renamed_together(generated_skill):
-    """A skill renamed only in case is stale as a folder, and on a disk that
-    ignores case its old asset is stale too: removing the first takes both."""
+    """On a disk that ignores case, a skill renamed only in case is found under
+    both spellings, so its old asset is listed twice and removed once."""
     gen, skill, old = generated_skill
     renamed = [
         gen.ExpectedFile(skill.with_name("demo") / "SKILL.md", old[0].content),
@@ -355,11 +355,16 @@ def test_a_skill_and_its_asset_renamed_together(generated_skill):
 
 
 def test_cleanup_removes_nothing_it_cannot_vouch_for(generated_skill, tmp_path, monkeypatch):
-    """Not what git ignores, even when the shell points git at another work
-    tree, not what a link leads to, and nothing at all when git cannot say."""
+    """Not what git ignores, in a live skill or an obsolete one, even when the
+    shell points git at another work tree, not what a link leads to, and
+    nothing at all when git cannot say."""
     gen, skill, old = generated_skill
+    obsolete = gen.ExpectedFile(skill.with_name("obsolete") / "SKILL.md", old[0].content)
+    gen.write([*old, obsolete])
     ignored = skill / "run.log"
     ignored.write_text("")
+    ignored_in_obsolete = obsolete.path.with_name("run.log")
+    ignored_in_obsolete.write_text("")
     elsewhere = tmp_path / "elsewhere"
     shutil.copytree(skill / "references", elsewhere)
     shutil.rmtree(skill / "references")
@@ -370,6 +375,8 @@ def test_cleanup_removes_nothing_it_cannot_vouch_for(generated_skill, tmp_path, 
 
     gen.write([old[0], gen.ExpectedFile(linked / "SKILL.md", "skill")])
     assert ignored.exists()
+    assert not obsolete.path.exists()
+    assert ignored_in_obsolete.exists()
     assert (elsewhere / "old.md").exists()
 
     gen.gitignored.cache_clear()
