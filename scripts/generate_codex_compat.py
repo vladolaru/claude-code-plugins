@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -694,7 +695,13 @@ def check(expected: list[ExpectedFile]) -> int:
 def write(expected: list[ExpectedFile]) -> int:
     changed = 0
     for stale in stale_generated_paths(expected):
-        shutil.rmtree(stale) if stale.is_dir() else stale.unlink()
+        if stale.is_dir():
+            shutil.rmtree(stale)
+        else:
+            stale.unlink()
+            # An emptied folder would lend its old spelling to a renamed one.
+            with contextlib.suppress(OSError):
+                os.removedirs(stale.parent)
         print(f"REMOVED {stale.relative_to(REPO_ROOT)}")
         changed += 1
     for empty_dir in empty_legacy_skill_dirs():

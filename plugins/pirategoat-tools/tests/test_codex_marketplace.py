@@ -311,6 +311,7 @@ def generated_skill(tmp_path, monkeypatch):
         gen.ExpectedFile(skill / "SKILL.md", "skill"),
         gen.ExpectedFile(skill / "references" / "old.md", "text"),
         gen.ExpectedFile(skill / "references" / "topic.md", "text"),
+        gen.ExpectedFile(skill / "notes" / "page.md", "text"),
     ]
     gen.write(old)
     subprocess.run(["git", "add", "."], cwd=tmp_path, check=True, capture_output=True)
@@ -319,18 +320,20 @@ def generated_skill(tmp_path, monkeypatch):
 
 def test_a_renamed_skill_asset_leaves_no_old_copy(generated_skill):
     """The old copy of a renamed reference used to stay in the Codex skill,
-    and `--check` called the folder current. `topic.md` changes only its case,
-    which is the same file on a disk that ignores case."""
+    and `--check` called the folder current. `topic.md` and `notes` change only
+    their case, which is the same path on a disk that ignores case."""
     gen, skill, old = generated_skill
     renamed = [
         old[0],
         gen.ExpectedFile(skill / "references" / "new.md", "text"),
         gen.ExpectedFile(skill / "references" / "Topic.md", "text"),
+        gen.ExpectedFile(skill / "Notes" / "page.md", "text"),
     ]
 
     assert gen.check(renamed) == 1
     gen.write(renamed)
     assert sorted(p.name for p in (skill / "references").iterdir()) == ["Topic.md", "new.md"]
+    assert sorted(p.name for p in skill.iterdir()) == ["Notes", "SKILL.md", "references"]
     assert gen.check(renamed) == 0
 
 
