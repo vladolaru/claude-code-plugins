@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -62,16 +63,20 @@ def normalize_text(value: str) -> str:
 
 @lru_cache(maxsize=None)
 def gitignored(path: Path) -> bool:
-    """Return whether Git's ignore rules match ``path``."""
-    try:
-        result = subprocess.run(
-            ["git", "check-ignore", "-q", "--", str(path.relative_to(REPO_ROOT))],
-            cwd=REPO_ROOT,
-            capture_output=True,
-            timeout=10,
-        )
-    except (OSError, subprocess.TimeoutExpired, ValueError):
-        return False
+    """Return whether Git's ignore rules match ``path``.
+
+    Raises when Git cannot say: a file is removed on a "no", so a failure must
+    never read as one.
+    """
+    result = subprocess.run(
+        ["git", "check-ignore", "-q", "--", str(path.relative_to(REPO_ROOT))],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if result.returncode not in (0, 1):
+        raise OSError(f"git check-ignore failed: {result.stderr.strip()}")
     return result.returncode == 0
 
 
@@ -616,9 +621,9 @@ def stale_generated_paths(expected: list[ExpectedFile]) -> list[Path]:
     """Skill folders nothing generates any more, and files left in live ones.
 
     A generated skill folder holds generated files only, so any other file in
-    it is the old copy of a renamed or deleted source. Git lists the files:
-    it leaves out what it ignores and never looks through a linked folder.
-    When it cannot answer, this fails before anything is removed.
+    it is the old copy of a renamed or deleted source, unless Git ignores it.
+    The files are the ones on disk, spelled as they are there, and nothing
+    behind a link counts: what a link leads to is not in the folder.
     """
     expected_paths = {item.path for item in expected}
     expected_skills = {
@@ -644,19 +649,14 @@ def stale_generated_paths(expected: list[ExpectedFile]) -> list[Path]:
                 and skill_path.parent not in expected_skills
             ):
                 stale.append(skill_path.parent)
-    listed = subprocess.run(
-        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard",
-         "--", "plugins/*/codex-skills/*"],
-        cwd=REPO_ROOT, capture_output=True, text=True, timeout=10, check=True,
-    ).stdout
-    for name in listed.split("\0"):
-        path = REPO_ROOT / name
-        if (
-            path.is_file()
-            and path not in expected_paths
-            and not expected_skills.isdisjoint(path.parents)
-        ):
-            stale.append(path)
+    root = REPO_ROOT.resolve()
+    for skill_dir in expected_skills:
+        if skill_dir.resolve() != root / skill_dir.relative_to(REPO_ROOT):
+            continue
+        for folder, _, names in os.walk(skill_dir):
+            for path in (Path(folder, name) for name in names):
+                if path not in expected_paths and not gitignored(path):
+                    stale.append(path)
     return sorted(stale)
 
 
