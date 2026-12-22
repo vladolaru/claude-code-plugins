@@ -423,7 +423,7 @@ On the elevator run rust-tests (`model: haiku`, registry `model_tier: haiku`) re
 
 Every reviewer-input change in 1.119.5–1.122.0 was judged by what reviewers read, not by what they found; the only outcome datum on record is July's six lost findings. Deciding whether a cap change, a claimable-queue rule (item 51) or any delivery change helps needs findings compared by file across runs of one PR, against that PR's own run-to-run spread (PR 68482: `b016` and `35fa`, five raw findings each from mostly different reviewers, ledgers of three and five).
 
-**Evidence:** `.claude/docs/analysis/2026-09-28-claude-diff-delivery-decision-critique.md` § Key insight, claims E2 and P2, § Recommendation 3.
+**Evidence:** `.claude/docs/analysis/2026-09-28-claude-diff-delivery-decision-critique.md` § Key insight, claims A2 and P2, § Recommendation 3.
 **Deferred because:** the 1.122.0 gate compares three runs of PR 68482 by hand, and a tool should be shaped by that first comparison.
 **Do when:** before any `--diff-line-cap` change (item 55), any claimable-queue rule change, or item 51.
 

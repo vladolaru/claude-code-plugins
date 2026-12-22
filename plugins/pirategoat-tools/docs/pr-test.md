@@ -148,7 +148,7 @@ Runtime runs live in a sibling tree of `reviews/`, so nothing that walks review 
 ```text
 ~/.pirategoat-tools/pr-tests/<safe-repo>/<safe-target>/runs/<run-id>/
 ├── environment-brief.md     # preflight's proven facts, handed to every subagent
-├── runtime-result.json      # schema 1; written only by result.py save
+├── runtime-result.json      # schema 2; written only by result.py save
 ├── runtime-report.md        # rendered from the result by result.py save
 ├── review-comment.md        # merged PR comment draft; only with an attached review
 ├── evidence/                # screenshots, request logs, command output
