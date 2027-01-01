@@ -176,11 +176,11 @@ mcp__linear-server__RetrieveEntities
   selectByType: {"Issue": {"identifier": true, "title": true, "description": true, "url": true,
     "status": true, "priority": true, "labels": true, "assignee": true, "project": true,
     "parentIssue": true, "relations": true, "pullRequests": true, "attachments": true,
-    "comments": {"select": {"author": true, "authorName": true, "createdAt": true, "body": true,
-      "replies": {"select": {"author": true, "authorName": true, "createdAt": true, "body": true}}}}}}
+    "comments": {"select": {"author": true, "botActor": true, "createdAt": true, "body": true,
+      "replies": {"select": {"author": true, "botActor": true, "createdAt": true, "body": true}}}}}}
 ```
 
-Selecting any field replaces the defaults, so keep the whole list. If a field is rejected, `DescribeEntityTypes` lists the current names. If a list comes back with `page.hasMore` true, fetch the rest with `offset`.
+Selecting any field replaces the defaults, so keep the whole list. If a field is rejected, `DescribeEntityTypes` lists the current names. If a list comes back with `page.hasMore` true, fetch the rest with `offset`. `author` names the person who wrote a comment. When it is empty, `botActor` names the integration that added the comment, such as a GitHub import. A person may still have written the text, so read it like any other comment.
 
 <extraction_checklist>
 Before proceeding, confirm you have extracted:

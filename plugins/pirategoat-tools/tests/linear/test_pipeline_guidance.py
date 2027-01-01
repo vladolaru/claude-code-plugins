@@ -86,7 +86,7 @@ class TestStep2FetchIssue:
         text = _guidance_text(g)
         assert "mcp__linear-server__RetrieveEntities" in text
         assert f'"id": "{INVESTIGATE_CTX["issue_id"]}"' in text
-        for field in ("description", "comments", "replies", "pullRequests"):
+        for field in ("description", "comments", "replies", "botActor", "pullRequests"):
             assert f'"{field}"' in text
         assert g["handoff"] is not None
         handoff_text = "\n".join(g["handoff"]).lower()

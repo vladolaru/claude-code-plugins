@@ -606,14 +606,15 @@ def _step_1_parse_input(mode, state, context, config, output_dir):
 # ---------------------------------------------------------------------------
 
 # Selecting any field replaces RetrieveEntities' defaults, so every field the
-# investigation needs is named. `authorName` covers comments synced from Slack
-# or GitHub, whose `author` is null.
+# investigation needs is named. `author` is the person who wrote a comment.
+# When it is null, `botActor` names the integration that added the comment; a
+# person may still have written it, as with comments imported from GitHub.
 _ISSUE_SELECTION = (
     '{"Issue": {"identifier": true, "title": true, "description": true, "url": true, '
     '"status": true, "priority": true, "labels": true, "assignee": true, "project": true, '
     '"parentIssue": true, "relations": true, "pullRequests": true, "attachments": true, '
-    '"comments": {"select": {"author": true, "authorName": true, "createdAt": true, "body": true, '
-    '"replies": {"select": {"author": true, "authorName": true, "createdAt": true, "body": true}}}}}}'
+    '"comments": {"select": {"author": true, "botActor": true, "createdAt": true, "body": true, '
+    '"replies": {"select": {"author": true, "botActor": true, "createdAt": true, "body": true}}}}}}'
 )
 
 
@@ -635,6 +636,8 @@ def _step_2_fetch_issue(mode, state, context, config, output_dir):
         f"   - `selectByType`: `{_ISSUE_SELECTION}`",
         "2. If a field is rejected, `mcp__linear-server__DescribeEntityTypes` lists the current names.",
         "   If a list comes back with `page.hasMore` true, fetch the rest with `offset`.",
+        "   A comment with no `author` was added by the integration in `botActor`, but a person may",
+        "   still have written it (a GitHub import, for example), so read it like any other.",
         "3. Extract and note:",
         "   - The issue's UUID (`id`), which posting the report needs",
         "   - Title, description, acceptance criteria",
