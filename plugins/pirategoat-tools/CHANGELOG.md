@@ -5,6 +5,13 @@ All notable changes to the pirategoat-tools plugin will be documented in this fi
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.130.2] - 2027-01-01
+
+### Fixed
+
+- `dig-into-linear-issue` works again with Linear's renamed MCP tools: it no longer stops because an old tool name is missing, and it reads comment replies and linked PRs with the issue.
+- The Linear issue pipeline fetches issues and posts its report with the current Linear tools.
+
 ## [1.130.1] - 2026-12-22
 
 ### Changed

@@ -605,6 +605,18 @@ def _step_1_parse_input(mode, state, context, config, output_dir):
 # Step 2: Fetch Issue
 # ---------------------------------------------------------------------------
 
+# Selecting any field replaces RetrieveEntities' defaults, so every field the
+# investigation needs is named. `authorName` covers comments synced from Slack
+# or GitHub, whose `author` is null.
+_ISSUE_SELECTION = (
+    '{"Issue": {"identifier": true, "title": true, "description": true, "url": true, '
+    '"status": true, "priority": true, "labels": true, "assignee": true, "project": true, '
+    '"parentIssue": true, "relations": true, "pullRequests": true, "attachments": true, '
+    '"comments": {"select": {"author": true, "authorName": true, "createdAt": true, "body": true, '
+    '"replies": {"select": {"author": true, "authorName": true, "createdAt": true, "body": true}}}}}}'
+)
+
+
 def _step_2_fetch_issue(mode, state, context, config, output_dir):
     """Step 2: Fetch Issue — pull issue details and comments from Linear."""
     issue_id = context.get("issue_id", "unknown")
@@ -617,9 +629,14 @@ def _step_2_fetch_issue(mode, state, context, config, output_dir):
     ]
 
     actions = [
-        f"1. Fetch the issue using Linear MCP: `mcp__linear-server__get_issue` with issue ID `{issue_id}`",
-        f"2. Fetch all comments: `mcp__linear-server__list_comments` for issue `{issue_id}`",
+        "1. Fetch the issue, its comments and their replies in one call using Linear MCP:",
+        "   `mcp__linear-server__RetrieveEntities` with",
+        f'   - `entities`: `[{{"type": "Issue", "id": "{issue_id}"}}]`',
+        f"   - `selectByType`: `{_ISSUE_SELECTION}`",
+        "2. If a field is rejected, `mcp__linear-server__DescribeEntityTypes` lists the current names.",
+        "   If a list comes back with `page.hasMore` true, fetch the rest with `offset`.",
         "3. Extract and note:",
+        "   - The issue's UUID (`id`), which posting the report needs",
         "   - Title, description, acceptance criteria",
         "   - All comments (read every one — they contain critical context)",
         "   - Labels, priority, assignees, state",
@@ -919,7 +936,9 @@ def _step_7_post_to_linear(mode, state, context, config, output_dir):
     actions = [
         "1. Read the investigation report from the previous step.",
         "2. Post as a comment using Linear MCP:",
-        f"   `mcp__linear-server__save_comment` on issue `{issue_id}`",
+        "   `mcp__linear-server__PostComment` with the report as `body` and",
+        '   `target`: `{"type": "Issue", "id": "<issue UUID>"}`',
+        f"   The UUID is the `id` fetched in step 2; the identifier `{issue_id}` is not accepted.",
         "",
         "3. If posting fails:",
         "   - Note as degradation (report is still saved locally)",

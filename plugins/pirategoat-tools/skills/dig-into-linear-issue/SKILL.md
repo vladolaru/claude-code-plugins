@@ -38,7 +38,7 @@ Core principle: **verify before you code** - issues are frequently invalid, alre
 
 ## Handling Tool Unavailability
 
-**Linear MCP server is required.** Before starting, verify it is available by checking your tool list for `mcp__linear-server__get_issue`. If it is not available, STOP and ask the user:
+**Linear MCP server is required.** Before starting, check that your tool list has Linear MCP tools (`mcp__linear-server__*`), including ones listed as deferred or still to be loaded. Judge by the server, not by one tool name, since Linear renames its tools. If there are none, STOP and ask the user:
 
 ```
 Ask using the current host's input mechanism:
@@ -171,9 +171,16 @@ digraph workflow {
 Use the Linear MCP server to fetch the issue **with comments** (Linear is NOT a context-a8c provider):
 
 ```
-mcp__linear-server__get_issue with the issue ID
-mcp__linear-server__list_comments for the issue's comments
+mcp__linear-server__RetrieveEntities
+  entities: [{"type": "Issue", "id": "<issue ID>"}]
+  selectByType: {"Issue": {"identifier": true, "title": true, "description": true, "url": true,
+    "status": true, "priority": true, "labels": true, "assignee": true, "project": true,
+    "parentIssue": true, "relations": true, "pullRequests": true, "attachments": true,
+    "comments": {"select": {"author": true, "authorName": true, "createdAt": true, "body": true,
+      "replies": {"select": {"author": true, "authorName": true, "createdAt": true, "body": true}}}}}}
 ```
+
+Selecting any field replaces the defaults, so keep the whole list. If a field is rejected, `DescribeEntityTypes` lists the current names. If a list comes back with `page.hasMore` true, fetch the rest with `offset`.
 
 <extraction_checklist>
 Before proceeding, confirm you have extracted:
