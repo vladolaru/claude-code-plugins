@@ -84,8 +84,10 @@ class TestStep2FetchIssue:
         g = mod.get_step_guidance(2, "investigate", {}, INVESTIGATE_CTX,
                                   config={}, output_dir="/tmp/test")
         text = _guidance_text(g)
-        assert "mcp__linear-server__get_issue" in text
-        assert "mcp__linear-server__list_comments" in text
+        assert "mcp__linear-server__RetrieveEntities" in text
+        assert f'"id": "{INVESTIGATE_CTX["issue_id"]}"' in text
+        for field in ("description", "comments", "replies", "botActor", "pullRequests"):
+            assert f'"{field}"' in text
         assert g["handoff"] is not None
         handoff_text = "\n".join(g["handoff"]).lower()
         assert "comment" in handoff_text or "details" in handoff_text
@@ -170,11 +172,12 @@ class TestStep6WriteReport:
 # ---------------------------------------------------------------------------
 
 class TestStep7PostToLinear:
-    def test_references_linear_mcp_save_comment_with_handoff(self, mod):
+    def test_references_linear_mcp_post_comment_with_handoff(self, mod):
         g = mod.get_step_guidance(7, "investigate", {}, INVESTIGATE_CTX,
                                   config={}, output_dir="/tmp/test")
         text = _guidance_text(g)
-        assert "mcp__linear-server__save_comment" in text
+        assert "mcp__linear-server__PostComment" in text
+        assert "UUID" in text
         assert g["handoff"] is not None
 
 
